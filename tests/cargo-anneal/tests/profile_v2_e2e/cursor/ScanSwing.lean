@@ -103,7 +103,7 @@ theorem move_end (up : Swing w d path none) (depth : path.length ≤ 128)
     moveTrace w d path past (.live past) (ok absent) path :=
   move_start up depth ⟨rfl, rfl, rfl⟩
 
-private theorem enter (width : w.cfg.keyWidth = w.cfg.valueWidth)
+private theorem enter
     (down : Down w (edge d) p y) (pre : List Frame)
     (depth : (pre ++ y.path).length ≤ 128) (past : List Page) :
     PathResult w (resumeAt w d past pre p)
@@ -115,7 +115,7 @@ private theorem enter (width : w.cfg.keyWidth = w.cfg.valueWidth)
   | true =>
     let ⟨page, load⟩ := down.stored
     have fetch := fetch_page permit load
-    cases descend width down pre (p :: past) depth with
+    cases descend down pre (p :: past) depth with
     | inl ok =>
       let ⟨done, proof⟩ := ok
       left
@@ -129,13 +129,13 @@ private theorem enter (width : w.cfg.keyWidth = w.cfg.valueWidth)
       cases d <;> exact .call fetch rfl
         (.call (is_next _) rfl (.call proof rfl (.done rfl)))
 
-theorem move_leaf (width : w.cfg.keyWidth = w.cfg.valueWidth)
+theorem move_leaf
     (move : Move w d x (some y)) (depth : x.path.length ≤ 128)
     (depth' : y.path.length ≤ 128) (past : List Page) :
     PathResult w (moveTrace w d x.path past) (present (leafValue y.tip)) y.path := by
   cases move with
   | @go pre p v up down =>
-    cases enter width down pre depth' past with
+    cases enter down pre depth' past with
     | inl ok =>
       let ⟨done, proof⟩ := ok
       exact .inl ⟨done, move_start up depth proof⟩

@@ -123,6 +123,10 @@ impl Inventory {
                     "checked_against": ["PublicMir", "PublicSeq"],
                     "correspondence": "TableApi.Overlap.Linked",
                     "subjects": "TableApi.Subjects",
+                    "progress": "Ordered.Calls",
+                    "progress_claims": super::table_api::progress_claims(),
+                    "progress_extractor": "ordered/progress_mir.rs",
+                    "api_reference": "9203dbccaaf0021baab2898820f32888c4120197",
                     "scope": "Read-only len, is_empty and OwnedAccessGuard::new overlap. \
                         Other methods use the supplementary value projection.",
                 }),

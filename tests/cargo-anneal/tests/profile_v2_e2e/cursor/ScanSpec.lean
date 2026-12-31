@@ -34,7 +34,9 @@ open Spec Trusted.MirSemantics
 -- The Anneal unit covers the layout fixture. The scan proof checks the
 -- additional Runtime(PostCleanup) projection for the range closure
 -- against both native programs.
--- The two cursor peeks are additional, projection-only entry points.
+-- Cursor peeks and the multimap layouts are projection-only. Resolve
+-- fixed_width separately for K and V there. For the native layouts the
+-- two types coincide and the two operands have the same value.
 -- Site classification, local types, drop effects and the provenance of
 -- the staged inputs remain review obligations. The additional judgments
 -- concern values and control flow, without extending the layout unit's

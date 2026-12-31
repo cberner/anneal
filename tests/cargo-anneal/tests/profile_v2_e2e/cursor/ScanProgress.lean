@@ -21,12 +21,12 @@ variable {past mid : List Page} {d : Side} {x y : Focus}
 -- advance_cursor. In particular a backward step still normalizes front.
 private theorem both (ord : KeyOrder w.cfg w.cmp)
     (route : Routing w.cfg w.cmp w.search)
-    (width : w.cfg.keyWidth = w.cfg.valueWidth) (depth : h ≤ 128)
+    (depth : h ≤ 128)
     (left : AtGap w.cfg w.store h t x l (xs ++ r))
     (right : AtGap w.cfg w.store h t y (l ++ xs) r)
     (pre : Prepared w d input past (opened t.root a b (.active x) (.active y)) mid) :
     Progress w h (some t) a b d past input xs := by
-  let ⟨z, path, test⟩ := remaining ord route width depth left right a b mid
+  let ⟨z, path, test⟩ := remaining ord route depth left right a b mid
   cases test with
   | inr fail =>
     let ⟨_, _, s, denied, proof⟩ := fail
@@ -40,15 +40,14 @@ private theorem both (ord : KeyOrder w.cfg w.cmp)
         ⟨pre.healthy, _, mid, pre, proof⟩
       cases d with
       | front =>
-        exact consume_front (other := .active y) ord route width depth path right checked
+        exact consume_front (other := .active y) ord route depth path right checked
           (fun eq => by cases eq)
       | back =>
-        exact consume_back (other := .active z) ord route width depth path right checked
+        exact consume_back (other := .active z) ord route depth path right checked
           (fun eq => by cases eq)
 
 theorem progress (ord : KeyOrder w.cfg w.cmp)
     (route : Routing w.cfg w.cmp w.search)
-    (width : w.cfg.keyWidth = w.cfg.valueWidth)
     (domain : Snapshot w h source)
     (inv : Remaining w h a b source xs input) (d : Side) (past : List Page) :
     Progress w h source a b d past input xs := by
@@ -65,7 +64,7 @@ theorem progress (ord : KeyOrder w.cfg w.cmp)
     | front =>
       rw [List.append_assoc] at rows
       let ⟨x, path, result⟩ :=
-        prepare (a := a) (b := b) (own := front) .front ord route width depth tree
+        prepare (a := a) (b := b) (own := front) .front ord route depth tree
           rows left (slot t.root back) past
       cases result with
       | inr fail =>
@@ -76,15 +75,15 @@ theorem progress (ord : KeyOrder w.cfg w.cmp)
         have pre : Prepared w .front v past (opened t.root a b (.active x) back) mid :=
           ⟨usable, proof⟩
         cases back with
-        | active y => exact both (y := y) ord route width depth path right pre
+        | active y => exact both (y := y) ord route depth path right pre
         | pending =>
           have checked : Checked w .front v past (opened t.root a b (.active x) .pending) mid :=
             ⟨usable, _, mid, pre, pending_opposite .front t.root a b x mid⟩
-          exact consume_front (other := .pending) ord route width depth path right checked
+          exact consume_front (other := .pending) ord route depth path right checked
             (fun _ => rfl)
     | back =>
       let ⟨y, path, result⟩ :=
-        prepare (a := a) (b := b) (own := back) .back ord route width depth tree
+        prepare (a := a) (b := b) (own := back) .back ord route depth tree
           rows right (slot t.root front) past
       cases result with
       | inr fail =>
@@ -95,11 +94,11 @@ theorem progress (ord : KeyOrder w.cfg w.cmp)
         have pre : Prepared w .back v past (opened t.root a b front (.active y)) mid :=
           ⟨usable, proof⟩
         cases front with
-        | active x => exact both (x := x) ord route width depth left path pre
+        | active x => exact both (x := x) ord route depth left path pre
         | pending =>
           have checked : Checked w .back v past (opened t.root a b .pending (.active y)) mid :=
             ⟨usable, _, mid, pre, pending_opposite .back t.root a b y mid⟩
-          exact consume_back (other := .pending) ord route width depth left path checked
+          exact consume_back (other := .pending) ord route depth left path checked
             (fun _ => rfl)
 
 theorem start_range (ord : KeyOrder w.cfg w.cmp)

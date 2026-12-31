@@ -21,13 +21,13 @@ variable {input : Data} {past now : List Page}
 -- can be fetched and discarded and must never reach the caller.
 theorem consume_front (ord : KeyOrder w.cfg w.cmp)
     (route : Routing w.cfg w.cmp w.search)
-    (width : w.cfg.keyWidth = w.cfg.valueWidth) (depth : h ≤ 128)
+    (depth : h ≤ 128)
     (left : AtGap w.cfg w.store h t x l (xs ++ r))
     (right : Holds w.cfg w.store w.cmp h t (upper b) (l ++ xs) r other)
     (pre : Checked w .front input past (opened t.root a b (.active x) other) now)
     (lazyEnd : xs = [] → other = .pending) :
     Progress w h (some t) a b .front past input xs := by
-  cases next ord route width depth left now with
+  cases next ord route depth left now with
   | inl stop =>
     let ⟨eq, trace⟩ := stop
     have empty := (List.append_eq_nil_iff.mp eq).1
@@ -75,13 +75,13 @@ theorem consume_front (ord : KeyOrder w.cfg w.cmp)
 
 theorem consume_back (ord : KeyOrder w.cfg w.cmp)
     (route : Routing w.cfg w.cmp w.search)
-    (width : w.cfg.keyWidth = w.cfg.valueWidth) (depth : h ≤ 128)
+    (depth : h ≤ 128)
     (left : Holds w.cfg w.store w.cmp h t (lower a) l (xs ++ r) other)
     (right : AtGap w.cfg w.store h t x (l ++ xs) r)
     (pre : Checked w .back input past (opened t.root a b other (.active x)) now)
     (lazyEnd : xs = [] → other = .pending) :
     Progress w h (some t) a b .back past input xs := by
-  cases prev ord route width depth right now with
+  cases prev ord route depth right now with
   | inl stop =>
     let ⟨eq, trace⟩ := stop
     have empty := (List.append_eq_nil_iff.mp eq).2

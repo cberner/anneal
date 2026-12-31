@@ -19,7 +19,7 @@ private def bodyTrace (w : World) (past : List Page) (p : Page) (old : Data)
   Trace w .seekBody (seekArgs p old g) (.live past) after out
     [.frames path, leaf, .resolver, .hint]
 
-private theorem seek_body (width : w.cfg.keyWidth = w.cfg.valueWidth)
+private theorem seek_body
     (down : Down w g p x) (depth : x.path.length ≤ 128)
     (past : List Page) (old : Data) :
     (∃ done, bodyTrace w past p old g (.live done) (ok unit)
@@ -33,7 +33,7 @@ private theorem seek_body (width : w.cfg.keyWidth = w.cfg.valueWidth)
     let ⟨page, stored⟩ := down.stored
     have small : ([] : List Frame).length + x.path.length ≤ 128 := by
       rw [List.length_nil, Nat.zero_add]; exact depth
-    cases descend width down [] (p :: past) small with
+    cases descend down [] (p :: past) small with
     | inl ok =>
       let ⟨done, proof⟩ := ok
       exact .inl ⟨done, .fetch permit stored (.call proof rfl (.done rfl))⟩
@@ -44,7 +44,7 @@ private theorem seek_body (width : w.cfg.keyWidth = w.cfg.valueWidth)
 
 -- Seek clears the previous error and path before invoking its closure.
 -- On success even a previously failed cursor has the exact new focus.
-theorem seek_to (width : w.cfg.keyWidth = w.cfg.valueWidth)
+theorem seek_to
     (down : Down w g p x) (depth : x.path.length ≤ 128)
     (past : List Page) (pre : List Frame) (old : Data) (failed : Bool) :
     let args := [Data.mutable (cursorValue p pre old failed), gap g]
@@ -52,7 +52,7 @@ theorem seek_to (width : w.cfg.keyWidth = w.cfg.valueWidth)
     ∃ done q path, w.allow done q = false ∧
       Trace w .seek args (.live past) (.failed done q)
         (err (.failure q)) [cursorValue p path old true] := by
-  cases seek_body width down depth past old with
+  cases seek_body down depth past old with
   | inl ok =>
     let ⟨done, body⟩ := ok
     exact .inl ⟨done, .call body rfl

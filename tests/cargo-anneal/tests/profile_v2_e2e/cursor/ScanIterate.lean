@@ -34,7 +34,6 @@ private theorem pop_normal {d : Side} {e : Entry} {rest : List Entry}
 
 private theorem execute (ord : KeyOrder w.cfg w.cmp)
     (route : Routing w.cfg w.cmp w.search)
-    (width : w.cfg.keyWidth = w.cfg.valueWidth)
     (domain : Snapshot w h source) (inv : Remaining w h a b source xs v)
     (past : List Page) (ds : List Side) :
     ∃ rs, Executes w v (.live past) ds rs ∧ Answers xs ds rs ∧
@@ -42,7 +41,7 @@ private theorem execute (ord : KeyOrder w.cfg w.cmp)
   induction ds generalizing v past xs with
   | nil => exact ⟨[], .stop, .stop, fun _ => rfl⟩
   | cons d ds ih =>
-    cases progress ord route width domain inv d past with
+    cases progress ord route domain inv d past with
     | @done done lo hi empty _ proof =>
       subst xs
       let ⟨rs, run, answers, normals⟩ := ih (Remaining.closed lo hi) done
@@ -65,30 +64,27 @@ private theorem execute (ord : KeyOrder w.cfg w.cmp)
       cases denied
 
 theorem seek_law (ord : KeyOrder w.cfg w.cmp)
-    (route : Routing w.cfg w.cmp w.search)
-    (width : w.cfg.keyWidth = w.cfg.valueWidth) : SeekLaw w := by
+    (route : Routing w.cfg w.cmp w.search) : SeekLaw w := by
   intro h t small tree g _ pre old failed past
   let ⟨l, r, x, cut, path, down⟩ := seek ord route tree g
-  exact ⟨x, l, r, path.rows, cut, path, down, seek_to width down (path.depth small)
+  exact ⟨x, l, r, path.rows, cut, path, down, seek_to down (path.depth small)
     past pre (priorLeaf old) failed⟩
 
 theorem iterate (ord : KeyOrder w.cfg w.cmp)
     (route : Routing w.cfg w.cmp w.search)
-    (width : w.cfg.keyWidth = w.cfg.valueWidth)
     (domain : Snapshot w h source) (a b : Endpoint Bytes) : Iteration w source a b := by
   intro ds
   let ⟨v, start, inv⟩ := start_range ord route domain a b
-  let ⟨rs, run, answers, normals⟩ := execute ord route width domain inv [] ds
+  let ⟨rs, run, answers, normals⟩ := execute ord route domain inv [] ds
   exact ⟨v, rs, start, run, answers, normals, run.observed start⟩
 
 theorem laws (ord : KeyOrder w.cfg w.cmp)
-    (route : Routing w.cfg w.cmp w.search)
-    (width : w.cfg.keyWidth = w.cfg.valueWidth) : Laws w :=
-  ⟨deterministic w, seek_law ord route width,
+    (route : Routing w.cfg w.cmp w.search) : Laws w :=
+  ⟨deterministic w, seek_law ord route,
     fun h t tree => ((MapProof.map_laws w.cfg w.cmp ord).2 w.store h t tree).2.1,
     fun _ _ domain a b _ _ => start_range ord route domain a b,
-    fun _ _ domain _ _ _ _ inv => progress ord route width domain inv,
-    fun _ _ domain a b _ _ => iterate ord route width domain a b,
+    fun _ _ domain _ _ _ _ inv => progress ord route domain inv,
+    fun _ _ domain a b _ _ => iterate ord route domain a b,
     exhausted_driver w, first_failure w, previous_io w⟩
 
 end Scan

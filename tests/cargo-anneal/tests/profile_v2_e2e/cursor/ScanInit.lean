@@ -101,14 +101,14 @@ theorem prepare_failed (d : Side) (other : Data)
     exact .call (read_slot .back root (bound a) (bound b) other pending) rfl
       (.call call rfl (.done rfl))
 
-theorem prepare_new (d : Side) (width : w.cfg.keyWidth = w.cfg.valueWidth)
+theorem prepare_new (d : Side)
     (down : Down w (endpoint d a b) p x)
     (depth : x.path.length ≤ 128) (other : Data) (past : List Page) :
     Response w .prepare (state d p a b pending other) [side d] past
       (.bits 1) (state d p a b (active (cursor p x)) other) := by
   let root := present (.number p)
   let v := active (cursor p x)
-  cases seek_to width down depth past [] absent false with
+  cases seek_to down depth past [] absent false with
   | inl ok =>
     let ⟨done, proof⟩ := ok
     left
@@ -160,7 +160,7 @@ theorem prepare_closed (d : Side) (a b : Endpoint Bytes) (past : List Page) :
 theorem prepare {t : View} {h : Nat} {l r : List Entry} {own : End}
     (d : Side) (ord : KeyOrder w.cfg w.cmp)
     (route : Routing w.cfg w.cmp w.search)
-    (width : w.cfg.keyWidth = w.cfg.valueWidth) (depth : h ≤ 128)
+    (depth : h ≤ 128)
     (tree : WellFormedTree w.cfg w.store h t) (rows : t.rows = l ++ r)
     (sideGap : Holds w.cfg w.store w.cmp h t (endpoint d a b) l r own)
     (other : Data) (past : List Page) :
@@ -172,7 +172,7 @@ theorem prepare {t : View} {h : Nat} {l r : List Entry} {own : End}
     let ⟨x, path, down⟩ := seek_cut ord route tree rows
       (g := endpoint d a b) sideGap
     have short : x.path.length ≤ 128 := by rw [path.length]; exact depth
-    exact ⟨x, path, prepare_new d width down short other past⟩
+    exact ⟨x, path, prepare_new d down short other past⟩
   | active x => exact ⟨x, sideGap, prepare_active d t.root a b x other past⟩
 
 end Scan

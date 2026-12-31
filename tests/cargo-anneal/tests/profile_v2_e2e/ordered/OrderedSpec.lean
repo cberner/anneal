@@ -21,8 +21,22 @@
 -- anneal-assumes table callbacks, clones, drops and storage calls terminate.
 -- anneal-assumes successful loans, copies and releases have enough space.
 -- anneal-assumes the saved path iterator yields every frame once, leaf to root.
+-- anneal-assumes local free handles retain queued pages through the merge.
+-- anneal-assumes the allocator appends only pages not freed immediately.
+-- anneal-assumes primitive drops preserve projected control and live loans.
 -- anneal-assumes cursor cleanup merges pending frees before it returns.
 -- anneal-assumes the selected range and Borrow instances preserve keys.
+-- anneal-assumes comparisons and predicates return without unwinding.
+-- anneal-assumes a live box projects its pointee through the data pointer.
+-- anneal-assumes a mutable step consumes one live row or reports a fault.
+-- anneal-assumes decoding yields stored group bytes, counts and valid roots.
+-- anneal-assumes returned tree loans identify the current readable header.
+-- anneal-assumes parked batches retain key bytes and distinct indexes.
+-- anneal-assumes stale-key erase returns an optional old guard or a fault.
+-- anneal-assumes an erase returns root and retired pages; a miss keeps both.
+-- anneal-assumes reborrowed writes reach the following service transition.
+-- anneal-assumes page locks succeed and page iterators visit each item once.
+-- anneal-assumes codec, storage and primitive page grants terminate.
 
 prelude
 import ModeSpec
@@ -34,6 +48,7 @@ import EndpointSpec
 import OwnedSpec
 import RelocSpec
 import TableApiSpec
+import ProgressSpec
 
 namespace Ordered
 open Spec TreeFlow
@@ -283,11 +298,19 @@ def Production : Prop :=
   (∀ c, Law true (Direct.words c) compareWords) ∧
   ∀ c, Law false (Direct.slices c) compareBytes
 
+-- Expose the complete table-call contract as one receipt root. The
+-- read and endpoint laws include their own finite executions; the
+-- remaining controllers have their own progress obligations.
+structure Calls : Prop where
+  reads : TableRead.Law
+  edges : TableRead.Edge.Law
+  owned : TableRead.Owned.Law
+  tables : TableApi.Law
+  progress : TableProgress.Law
+
 open Trusted.MirSemantics
 noncomputable def specs : SpecsV2 :=
   { Update.specs with property := fun p =>
-      Update.specs.property p ∧ Production ∧ General ∧ Native ∧
-      TableRead.Law ∧ TableRead.Edge.Law ∧ TableRead.Owned.Law ∧
-      TableApi.Law ∧ RunModes }
+      Update.specs.property p ∧ Production ∧ General ∧ Native ∧ Calls ∧ RunModes }
 
 end Ordered

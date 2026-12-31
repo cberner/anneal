@@ -138,10 +138,13 @@ private theorem adjusted (f : Feed) (d : Directory) (l : Lift.Layer) (r : Result
     | one => exact gives ⟨⟨child, valid⟩, trivial⟩
     | two => exact gives ⟨⟨child, valid⟩, trivial⟩
 
+-- Count one leaf and one frame per branch, even when a split travels
+-- all the way to the root. A replacement root is not an extra descent.
 private theorem grows (f : Feed) (pick : Separator) (d : Directory) (s : Store)
     (h : Nat) (a : Source) (right : Bool) (saved : s a.p = some a.page)
     (initial : a.n = 0) :
     Ensures (push f pick d s h a right) (fun z =>
+      z.1.up.ids.length = h + 1 ∧
       z.1.Allowed pick d s ∧ z.1.up.a = a ∧ z.1.up.right = right ∧ Inspected f z.1) := by
   induction h generalizing a right with
   | zero =>
@@ -162,7 +165,7 @@ private theorem grows (f : Feed) (pick : Separator) (d : Directory) (s : Store)
     have opened : t.Open d s :=
       ⟨by rw [old]; exact leaf entry, saved, valid.1,
         by rw [old]; exact valid.2.1, valid.2.2.1, absent⟩
-    exact ⟨⟨opened, valid.2.2.2, allowed⟩, rfl, dir, idx.symm ▸ answer, own⟩
+    exact ⟨rfl, ⟨opened, valid.2.2.2, allowed⟩, rfl, dir, idx.symm ▸ answer, own⟩
   | succ n ih =>
     rw [push]
     apply fetches
@@ -178,7 +181,8 @@ private theorem grows (f : Feed) (pick : Separator) (d : Directory) (s : Store)
     apply needs
     intro valid
     apply thenGives (ih l.childSource l.rightmost child rfl)
-    intro z lower
+    intro z reached
+    obtain ⟨depth, lower⟩ := reached
     apply needs
     intro fresh
     apply thenGives (adjusted f (final d z.1.up.rs) l z.1.up.r z.2)
@@ -188,7 +192,8 @@ private theorem grows (f : Feed) (pick : Separator) (d : Directory) (s : Store)
     have eq : l.parent = a := by
       change { a with n := 0 } = a
       rw [← initial]
-    exact ⟨⟨parent, ⟨pos.2, valid.2⟩, lower.1, lower.2.1, lower.2.2.1, fresh, act.1⟩,
+    exact ⟨congrArg Nat.succ depth,
+      ⟨parent, ⟨pos.2, valid.2⟩, lower.1, lower.2.1, lower.2.2.1, fresh, act.1⟩,
       eq, rfl, ⟨pos.2, answer⟩, act.2, lower.2.2.2⟩
 
 private theorem raised (f : Feed) (c : Config) (d : Directory)
@@ -217,6 +222,7 @@ theorem insertEnsures (f : Feed) (pick : Separator) (d : Directory) (s : Store)
     (c : Config) (h : Nat) (p : Page) (sum : BitVec 128) (k v : Bytes) :
     Ensures (insert f pick d s c h p sum k v) (fun z =>
       let w := z.1
+      w.up.ids.length = h + 1 ∧
       w.Allowed pick d s ∧ w.up.Space c z.2 d ∧ w.up.a.c = c ∧ w.up.a.p = p ∧
       w.up.right = true ∧ w.up.a.k = k ∧ w.up.a.v = v ∧ w.up.a.sum = sum ∧
       Inspected f w) := by
@@ -227,14 +233,14 @@ theorem insertEnsures (f : Feed) (pick : Separator) (d : Directory) (s : Store)
   apply thenGives (raised f c d z.1.up z.2)
   intro g room
   apply gives
-  obtain ⟨allowed, src, right, reads⟩ := path
-  exact ⟨allowed, room, congrArg Source.c src, congrArg Source.p src, right,
+  obtain ⟨depth, allowed, src, right, reads⟩ := path
+  exact ⟨depth, allowed, room, congrArg Source.c src, congrArg Source.p src, right,
     congrArg Source.k src, congrArg Source.v src, congrArg Source.sum src, reads⟩
 
 theorem ofInsert : InsertLaw := by
   intro f pick d s c h p sum k v success
   have run := insertEnsures f pick d s c h p sum k v
   obtain ⟨⟨w, g⟩, returned, valid⟩ := run.result success
-  exact ⟨w, g, returned, valid⟩
+  exact ⟨w, g, returned, valid.2⟩
 
 end Direct.Primitive

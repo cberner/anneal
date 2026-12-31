@@ -62,7 +62,7 @@ theorem side (types : Types f c) (order : KeyOrder c cmp)
       Scan.Down a (edge last) t.root x ∧ Descended a last t.root x := by
     intro allow
     have go := policy down allow
-    exact ⟨go, Scan.descend width go [] [t.root] room⟩
+    exact ⟨go, Scan.descend go [] [t.root] room⟩
   cases last with
   | false =>
     have has : x.tip.pos < x.tip.len := by

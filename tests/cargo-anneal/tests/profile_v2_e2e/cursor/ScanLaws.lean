@@ -31,9 +31,9 @@ theorem subjects : Subjects :=
     ⟨Mir.slices37, rfl, rfl, rfl, rfl, rfl⟩, ⟨Mir.slices0, rfl, rfl, rfl, rfl, rfl⟩⟩
 
 theorem client {c : Config} {cmp : Compare} {q : Queries}
-    (ord : KeyOrder c cmp) (width : c.keyWidth = c.valueWidth)
+    (ord : KeyOrder c cmp) (_width : c.keyWidth = c.valueWidth)
     (route : Routing c cmp q) : Client c cmp q :=
-  fun store allow => laws (w := ⟨c, store, cmp, q, allow⟩) ord route width
+  fun store allow => laws (w := ⟨c, store, cmp, q, allow⟩) ord route
 
 theorem pointRouting (fixed : Bool) {c : Config} {cmp : Compare}
     (ord : KeyOrder c cmp) :

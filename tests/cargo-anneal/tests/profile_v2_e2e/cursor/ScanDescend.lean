@@ -75,7 +75,7 @@ private theorem descend_branch {page used : Bytes} {ps ks i q} {pre path : List 
       (.child child bytes (.no (Nat.not_le_of_gt room)
         rest)))))
 
-private theorem descend_loop (width : w.cfg.keyWidth = w.cfg.valueWidth)
+private theorem descend_loop
     (down : Down w g p x) (pre : List Frame) (past : List Page)
     (depth : pre.length + x.path.length ≤ 128) :
     PathResult w (loop w p g pre past) (leafValue x.tip) (pre ++ x.path) := by
@@ -85,7 +85,7 @@ private theorem descend_loop (width : w.cfg.keyWidth = w.cfg.valueWidth)
     refine ⟨past, ?_⟩
     rw [show (⟨[], ⟨p, i, xs.length⟩⟩ : Focus).path = [] from rfl, List.append_nil]
     exact .memory stored fields.header.kind (.check (nonempty fields.header)
-      (.memory stored fields.header.kind (.leaf rfl width fields
+      (.memory stored fields.header.kind (.leaf rfl rfl fields
         (.call (lower_entry p fields slot) rfl (.done rfl)))))
   | @step p page used ps ks i q x stored fields slot child bytes rest ih =>
     let f : Frame := ⟨p, i⟩
@@ -129,11 +129,11 @@ def descendTrace (w : World) (p : Page) (g : Gap Bytes)
   Trace w .descend [.page p, gap g, .mutable (.frames pre), .mutable fetcher]
     (.live past) after out [.frames path, fetcher]
 
-theorem descend (width : w.cfg.keyWidth = w.cfg.valueWidth)
+theorem descend
     (down : Down w g p x) (pre : List Frame) (past : List Page)
     (depth : pre.length + x.path.length ≤ 128) :
     PathResult w (descendTrace w p g pre past) (leafValue x.tip) (pre ++ x.path) := by
-  cases descend_loop width down pre past depth with
+  cases descend_loop down pre past depth with
   | inl ok =>
     let ⟨done, proof⟩ := ok
     exact .inl ⟨done, .jump proof⟩

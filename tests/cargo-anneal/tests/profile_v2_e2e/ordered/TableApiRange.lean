@@ -39,7 +39,7 @@ private theorem pair (d : Scan.Side) (g : Scan.Guard) (bs : Bytes) : item d g bs
 private theorem io (d : Scan.Side) (e : Data) : rangeError d e := by
   cases d <;> exact ⟨rfl, rfl⟩
 
-private theorem wrapSteps {w : Scan.World} {fixed v log ds rs}
+theorem wrapSteps {w : Scan.World} {fixed v log ds rs}
     (types : Types fixed w.cfg) (calls : Scan.Executes w v log ds rs) :
     PublicSteps fixed w v log ds rs := by
   induction calls with

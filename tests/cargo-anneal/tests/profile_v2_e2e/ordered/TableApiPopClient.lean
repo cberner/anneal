@@ -62,7 +62,7 @@ theorem singleton {p : Trusted.MirAst.Program} (checked : Ordered.specs.property
           (¬ Slot false ⟨bc, j.a.p, j.a.page, i, j.a.q⟩ j ([], content) k v reversed) ∧
           (¬ Slot false ⟨bc, j.a.p, j.a.page, i, j.a.q⟩ j ([], content) v k reversed) := by
   have receipt := checked.1
-  have api := checked.2.2.2.2.2.2.2.1
+  have api := checked.2.2.2.2.1.tables
   obtain ⟨_, _, _, s, made, _⟩ := createOne receipt.1.2.2.2.1 receipt.2.2.1
   refine ⟨s, made, ?_⟩
   obtain ⟨_, _, stored, t, root, items, base⟩ := made
@@ -113,7 +113,7 @@ theorem twoSupplies {p : Trusted.MirAst.Program} (checked : Ordered.specs.proper
       Direct.Primitive.Returns (ownedRemoval s) (k, u, a) ∧
       j.own = false ∧ k.own = true ∧ ¬Direct.Primitive.Returns (ownedRemoval s) (j, w, g) := by
   have receipt := checked.1
-  have api := checked.2.2.2.2.2.2.2.1
+  have api := checked.2.2.2.2.1.tables
   obtain ⟨_, _, _, s, made, _⟩ := createOne receipt.1.2.2.2.1 receipt.2.2.1
   refine ⟨s, made, ?_⟩
   obtain ⟨_, _, stored, t, root, items, base⟩ := made
@@ -254,7 +254,7 @@ theorem twoLevels {p : Trusted.MirAst.Program} (checked : Ordered.specs.property
       Direct.Primitive.Returns (Direct.Primitive.delete (grants.input (config f) (cmp f))
         (pick f) (table f) (db f) (config f) 1 (root f).root e.1 true) (j, w, g) ∧
       Popped backend f (config f) (cmp f) (start f) 1 (root f) last x e kept j w g 999 := by
-  have api := checked.2.2.2.2.2.2.2.1
+  have api := checked.2.2.2.2.1.tables
   have uses : FromStore f (config f) (cmp f) (pick f) := by
     cases f
     · exact api.endpoints.2.2 cfg

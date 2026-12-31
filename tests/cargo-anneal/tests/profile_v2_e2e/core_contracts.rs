@@ -2258,15 +2258,15 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, request: Value, unit: PackingU
     let mut args =
         vec!["--child-timeout-secs", "3600", "--lean-memory-mb", "4800", "--export-lean-lib"];
     // Ordered.verify includes the controller and every supplementary
-    // operation. The inspector needs more than 128 MiB. With the whole-tree
-    // splice proof the export exceeds 384 MiB. Allow 416 MiB for this
-    // export and keep the other units on defaults.
+    // operation. The inspector needs more than 128 MiB. The splice and
+    // table progress proofs take the export just over 416 MiB. Allow
+    // 424 MiB for this fixture and keep other units on the defaults.
     if matches!(unit, PackingUnit::Update(_)) {
         args.extend([
             "--max-inspector-output-bytes",
             "268435456",
             "--max-proof-export-bytes",
-            "436207616",
+            "444596224",
         ]);
     }
     eprintln!(

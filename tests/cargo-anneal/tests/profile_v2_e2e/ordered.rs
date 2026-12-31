@@ -224,7 +224,7 @@ pub(crate) fn disclose(root: &str, source: &str, notes: &mut BTreeSet<String>) -
             include(include_str!("update/UpdateCheckSpec.lean"), 64, Some(&EDITS));
             include(include_str!("cursor/ScanSpec.lean"), 13, Some(&RANGE));
             include(include_str!("relocate/RelocSpec.lean"), 22, Some(&RELOCATE));
-            include(source, 17, Some(&TABLE_READS));
+            include(source, 31, Some(&TABLE_READS));
         }
         _ => panic!("unexpected ordered specification {root}"),
     }
@@ -697,6 +697,7 @@ pub(crate) fn update_inputs(
     LOOKUP.programs(inventory, &mut add);
     TABLE_READS.programs(inventory, &mut add);
     let table = projection(dir, include_str!("ordered/table_mir.rs"), TABLE_MIR);
+    table_api::check_projection(&table);
     inventory.source(TABLE_MODULE, &table);
     add("specification", TABLE_MODULE, &table);
     EDITS.programs(inventory, &mut add);
@@ -757,6 +758,34 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         TableApiPopFeedSpec,
         TableApiPopSpec,
         TableApiSessionSpec,
+        ProgressEditSpec,
+        BatchProgressSpec,
+        WalkProgressSpec,
+        ProgressSpec,
+        MultiStepSpec,
+        MultiFreeSpec,
+        MultiInlineSpec,
+        MultiWalkSpec,
+        MultiOpenSpec,
+        MultiGroupSpec,
+        BufferProgressSpec,
+        FlushFrameSpec,
+        FlushSeekSpec,
+        FlushCloseSpec,
+        FlushStoredSpec,
+        FilterCloseSpec,
+        FilterLoopSpec,
+        FilterClientSpec,
+        RetainLoopSpec,
+        RetainFinishSpec,
+        ParkResolveSpec,
+        ParkEndSpec,
+        ParkActivateSpec,
+        ParkCloseSpec,
+        ParkChainSpec,
+        ParkClientSpec,
+        EditFaultSpec,
+        FaultRouteSpec,
         TableApiSpec,
     );
     modules!(
@@ -781,6 +810,38 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         TableApiSession,
         TableApiPopClient,
         TableApiExamples,
+        ProgressExamples,
+        MemberExamples,
+        LoanExamples,
+        ProgressEdit,
+        WalkProgressLaws,
+        BatchProgress,
+        TableProgressLaws,
+        MultiFree,
+        MultiInline,
+        MultiWalk,
+        MultiOpen,
+        MultiGroupLaws,
+        BufferProgress,
+        FlushFrame,
+        FlushSeek,
+        FlushClose,
+        FlushStored,
+        FilterClose,
+        FilterLoop,
+        FilterClient,
+        RetainLoop,
+        RetainFinish,
+        ParkResolve,
+        ParkEnd,
+        ParkActivate,
+        ParkClose,
+        ParkChain,
+        ParkRead,
+        ParkRelease,
+        ParkClient,
+        EditFault,
+        FaultRoute,
         TableApiLaws,
     );
     modules!(add, "proof", "ordered", ModeProof, ModeClient);
@@ -1238,11 +1299,11 @@ fn range_roots(cmd: &mut dyn Selection, key: &str) {
 // These projection drivers stop after analysis and only request metadata.
 // Compare its output with the reviewed input and check the overlap
 // with both native programs inside the receipt.
-const SCAN_MIR: &str = "a61ef793aefb0cf8f6448f8d35361532fea41177d47c8fe2430cdfd1e2f8f81c";
+const SCAN_MIR: &str = "4de3e67443ba65e0818a6b52538853bbcf5219220a98e9eae46b7f6b5e3575c8";
 const RELOC_INPUT: &str = "c8e6a8f794b2527f518e3cce1fe1dbdfff469f631e841605ee472d9f8263257a";
 
 const TABLE_MODULE: &str = "TableApiMir";
-const TABLE_MIR: &str = "46e000eaf8601c423f6851bebb4b20f4a1597a6bb06ef45d591e89bff25224ea";
+const TABLE_MIR: &str = "de79e9967df3a2960b059efed6e6a08412eace1a530dfc709e6a5806fba479d1";
 const PROJECTIONS: [(&str, &str); 3] =
     [("ScanMir", SCAN_MIR), ("RelocInput", RELOC_INPUT), (TABLE_MODULE, TABLE_MIR)];
 
@@ -1252,6 +1313,10 @@ fn projection(dir: &tempfile::TempDir, driver: &str, digest: &str) -> String {
     let lib = root.join("lib");
     let mapper = build.path().join("project");
     fs::write(build.path().join("project.rs"), driver).unwrap();
+    if driver == include_str!("ordered/table_mir.rs") {
+        fs::write(build.path().join("progress_mir.rs"), include_str!("ordered/progress_mir.rs"))
+            .unwrap();
+    }
     let built = Command::new(root.join("bin/rustc"))
         .current_dir(build.path())
         .args(["--edition", "2024", "project.rs", "-L"])
@@ -1958,7 +2023,13 @@ pub(crate) fn ordered() {
         let (table, api) = table_scan(tb);
         let methods = api["methods"].as_object().unwrap();
         assert_eq!(methods.len(), 212);
-        assert_eq!(methods.values().filter(|m| !m["projection"].is_null()).count(), 33);
+        assert_eq!(methods.values().filter(|m| !m["projection"].is_null()).count(), 74);
+        let insert = &methods["table::Table::<'txn, K, V>::insert"]["projection"];
+        assert_eq!(insert["result"], "Update.Public.Insert");
+        assert_eq!(insert["progress"], "TableProgress.Mutations");
+        let key = "table::Table::<'txn, K, V>::retain_in";
+        assert_eq!(methods[key]["projection"]["progress"], "TableProgress.Keep.Law");
+        assert_eq!(api["supplementary"]["progress"], "Ordered.Calls");
         let owned = &methods["table::ReadOnlyTable::<K, V>::get_owned"]["projection"];
         assert_eq!(owned["result"], "TableApi.LookupAt");
         assert_eq!(owned["instances"].as_object().unwrap().len(), 2);
@@ -2238,6 +2309,45 @@ impl Scope {
         The path iterator consumes each parent once in reverse; successful edits \
         require the local reservations in the update contract. An error is not a \
         rollback guarantee. This is not an additional safety judgment.";
+        const PROGRESS: &str = "Ordered.Calls combines the three TableRead laws, \
+        TableApi.Law and TableProgress.Law. The first four carry their own read, \
+        wrapper and endpoint runs. The last adds finite progress for the remaining \
+        projected controllers. A lawful total order and valid encoded keys are required; \
+        comparison, codec and predicate callbacks return without unwinding. The \
+        page store, locks, leases, drops and release queues obey their contracts \
+        and terminate. A read may report a fault at the requested page. Insert \
+        and remove stop at the first denied read of the selected path, release \
+        each admitted ancestor and forward the error. An initially empty insert \
+        also covers a failed leaf allocation. Successful writes require the \
+        reserved local buffers, page grants and disjoint new \
+        levels in the update and splice contracts. Descent consumes height; ascent \
+        and sibling repair consume path frames. Higher roots consume live groups. \
+        The collection constructor starts from the stored guard. An external \
+        decoder supplies the inline count and key spans or a valid member subtree. \
+        Its correspondence to the stored bytes is assumed, not proved. Opening \
+        that subtree is lazy; its first actual seek can fail. Fixed traversals \
+        charge remaining rows and nested members; buffered scans \
+        consume indexes and parked snapshots retain their bytes. A settled mutable \
+        step consumes one live row or reports a fault. RangeMut peeks and moves \
+        return legal loans even on error; the last loan feeds both end flushes. \
+        A parked batch has valid detached indexes. Each seek sees a well-formed \
+        current root. A stale-key erase can succeed with or without an old guard. \
+        A miss leaves the root and queued pages unchanged. Resolution drains the \
+        returned queue after every attempt, including on error; a fault poisons the \
+        range and stops the batch. Only success permits a single retry. \
+        A failed retain scan retries cleanup on the returned cursor, not a new \
+        one. Cursor cleanup uses the updated root and retired pages even on error. \
+        For each conditional release after a splice the allocator appends the page \
+        unless freed immediately. Drains and retain's merge consume the resulting \
+        queue. In pop, the local free handle is shared through merge; its contents \
+        are a storage contract, not an independently computed queue. A seek or \
+        removal error is forwarded, not a derivation of a backend failure. \
+        Consuming close passes the returned receiver to the implicit drop. \
+        Primitive drops terminate and preserve the projected control and live \
+        loans. Iterator finalization drains finite lists and may fail. No \
+        exhaustion is implied under cursor reversal. \
+        A terminal error does not imply rollback or a proof of full map semantics \
+        for the separate entry, mutable cursor, predicate or multimap milestones.";
         const MUTATOR: &str = "EntrySuccessSpec requires local reads, reservations and service \
         contracts on an isolated transaction. The verifier lists the individual clauses.";
         const EDIT: &str = "UpdateCheckSpec adds the wrapper and guard contracts, \
@@ -2404,7 +2514,7 @@ impl Scope {
             "RelocVerify.verify" => ("relocate", &[RELOCATE], &[MOVE]),
             "Direct.verify" => ("mutator", &[], &[MUTATOR]),
             "Ordered.verify" => {
-                ("ordered", ORDERED_CAPTURES, &[POINT, TABLE, MUTATOR, EDIT, SCAN, MOVE])
+                ("ordered", ORDERED_CAPTURES, &[POINT, TABLE, PROGRESS, MUTATOR, EDIT, SCAN, MOVE])
             }
             _ => panic!("unrecognized redb theorem {theorem}"),
         };
@@ -2680,8 +2790,23 @@ fn ordered_disclosures_cover_each_specification() {
         "-- anneal-assumes guards retain the transaction and pin pages until release.",
         "-- anneal-assumes table callbacks, clones, drops and storage calls terminate.",
         "-- anneal-assumes successful loans, copies and releases have enough space.",
+        "-- anneal-assumes the saved path iterator yields every frame once, leaf to root.",
+        "-- anneal-assumes local free handles retain queued pages through the merge.",
+        "-- anneal-assumes the allocator appends only pages not freed immediately.",
+        "-- anneal-assumes primitive drops preserve projected control and live loans.",
         "-- anneal-assumes cursor cleanup merges pending frees before it returns.",
         "-- anneal-assumes the selected range and Borrow instances preserve keys.",
+        "-- anneal-assumes comparisons and predicates return without unwinding.",
+        "-- anneal-assumes a live box projects its pointee through the data pointer.",
+        "-- anneal-assumes a mutable step consumes one live row or reports a fault.",
+        "-- anneal-assumes decoding yields stored group bytes, counts and valid roots.",
+        "-- anneal-assumes returned tree loans identify the current readable header.",
+        "-- anneal-assumes parked batches retain key bytes and distinct indexes.",
+        "-- anneal-assumes stale-key erase returns an optional old guard or a fault.",
+        "-- anneal-assumes an erase returns root and retired pages; a miss keeps both.",
+        "-- anneal-assumes reborrowed writes reach the following service transition.",
+        "-- anneal-assumes page locks succeed and page iterators visit each item once.",
+        "-- anneal-assumes codec, storage and primitive page grants terminate.",
         "-- anneal-assumes Table.Run and Table.ByService assume an ordered subtree batch.",
         "-- anneal-assumes Table.ByService allows replies only at unsupported calls.",
         "-- anneal-assumes Table.ByHistory requires local checks on all service replies.",
@@ -3119,6 +3244,72 @@ fn revise_pair(ordered: bool, edit: impl FnOnce(&mut serde_json::Value, &mut ser
     retained_controller(dir.path(), !ordered, "c");
 }
 
+#[test]
+#[should_panic(expected = "retained disclosures changed")]
+fn retained_progress_rejects_a_missing_call() {
+    revise_pair(true, |_, inputs| {
+        let calls = inputs["TableApiMir"]["progress_claims"].as_object_mut().unwrap();
+        let removed = calls.remove("writeInsert").unwrap();
+        assert_eq!(removed["progress"], "TableProgress.Mutations");
+    });
+}
+
+#[test]
+#[should_panic(expected = "retained disclosures changed")]
+fn retained_progress_rejects_session_as_extraction_result() {
+    revise_pair(true, |_, inputs| {
+        let call = &mut inputs["TableApiMir"]["progress_claims"]["extract"];
+        assert_eq!(call["result"], "TableProgress.Filter.Open");
+        assert_eq!(call["progress"], "TableProgress.Park.Extraction");
+        call["result"] = json!("TableProgress.Filter.Session");
+    });
+}
+
+#[test]
+#[should_panic(expected = "retained disclosures changed")]
+fn retained_progress_rejects_inner_seek_as_public_result() {
+    revise_pair(true, |_, inputs| {
+        let call = &mut inputs["TableApiMir"]["progress_claims"]["makeCursor"];
+        assert_eq!(call["result"], "TableApi.BoundLaw");
+        call["result"] = json!("TableApi.Positioned");
+    });
+}
+
+#[test]
+fn retained_progress_covers_the_actual_call_domains() {
+    let scope = Scope::of("Ordered.verify");
+    let progress = scope
+        .contracts
+        .iter()
+        .find(|s| s.starts_with("Ordered.Calls "))
+        .expect("missing progress contract");
+    for fragment in [
+        "TableApi.Law",
+        "TableProgress.Law",
+        "comparison, codec and predicate callbacks",
+        "fault",
+        "reserved",
+        "height",
+        "remaining",
+        "first denied read",
+        "failed leaf allocation",
+        "cursor reversal",
+        "collection constructor",
+        "updated root and retired pages",
+        "parked",
+        "with or without an old guard",
+        "drains the returned queue after every attempt",
+        "a fault poisons the range",
+        "finalization",
+        "implicit drop",
+        "local free handle",
+        "conditional release",
+        "decoder supplies",
+    ] {
+        assert!(progress.contains(fragment), "missing progress disclosure: {fragment}");
+    }
+}
+
 fn omit_program(name: &str) {
     revise_pair(true, |receipt, inputs| {
         inputs.as_object_mut().unwrap().remove(name).unwrap();
@@ -3531,6 +3722,10 @@ fn omit_ordered_assumption(fragment: &str) {
 
 receipt_rejections! {
     omit_ordered_assumption;
+    retained_controller_pair_checks_stale_key("stale-key erase returns") =>
+        "stale-key erase returns an optional old guard or a fault.";
+    retained_controller_pair_checks_erase_owner("an erase returns root") =>
+        "an erase returns root and retired pages; a miss keeps both.";
     retained_controller_pair_checks_flush_gap("the gap uses the earlier leaf") =>
         "the gap uses the earlier leaf at a leaf boundary.";
     retained_controller_pair_checks_relocation_assumptions("page size at most 2^32") =>
@@ -3636,6 +3831,54 @@ receipt_rejections! {
         "missing ExitSpec declaration Update.Machine.Caller.ReturnSlot.readTb";
     retained_controller_pair_requires_slot_law("Update.Table.BySlot") =>
         "missing TableRunSpec declaration Update.Table.BySlot";
+    retained_pair_requires_progress_walk_budget("WalkProgress.Budget") =>
+        "missing WalkProgressSpec declaration WalkProgress.Budget";
+    retained_pair_requires_progress_walk_ranges("WalkProgress.Ranges") =>
+        "missing WalkProgressSpec declaration WalkProgress.Ranges";
+    retained_pair_requires_progress_walk_crossing("WalkProgress.Crossing") =>
+        "missing WalkProgressSpec declaration WalkProgress.Crossing";
+    retained_pair_requires_progress_walk_cursors("WalkProgress.Cursors") =>
+        "missing WalkProgressSpec declaration WalkProgress.Cursors";
+    retained_pair_requires_progress_walk_law("WalkProgress.Law") =>
+        "missing WalkProgressSpec declaration WalkProgress.Law";
+    retained_pair_requires_progress_batch_spine("TreeFlow.SpliceRun.Progress.Spine") =>
+        "missing BatchProgressSpec declaration TreeFlow.SpliceRun.Progress.Spine";
+    retained_pair_requires_progress_batch_root("TreeFlow.SpliceRun.Progress.Root") =>
+        "missing BatchProgressSpec declaration TreeFlow.SpliceRun.Progress.Root";
+    retained_pair_requires_progress_batch_groups("TreeFlow.SpliceRun.Progress.Groups") =>
+        "missing BatchProgressSpec declaration TreeFlow.SpliceRun.Progress.Groups";
+    retained_pair_requires_progress_batch_leafpass_runs("TreeFlow.SpliceRun.Progress.LeafPass.Runs") =>
+        "missing BatchProgressSpec declaration TreeFlow.SpliceRun.Progress.LeafPass.Runs";
+    retained_pair_requires_progress_batch_complete("TreeFlow.SpliceRun.Progress.Complete") =>
+        "missing BatchProgressSpec declaration TreeFlow.SpliceRun.Progress.Complete";
+    retained_pair_requires_progress_batch_empty("TreeFlow.SpliceRun.Progress.Empty") =>
+        "missing BatchProgressSpec declaration TreeFlow.SpliceRun.Progress.Empty";
+    retained_pair_requires_progress_batch_rejected("TreeFlow.SpliceRun.Progress.Rejected") =>
+        "missing BatchProgressSpec declaration TreeFlow.SpliceRun.Progress.Rejected";
+    retained_pair_requires_progress_batch_law("TreeFlow.SpliceRun.Progress.Law") =>
+        "missing BatchProgressSpec declaration TreeFlow.SpliceRun.Progress.Law";
+    retained_pair_requires_progress_edit("TableProgress.Edits") =>
+        "missing ProgressEditSpec declaration TableProgress.Edits";
+    retained_pair_requires_progress_all("TableProgress.Law") =>
+        "missing ProgressSpec declaration TableProgress.Law";
+    retained_pair_requires_progress_cut("TableProgress.Cut") =>
+        "missing ProgressEditSpec declaration TableProgress.Cut";
+    retained_pair_requires_progress_add("TableProgress.Add") =>
+        "missing ProgressEditSpec declaration TableProgress.Add";
+    retained_pair_requires_progress_miss("TableProgress.Miss") =>
+        "missing ProgressEditSpec declaration TableProgress.Miss";
+    retained_pair_requires_progress_applied("TableProgress.Applied") =>
+        "missing ProgressEditSpec declaration TableProgress.Applied";
+    retained_pair_requires_progress_added("TableProgress.Added") =>
+        "missing ProgressEditSpec declaration TableProgress.Added";
+    retained_pair_requires_progress_removed("TableProgress.Removed") =>
+        "missing ProgressEditSpec declaration TableProgress.Removed";
+    retained_pair_requires_progress_validation("TableProgress.Validation") =>
+        "missing ProgressEditSpec declaration TableProgress.Validation";
+    retained_pair_requires_progress_calls("TableProgress.Calls") =>
+        "missing ProgressEditSpec declaration TableProgress.Calls";
+    retained_pair_requires_progress_public_steps("TableProgress.Ranges") =>
+        "missing ProgressSpec declaration TableProgress.Ranges";
     retained_pair_requires_api_session_range("TableApi.Scanned") =>
         "missing TableApiSessionSpec declaration TableApi.Scanned";
     retained_pair_requires_api_session_equality("TableApi.Partition") =>
@@ -3670,6 +3913,276 @@ receipt_rejections! {
         "missing TableApiPopFeedSpec declaration TableApi.Pop.Stops";
     retained_pair_requires_pop_endpoint_law("TableApi.Pop.Progress") =>
         "missing TableApiPopFeedSpec declaration TableApi.Pop.Progress";
+    retained_pair_requires_progress_multi_written("TableProgress.Written") =>
+        "missing MultiStepSpec declaration TableProgress.Written";
+    retained_pair_requires_progress_multi_writes("TableProgress.Writes") =>
+        "missing MultiStepSpec declaration TableProgress.Writes";
+    retained_pair_requires_progress_drop_site("TableProgress.DropSite") =>
+        "missing MultiStepSpec declaration TableProgress.DropSite";
+    retained_pair_requires_progress_multi_both("TableProgress.Multi.Both") =>
+        "missing MultiStepSpec declaration TableProgress.Multi.Both";
+    retained_pair_requires_progress_multi_inline("TableProgress.Multi.Inline") =>
+        "missing MultiInlineSpec declaration TableProgress.Multi.Inline";
+    retained_pair_requires_progress_multi_inline_law("TableProgress.Multi.InlineLaw") =>
+        "missing MultiInlineSpec declaration TableProgress.Multi.InlineLaw";
+    retained_pair_requires_progress_multi_drain("TableProgress.Multi.Drain") =>
+        "missing MultiFreeSpec declaration TableProgress.Multi.Drain";
+    retained_pair_requires_progress_multi_final("TableProgress.Multi.Final") =>
+        "missing MultiFreeSpec declaration TableProgress.Multi.Final";
+    retained_pair_requires_progress_multi_free_law("TableProgress.Multi.FreeLaw") =>
+        "missing MultiFreeSpec declaration TableProgress.Multi.FreeLaw";
+    retained_pair_requires_progress_multi_steps("TableProgress.Multi.Steps") =>
+        "missing MultiWalkSpec declaration TableProgress.Multi.Steps";
+    retained_pair_requires_progress_multi_values("TableProgress.Multi.Values") =>
+        "missing MultiWalkSpec declaration TableProgress.Multi.Values";
+    retained_pair_requires_progress_multi_walk("TableProgress.Multi.Walk") =>
+        "missing MultiWalkSpec declaration TableProgress.Multi.Walk";
+    retained_pair_requires_progress_multi_linked("TableProgress.Multi.Linked") =>
+        "missing MultiGroupSpec declaration TableProgress.Multi.Linked";
+    retained_pair_requires_progress_multi_visit("TableProgress.Multi.Visit") =>
+        "missing MultiGroupSpec declaration TableProgress.Multi.Visit";
+    retained_pair_requires_progress_multi_nested("TableProgress.Multi.Nested") =>
+        "missing MultiGroupSpec declaration TableProgress.Multi.Nested";
+    retained_pair_requires_progress_multi_law("TableProgress.Multi.Law") =>
+        "missing MultiGroupSpec declaration TableProgress.Multi.Law";
+    retained_pair_requires_progress_layout_memberwords("Scan.Mir.memberWords") =>
+        "missing ScanMir declaration Scan.Mir.memberWords";
+    retained_pair_requires_progress_layout_memberslices("Scan.Mir.memberSlices") =>
+        "missing ScanMir declaration Scan.Mir.memberSlices";
+    retained_pair_requires_progress_layout_groupwords("Scan.Mir.groupWords") =>
+        "missing ScanMir declaration Scan.Mir.groupWords";
+    retained_pair_requires_progress_layout_groupslices("Scan.Mir.groupSlices") =>
+        "missing ScanMir declaration Scan.Mir.groupSlices";
+    retained_pair_requires_progress_layout_valuewidth("Scan.Mir.valueWidth") =>
+        "missing ScanMir declaration Scan.Mir.valueWidth";
+    retained_pair_requires_progress_buffer_copy("TableProgress.Buffer.Copy") =>
+        "missing BufferProgressSpec declaration TableProgress.Buffer.Copy";
+    retained_pair_requires_progress_buffer_extend("TableProgress.Buffer.Extend") =>
+        "missing BufferProgressSpec declaration TableProgress.Buffer.Extend";
+    retained_pair_requires_progress_buffer_completed("TableProgress.Buffer.Completed") =>
+        "missing BufferProgressSpec declaration TableProgress.Buffer.Completed";
+    retained_pair_requires_progress_flush_ready("TableProgress.Flush.Ready") =>
+        "missing FlushFrameSpec declaration TableProgress.Flush.Ready";
+    retained_pair_requires_progress_flush_idle("TableProgress.Flush.Idle") =>
+        "missing FlushFrameSpec declaration TableProgress.Flush.Idle";
+    retained_pair_requires_progress_flush_applied("TableProgress.Flush.Applied") =>
+        "missing FlushFrameSpec declaration TableProgress.Flush.Applied";
+    retained_pair_requires_progress_flush_seek("TableProgress.Flush.Seek") =>
+        "missing FlushSeekSpec declaration TableProgress.Flush.Seek";
+    retained_pair_requires_progress_flush_reached("TableProgress.Flush.Reached") =>
+        "missing FlushSeekSpec declaration TableProgress.Flush.Reached";
+    retained_pair_requires_progress_flush_refocus("TableProgress.Flush.Refocus") =>
+        "missing FlushSeekSpec declaration TableProgress.Flush.Refocus";
+    retained_pair_requires_progress_flush_reset("TableProgress.Flush.Reset") =>
+        "missing FlushCloseSpec declaration TableProgress.Flush.Reset";
+    retained_pair_requires_progress_flush_finalize("TableProgress.Flush.Finalize") =>
+        "missing FlushCloseSpec declaration TableProgress.Flush.Finalize";
+    retained_pair_requires_progress_flush_closed("TableProgress.Flush.Closed") =>
+        "missing FlushCloseSpec declaration TableProgress.Flush.Closed";
+    retained_pair_requires_progress_flush_quiet("TableProgress.Flush.Quiet") =>
+        "missing FlushCloseSpec declaration TableProgress.Flush.Quiet";
+    retained_pair_requires_progress_flush_selected("TableProgress.Flush.Selected") =>
+        "missing FlushStoredSpec declaration TableProgress.Flush.Selected";
+    retained_pair_requires_progress_flush_prepared("TableProgress.Flush.Prepared") =>
+        "missing FlushStoredSpec declaration TableProgress.Flush.Prepared";
+    retained_pair_requires_progress_flush_buffered("TableProgress.Flush.Buffered") =>
+        "missing FlushStoredSpec declaration TableProgress.Flush.Buffered";
+    retained_pair_requires_progress_flush_published("TableProgress.Flush.Published") =>
+        "missing FlushStoredSpec declaration TableProgress.Flush.Published";
+    retained_pair_requires_progress_flush_retirement("TableProgress.Flush.Retirement") =>
+        "missing FlushStoredSpec declaration TableProgress.Flush.Retirement";
+    retained_pair_requires_progress_flush_retires("TableProgress.Flush.Retires") =>
+        "missing FlushStoredSpec declaration TableProgress.Flush.Retires";
+    retained_pair_requires_progress_flush_law("TableProgress.Flush.Law") =>
+        "missing FlushStoredSpec declaration TableProgress.Flush.Law";
+    retained_pair_requires_progress_filter_shutdown("TableProgress.Filter.Shutdown") =>
+        "missing FilterCloseSpec declaration TableProgress.Filter.Shutdown";
+    retained_pair_requires_progress_after_close("TableProgress.Filter.AfterClose") =>
+        "missing FilterCloseSpec declaration TableProgress.Filter.AfterClose";
+    retained_pair_requires_progress_filter_finalize("TableProgress.Filter.Finalize") =>
+        "missing FilterCloseSpec declaration TableProgress.Filter.Finalize";
+    retained_pair_requires_progress_filter_latch("TableProgress.Filter.Latch") =>
+        "missing FilterCloseSpec declaration TableProgress.Filter.Latch";
+    retained_pair_requires_progress_filter_trip("TableProgress.Filter.Trip") =>
+        "missing FilterLoopSpec declaration TableProgress.Filter.Trip";
+    retained_pair_requires_progress_filter_scan_call("TableProgress.Filter.ScanCall") =>
+        "missing FilterLoopSpec declaration TableProgress.Filter.ScanCall";
+    retained_pair_requires_progress_filter_bound("TableProgress.Filter.Bound") =>
+        "missing FilterLoopSpec declaration TableProgress.Filter.Bound";
+    retained_pair_requires_progress_filter_call("TableProgress.Filter.Call") =>
+        "missing FilterLoopSpec declaration TableProgress.Filter.Call";
+    retained_pair_requires_progress_filter_advance("TableProgress.Filter.Advance") =>
+        "missing FilterClientSpec declaration TableProgress.Filter.Advance";
+    retained_pair_requires_progress_filter_open("TableProgress.Filter.Open") =>
+        "missing FilterClientSpec declaration TableProgress.Filter.Open";
+    retained_pair_requires_progress_filter_session("TableProgress.Filter.Session") =>
+        "missing FilterClientSpec declaration TableProgress.Filter.Session";
+    retained_pair_requires_progress_filter_law("TableProgress.Filter.Law") =>
+        "missing FilterClientSpec declaration TableProgress.Filter.Law";
+    retained_pair_requires_progress_retain_pass("TableProgress.Keep.Pass") =>
+        "missing RetainLoopSpec declaration TableProgress.Keep.Pass";
+    retained_pair_requires_progress_retain_scan("TableProgress.Keep.Scan") =>
+        "missing RetainLoopSpec declaration TableProgress.Keep.Scan";
+    retained_pair_requires_progress_retain_loop_law("TableProgress.Keep.LoopLaw") =>
+        "missing RetainLoopSpec declaration TableProgress.Keep.LoopLaw";
+    retained_pair_requires_progress_retain_cleanup("TableProgress.Keep.Cleanup") =>
+        "missing RetainFinishSpec declaration TableProgress.Keep.Cleanup";
+    retained_pair_requires_progress_retain_retry("TableProgress.Keep.Retry") =>
+        "missing RetainFinishSpec declaration TableProgress.Keep.Retry";
+    retained_pair_requires_progress_retain_helper("TableProgress.Keep.Helper") =>
+        "missing RetainFinishSpec declaration TableProgress.Keep.Helper";
+    retained_pair_requires_progress_retain_forward("TableProgress.Keep.Forward") =>
+        "missing RetainFinishSpec declaration TableProgress.Keep.Forward";
+    retained_pair_requires_progress_retain_law("TableProgress.Keep.Law") =>
+        "missing RetainFinishSpec declaration TableProgress.Keep.Law";
+    retained_pair_requires_progress_park_valid("TableProgress.Park.Valid") =>
+        "missing ParkResolveSpec declaration TableProgress.Park.Valid";
+    retained_pair_requires_progress_park_complete("TableProgress.Park.Complete") =>
+        "missing ParkResolveSpec declaration TableProgress.Park.Complete";
+    retained_pair_requires_progress_park_law("TableProgress.Park.Law") =>
+        "missing ParkResolveSpec declaration TableProgress.Park.Law";
+    retained_pair_requires_progress_park_ends("TableProgress.Park.Ends") =>
+        "missing ParkEndSpec declaration TableProgress.Park.Ends";
+    retained_pair_requires_progress_park_bound("TableProgress.Park.Bound") =>
+        "missing ParkEndSpec declaration TableProgress.Park.Bound";
+    retained_pair_requires_progress_park_parked("TableProgress.Park.Parked") =>
+        "missing ParkEndSpec declaration TableProgress.Park.Parked";
+    retained_pair_requires_progress_park_saved("TableProgress.Park.Saved") =>
+        "missing ParkEndSpec declaration TableProgress.Park.Saved";
+    retained_pair_requires_progress_focus_page("TableProgress.Park.Focus.page") =>
+        "missing ParkEndSpec declaration TableProgress.Park.Focus.page";
+    retained_pair_requires_progress_park_seek("TableProgress.Park.Seek") =>
+        "missing ParkActivateSpec declaration TableProgress.Park.Seek";
+    retained_pair_requires_progress_park_activate("TableProgress.Park.Activate") =>
+        "missing ParkActivateSpec declaration TableProgress.Park.Activate";
+    retained_pair_requires_progress_park_repair("TableProgress.Park.Repair") =>
+        "missing ParkActivateSpec declaration TableProgress.Park.Repair";
+    retained_pair_requires_progress_park_resume("TableProgress.Park.Resume") =>
+        "missing ParkActivateSpec declaration TableProgress.Park.Resume";
+    retained_pair_requires_progress_park_apply("TableProgress.Park.Apply") =>
+        "missing ParkCloseSpec declaration TableProgress.Park.Apply";
+    retained_pair_requires_progress_park_flush_end("TableProgress.Park.FlushEnd") =>
+        "missing ParkCloseSpec declaration TableProgress.Park.FlushEnd";
+    retained_pair_requires_progress_park_close("TableProgress.Park.Close") =>
+        "missing ParkCloseSpec declaration TableProgress.Park.Close";
+    retained_pair_requires_progress_park_both("TableProgress.Park.Both") =>
+        "missing ParkCloseSpec declaration TableProgress.Park.Both";
+    retained_pair_requires_progress_park_progress("TableProgress.Park.Progress") =>
+        "missing ParkCloseSpec declaration TableProgress.Park.Progress";
+    retained_pair_requires_progress_park_chain("TableProgress.Park.Chain") =>
+        "missing ParkChainSpec declaration TableProgress.Park.Chain";
+    retained_pair_requires_progress_focus_matches("TableProgress.Park.agrees") =>
+        "missing ParkChainSpec declaration TableProgress.Park.agrees";
+    retained_pair_requires_progress_park_settles("TableProgress.Park.Settles") =>
+        "missing ParkChainSpec declaration TableProgress.Park.Settles";
+    retained_pair_requires_progress_park_pinned("TableProgress.Park.Pinned") =>
+        "missing ParkChainSpec declaration TableProgress.Park.Pinned";
+    retained_pair_requires_progress_park_entry("TableProgress.Park.Entry") =>
+        "missing ParkChainSpec declaration TableProgress.Park.Entry";
+    retained_pair_requires_progress_park_facing("TableProgress.Park.Facing") =>
+        "missing ParkChainSpec declaration TableProgress.Park.Facing";
+    retained_pair_requires_progress_park_released("TableProgress.Park.Released") =>
+        "missing ParkChainSpec declaration TableProgress.Park.Released";
+    retained_pair_requires_progress_park_image("TableProgress.Park.Image") =>
+        "missing ParkChainSpec declaration TableProgress.Park.Image";
+    retained_pair_requires_progress_park_devices("TableProgress.Park.Devices") =>
+        "missing ParkChainSpec declaration TableProgress.Park.Devices";
+    retained_pair_requires_progress_park_can_save("TableProgress.Park.CanSave") =>
+        "missing ParkChainSpec declaration TableProgress.Park.CanSave";
+    retained_pair_requires_progress_park_spot("TableProgress.Park.Spot") =>
+        "missing ParkChainSpec declaration TableProgress.Park.Spot";
+    retained_pair_requires_progress_park_still("TableProgress.Park.Still") =>
+        "missing ParkChainSpec declaration TableProgress.Park.Still";
+    retained_pair_requires_progress_park_read_at("TableProgress.Park.ReadAt") =>
+        "missing ParkChainSpec declaration TableProgress.Park.ReadAt";
+    retained_pair_requires_progress_park_link("TableProgress.Park.Link") =>
+        "missing ParkChainSpec declaration TableProgress.Park.Link";
+    retained_pair_requires_progress_park_atomic("TableProgress.Park.Atomic") =>
+        "missing ParkChainSpec declaration TableProgress.Park.Atomic";
+    retained_pair_requires_progress_park_supported("TableProgress.Park.Supported") =>
+        "missing ParkClientSpec declaration TableProgress.Park.Supported";
+    retained_pair_requires_progress_park_coherent("TableProgress.Park.Coherent") =>
+        "missing ParkClientSpec declaration TableProgress.Park.Coherent";
+    retained_pair_requires_progress_park_consumer("TableProgress.Park.Consumer") =>
+        "missing ParkClientSpec declaration TableProgress.Park.Consumer";
+    retained_pair_requires_progress_park_extraction("TableProgress.Park.Extraction") =>
+        "missing ParkClientSpec declaration TableProgress.Park.Extraction";
+    retained_pair_requires_progress_park_terminal("TableProgress.Park.terminal") =>
+        "missing ParkClientSpec declaration TableProgress.Park.terminal";
+    retained_pair_requires_progress_retain_motion("TableProgress.Keep.Motion") =>
+        "missing RetainLoopSpec declaration TableProgress.Keep.Motion";
+    retained_pair_requires_progress_retain_pending("TableProgress.Keep.Pending") =>
+        "missing RetainLoopSpec declaration TableProgress.Keep.Pending";
+    retained_pair_requires_progress_retain_result("TableProgress.Keep.Result") =>
+        "missing RetainLoopSpec declaration TableProgress.Keep.Result";
+    retained_pair_requires_progress_retain_plan("TableProgress.Keep.Plan") =>
+        "missing RetainLoopSpec declaration TableProgress.Keep.Plan";
+    retained_pair_requires_progress_retain_guarded("TableProgress.Keep.Guarded") =>
+        "missing RetainFinishSpec declaration TableProgress.Keep.Guarded";
+    retained_pair_requires_progress_retain_process("TableProgress.Keep.process") =>
+        "missing RetainLoopSpec declaration TableProgress.Keep.process";
+    retained_pair_requires_progress_retain_finish("TableProgress.Keep.finish") =>
+        "missing RetainLoopSpec declaration TableProgress.Keep.finish";
+    retained_pair_requires_progress_retain_body("TableProgress.Keep.Body") =>
+        "missing RetainFinishSpec declaration TableProgress.Keep.Body";
+    retained_pair_requires_progress_retain_landing("TableProgress.Keep.Landing") =>
+        "missing RetainFinishSpec declaration TableProgress.Keep.Landing";
+    retained_pair_requires_progress_flush_install("TableProgress.Flush.Install") =>
+        "missing FlushFrameSpec declaration TableProgress.Flush.Install";
+    retained_pair_requires_progress_flush_end("TableProgress.Flush.End") =>
+        "missing FlushFrameSpec declaration TableProgress.Flush.End";
+    retained_pair_requires_progress_flush_end_post("TableProgress.Flush.End.post") =>
+        "missing FlushFrameSpec declaration TableProgress.Flush.End.post";
+    retained_pair_requires_progress_flush_installed("TableProgress.Flush.installed") =>
+        "missing FlushStoredSpec declaration TableProgress.Flush.installed";
+    retained_pair_requires_progress_fault_unchanged("TableProgress.Fault.Unchanged") =>
+        "missing EditFaultSpec declaration TableProgress.Fault.Unchanged";
+    retained_pair_requires_progress_fault_refused("TableProgress.Fault.Refused") =>
+        "missing EditFaultSpec declaration TableProgress.Fault.Refused";
+    retained_pair_requires_progress_fault_denied("TableProgress.Fault.Denied") =>
+        "missing EditFaultSpec declaration TableProgress.Fault.Denied";
+    retained_pair_requires_progress_fault_failed_insert("TableProgress.Fault.FailedInsert") =>
+        "missing EditFaultSpec declaration TableProgress.Fault.FailedInsert";
+    retained_pair_requires_progress_fault_failed_remove("TableProgress.Fault.FailedRemove") =>
+        "missing EditFaultSpec declaration TableProgress.Fault.FailedRemove";
+    retained_pair_requires_progress_fault_no_leaf("TableProgress.Fault.NoLeaf") =>
+        "missing EditFaultSpec declaration TableProgress.Fault.NoLeaf";
+    retained_pair_requires_progress_fault_frame("TableProgress.Fault.Frame") =>
+        "missing EditFaultSpec declaration TableProgress.Fault.Frame";
+    retained_pair_requires_progress_fault_failure("TableProgress.Fault.failure") =>
+        "missing FaultRouteSpec declaration TableProgress.Fault.failure";
+    retained_pair_requires_progress_fault_chain("TableProgress.Fault.Chain") =>
+        "missing FaultRouteSpec declaration TableProgress.Fault.Chain";
+    retained_pair_requires_progress_fault_attempts("TableProgress.Fault.Attempts") =>
+        "missing FaultRouteSpec declaration TableProgress.Fault.Attempts";
+    retained_pair_requires_progress_fault_law("TableProgress.Fault.Law") =>
+        "missing FaultRouteSpec declaration TableProgress.Fault.Law";
+    retained_pair_requires_progress_fault_mutations("TableProgress.Mutations") =>
+        "missing ProgressSpec declaration TableProgress.Mutations";
+    retained_pair_requires_progress_summary_calls("Ordered.Calls") =>
+        "missing OrderedSpec declaration Ordered.Calls";
+    retained_pair_requires_progress_multi_opening("TableProgress.Multi.Opening") =>
+        "missing MultiOpenSpec declaration TableProgress.Multi.Opening";
+    retained_pair_requires_progress_multi_constructed("TableProgress.Multi.Constructed") =>
+        "missing MultiOpenSpec declaration TableProgress.Multi.Constructed";
+    retained_pair_requires_progress_multi_targets("TableProgress.Multi.Targets") =>
+        "missing MultiOpenSpec declaration TableProgress.Multi.Targets";
+    retained_pair_requires_progress_multi_created("TableProgress.Multi.Created") =>
+        "missing MultiOpenSpec declaration TableProgress.Multi.Created";
+    retained_pair_requires_progress_multi_group_row("TableProgress.Multi.groupRow") =>
+        "missing MultiGroupSpec declaration TableProgress.Multi.groupRow";
+    retained_pair_requires_progress_multi_at_index("TableProgress.Multi.AtIndex") =>
+        "missing MultiInlineSpec declaration TableProgress.Multi.AtIndex";
+    retained_pair_requires_progress_retain_loans("TableProgress.Keep.Loans") =>
+        "missing RetainLoopSpec declaration TableProgress.Keep.Loans";
+    retained_pair_requires_progress_retain_pendingowner("TableProgress.Keep.Pending.owner") =>
+        "missing RetainLoopSpec declaration TableProgress.Keep.Pending.owner";
+    retained_pair_requires_progress_retain_pendingclosed("TableProgress.Keep.Pending.closed") =>
+        "missing RetainLoopSpec declaration TableProgress.Keep.Pending.closed";
+    retained_pair_requires_progress_retain_output("TableProgress.Keep.Output") =>
+        "missing RetainFinishSpec declaration TableProgress.Keep.Output";
+    retained_pair_requires_progress_retain_collect("TableProgress.Keep.collect") =>
+        "missing RetainFinishSpec declaration TableProgress.Keep.collect";
     retained_pair_requires_api_pop_slot("TableApi.Pop.Slot") =>
         "missing TableApiPopKeySpec declaration TableApi.Pop.Slot";
     retained_pair_requires_api_pop_slot_events("TableApi.Pop.slotEvents") =>
@@ -3680,6 +4193,54 @@ receipt_rejections! {
         "missing TableApiPopKeySpec declaration TableApi.Pop.NativeGuards";
     retained_pair_requires_api_pop_constructors("TableApi.Pop.Constructors") =>
         "missing TableApiPopKeySpec declaration TableApi.Pop.Constructors";
+    retained_pair_requires_progress_park_request("TableProgress.Park.Request") =>
+        "missing ParkResolveSpec declaration TableProgress.Park.Request";
+    retained_pair_requires_progress_park_attempts("TableProgress.Park.AtIndexes") =>
+        "missing ParkResolveSpec declaration TableProgress.Park.AtIndexes";
+    retained_pair_requires_progress_park_erase("TableProgress.Park.erase") =>
+        "missing ParkResolveSpec declaration TableProgress.Park.erase";
+    retained_pair_requires_progress_park_outcome("TableProgress.Park.Outcome") =>
+        "missing ParkResolveSpec declaration TableProgress.Park.Outcome";
+    retained_pair_requires_progress_park_resolve("TableProgress.Park.resolve") =>
+        "missing ParkResolveSpec declaration TableProgress.Park.resolve";
+    retained_pair_requires_progress_park_drained("TableProgress.Park.drained") =>
+        "missing ParkResolveSpec declaration TableProgress.Park.drained";
+    retained_pair_requires_progress_park_work("TableProgress.Park.work") =>
+        "missing ParkEndSpec declaration TableProgress.Park.work";
+    retained_pair_requires_progress_park_readable("TableProgress.Park.Readable") =>
+        "missing ParkChainSpec declaration TableProgress.Park.Readable";
+    retained_pair_requires_progress_park_imageheader("TableProgress.Park.Image.header") =>
+        "missing ParkChainSpec declaration TableProgress.Park.Image.header";
+    retained_pair_requires_progress_park_live("TableProgress.Park.Live") =>
+        "missing ParkCloseSpec declaration TableProgress.Park.Live";
+    retained_pair_requires_progress_park_released_pages("TableProgress.Park.ReleasedPages") =>
+        "missing ParkResolveSpec declaration TableProgress.Park.ReleasedPages";
+    retained_pair_requires_progress_park_loan("TableProgress.Park.Request.loan") =>
+        "missing ParkResolveSpec declaration TableProgress.Park.Request.loan";
+    retained_pair_requires_progress_park_requestnext("TableProgress.Park.Request.next") =>
+        "missing ParkResolveSpec declaration TableProgress.Park.Request.next";
+    retained_pair_requires_progress_park_requestedited("TableProgress.Park.Request.edited") =>
+        "missing ParkResolveSpec declaration TableProgress.Park.Request.edited";
+    retained_pair_requires_progress_park_change("TableProgress.Park.Change") =>
+        "missing ParkChainSpec declaration TableProgress.Park.Change";
+    retained_pair_requires_progress_park_devicesedit("TableProgress.Park.Devices.edit") =>
+        "missing ParkChainSpec declaration TableProgress.Park.Devices.edit";
+    retained_pair_requires_progress_park_deviceserase("TableProgress.Park.Devices.erase") =>
+        "missing ParkChainSpec declaration TableProgress.Park.Devices.erase";
+    retained_pair_requires_progress_multi_group("TableProgress.Multi.Group") =>
+        "missing MultiOpenSpec declaration TableProgress.Multi.Group";
+    retained_pair_requires_progress_multi_held("TableProgress.Multi.held") =>
+        "missing MultiOpenSpec declaration TableProgress.Multi.held";
+    retained_pair_requires_progress_multi_embedded("TableProgress.Multi.embedded") =>
+        "missing MultiOpenSpec declaration TableProgress.Multi.embedded";
+    retained_pair_requires_progress_multi_initial("TableProgress.Multi.initial") =>
+        "missing MultiOpenSpec declaration TableProgress.Multi.initial";
+    retained_pair_requires_progress_multi_yields("TableProgress.Multi.yields") =>
+        "missing MultiStepSpec declaration TableProgress.Multi.yields";
+    retained_pair_requires_progress_multi_metadata("TableProgress.Multi.metadata") =>
+        "missing MultiStepSpec declaration TableProgress.Multi.metadata";
+    retained_pair_requires_progress_multi_finished("TableProgress.Multi.Finished") =>
+        "missing MultiFreeSpec declaration TableProgress.Multi.Finished";
     retained_pair_requires_api_pop_last("TableApi.Pop.Popped") =>
         "missing TableApiPopSpec declaration TableApi.Pop.Popped";
     retained_pair_requires_api_pop_release("TableApi.Pop.Published") =>

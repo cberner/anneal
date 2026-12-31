@@ -40,7 +40,25 @@ def methods : List Method :=
     .mutRangeBounds, .writeRange, .writeGet, .mutGet, .writeLen, .mutLen, .writeRemove,
     .mutRemove, .writeInsert, .mutInsert, .writePopLast, .mutPopLast, .mutPopLastMap,
     .writePopFirst, .mutPopFirst, .mutPopFirstMap, .readIter, .readAll, .writeIter, .writeAll,
-    .readEmpty, .readLen, .writeEmpty, .checkLengths]
+    .readEmpty, .readLen, .writeEmpty, .checkLengths,
+    .park, .livePark, .makeEditor, .parkSplice, .seekEnd, .activate, .drainFreed,
+    .resolveBatch, .applyPending, .livePending, .finishParked, .flushEnd, .liveFlush,
+    .finishLive, .flushInsert, .saveKey, .extractDrop, .extractNextBack, .advance,
+    .latchError, .extractBack, .extractNext, .extractStep, .closeFailed, .extractClose,
+    .rangeClose, .predicatePanicked, .finishCursor, .withCursor, .finishCursorMap,
+    .finishRemovals, .finishRemovalsMap, .retainScan, .keepHelper, .keepBounds,
+    .cursorDrop, .cursorFinish, .cursorClose, .publicBack, .publicNext, .publicDrop,
+    .publicClose, .retainBounds, .retainIn, .retain, .extract, .extractBounds,
+    .wrapExtract, .startExtract, .openExtract, .rangeMut, .newCursorTree, .ownedOuterBack,
+    .ownedOuterBackMap, .ownedOuterBackGuard, .makeOwnedMulti, .ownedOuterNext,
+    .ownedOuterNextMap, .ownedOuterNextGuard, .ownedMultiBack, .ownedMultiBackMap,
+    .ownedMultiBackGuard, .ownedMultiNext, .ownedMultiNextMap, .ownedMultiNextGuard,
+    .ownedMultiEmpty, .multiEmpty, .multiLen, .ownedMultiLen, .outerBack, .outerBackMap,
+    .groupParts, .outerNext, .outerNextMap, .multiDrop, .multiBack, .memberParts,
+    .multiNext, .inlineBack, .inlineNext, .extendLeaf, .buffered,
+    .intoState, .taint, .cursorPoisoned, .editPoisoned, .rangePoisoned,
+    .sound, .endRef, .endMut, .parkBound,
+    .collection, .newSubtree, .openMembers, .encodeFull, .fullKey, .newInline, .newLeafKeys]
 
 def Shared (xs : List Instance) :=
   xs.map Instance.method = methods ∧

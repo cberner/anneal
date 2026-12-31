@@ -127,8 +127,8 @@ private def boundary (w : World) (s : Regs) (dst pc : Nat)
       .check (Fields.LeafFields w.cfg page xs ∧ i < xs.length) pc)
   | _ => none
 
--- Both monomorphizations use one Rust type for the key and value.
--- Each leaf constructor still checks the two width arguments separately.
+-- The block dispatcher handles V::fixed_width at the sites identified
+-- by the mixed layouts. All other width queries here are for K.
 private def access (w : World) (s : Regs) (dst pc : Nat) :
     Site → List Data → Transition
   | .width, [] => result s dst pc (.width w.cfg.keyWidth)
@@ -195,6 +195,11 @@ def block (w : World) (m : Method) (pc : Nat) (s : Regs) : Transition := do
   if pc = 0 then
     let .fields [] ← s 1000 | none
   let bb ← (Mir.code m)[pc]?
-  terminate w (← statements s bb.statements) bb.exit
+  let r ← statements s bb.statements
+  if Mir.valueWidth m pc then
+    let .call .width [] dst next := bb.exit | none
+    result r dst next (.width w.cfg.valueWidth)
+  else
+    terminate w r bb.exit
 
 end Scan

@@ -16,6 +16,10 @@ import OwnedRead
 import TableApiLaws
 import TableApiPopClient
 import TableApiExamples
+import TableProgressLaws
+import ProgressExamples
+import MemberExamples
+import LoanExamples
 
 namespace Ordered
 open Trusted.MirSemantics
@@ -27,13 +31,14 @@ theorem verify : UnitTheoremV2 ⟨Captured.program, specs⟩ := by
   have observations := production result.2.2.1.2.1
   exact ⟨scope, width, profile, present, entry, unique, safe,
     result, observations, general result.1.2.2.2.1,
-    native observations result.2.2.2.1, TableRead.law,
-    TableRead.Edge.law, TableRead.Owned.law,
-    TableApi.law result.2.2.1 result.2.2.2.1, CheckModes.checked⟩
+    native observations result.2.2.2.1,
+    ⟨TableRead.law, TableRead.Edge.law, TableRead.Owned.law,
+      TableApi.law result.2.2.1 result.2.2.2.1, TableProgress.law result.2.2.2.1⟩,
+    CheckModes.checked⟩
 
 theorem selectedModes {p : Trusted.MirAst.Program} (ok : specs.property p) :
     CheckModes.Selection :=
-  CheckModes.selected ok.2.2.2.2.2.2.2.2
+  CheckModes.selected ok.2.2.2.2.2
 
 open Spec Direct.Example
 
@@ -83,7 +88,7 @@ theorem emptyTable {p} (checked : specs.property p) (tb : Bool) (name : Dispatch
     IsEmpty (program tb) true t (Point.ok (.test True)) ∧
     ∀ fault out, TableRead.Get (program tb) true (Direct.words cfg) compareWords
       store name tree (little 8 0) fault out ↔ out = Point.ok Point.absent := by
-  have reads := checked.2.2.2.2.1.2.2 tb true (Direct.words cfg)
+  have reads := checked.2.2.2.2.1.reads.2.2 tb true (Direct.words cfg)
     compareWords ⟨rfl, rfl⟩ (WordOrder.total { cfg with valueWidth := some 8 })
     store 0 none rfl (by decide) name ⟨0, 0⟩
   obtain ⟨_, ⟨len, empty⟩, get⟩ := reads
@@ -116,7 +121,7 @@ theorem singletonTable {p} (checked : specs.property p) (tb : Bool)
   have small : (Update.rows (some t)).length < 2 ^ 64 := by
     rw [Update.singleton, items]
     decide
-  have reads := checked.2.2.2.2.1.2.2 tb false bc compareBytes
+  have reads := checked.2.2.2.2.1.reads.2.2 tb false bc compareBytes
     ⟨rfl, rfl⟩ (ByteKeys.total cfg) s 0 (some t) valid small name ⟨0, 7⟩
   rw [Update.singleton, items] at reads
   obtain ⟨raw, load, _, ⟨len, empty⟩, get⟩ := reads
@@ -132,7 +137,7 @@ theorem singletonTable {p} (checked : specs.property p) (tb : Bool)
     obtain ⟨v, eq, value⟩ := correct
     have hit : some content = some v := eq
     cases hit
-    have own := checked.2.2.2.2.2.2.1
+    have own := checked.2.2.2.2.1.owned
     obtain ⟨live, read⟩ := outcome.2.2 g rfl
     obtain ⟨_, _, _, _, _, history⟩ := live
     obtain ⟨_, _, _, _, _, _, _, _, pins⟩ := history

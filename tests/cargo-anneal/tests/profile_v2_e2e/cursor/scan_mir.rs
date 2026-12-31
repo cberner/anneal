@@ -526,6 +526,9 @@ fn blocks<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &mir::Body<'tcx>,
     key: &str,
+    value: &str,
+    role: &'static str,
+    width_sites: &mut BTreeSet<(&'static str, u32)>,
     pending: &mut Vec<ty::Instance<'tcx>>,
 ) -> (String, String) {
     use mir::TerminatorKind::*;
@@ -581,7 +584,12 @@ fn blocks<'tcx>(
                     pending.push(inst);
                     format!("(.invoke .{role})")
                 } else {
-                    format!(".{}", primitive(&path, &name, key))
+                    if name == format!("<{value} as types::Value>::fixed_width") && key != value {
+                        width_sites.insert((role, pc.as_u32()));
+                        ".width".to_owned()
+                    } else {
+                        format!(".{}", primitive(&path, &name, key))
+                    }
                 };
                 targets.push(format!("({}, {})", pc.as_u32(), literal(&name)));
                 let args = list(args.iter().map(|a| arg(tcx, &a.node)));
@@ -607,10 +615,20 @@ fn blocks<'tcx>(
 struct Driver {
     bodies: BTreeMap<&'static str, (usize, String)>,
     definitions: String,
+    value_widths: BTreeSet<(&'static str, u32)>,
 }
 
 impl Driver {
-    fn visit<'tcx>(&mut self, tcx: TyCtxt<'tcx>, suffix: &str, ty: ty::Ty<'tcx>, key: &str) {
+    fn visit<'tcx>(
+        &mut self,
+        tcx: TyCtxt<'tcx>,
+        suffix: &str,
+        ty: ty::Ty<'tcx>,
+        key: &str,
+        val: ty::Ty<'tcx>,
+    ) {
+        let value = val.to_string();
+        let mut widths = BTreeSet::new();
         let env = TypingEnv::fully_monomorphized();
         let mut pending = Vec::new();
         for d in tcx.hir_crate_items(()).definitions() {
@@ -625,7 +643,11 @@ impl Driver {
             }
             let args = ty::GenericArgs::for_item(tcx, id, |param, _| match param.kind {
                 ty::GenericParamDefKind::Lifetime => tcx.lifetimes.re_erased.into(),
-                ty::GenericParamDefKind::Type { .. } => ty.into(),
+                ty::GenericParamDefKind::Type { .. } => match param.name.as_str() {
+                    "K" => ty.into(),
+                    "V" => val.into(),
+                    name => panic!("unexpected type parameter {name}"),
+                },
                 _ => panic!("unexpected parameter"),
             });
             let inst = ty::Instance::try_resolve(tcx, env, id, args).unwrap().unwrap();
@@ -672,7 +694,19 @@ impl Driver {
                 check_layout(tcx, ty, &mut checked);
                 literal(&ty.to_string())
             }));
-            let (code, targets) = blocks(tcx, &body, key, &mut pending);
+            let mut local = BTreeSet::new();
+            let (code, targets) = blocks(tcx, &body, key, &value, role, &mut local, &mut pending);
+            if ty != val {
+                // Check every closure specialization separately. Taking
+                // the union alone could mask a call using K instead of V.
+                let expected = match role {
+                    "descend" => Some((role, 8)),
+                    "entry" => Some((role, 2)),
+                    _ => None,
+                };
+                assert_eq!(local, expected.into_iter().collect(), "widths for {name}");
+                widths.extend(local);
+            }
             let count = body.arg_count;
             if let Some((prev_count, prev_code)) = self.bodies.get(role) {
                 assert_eq!(*prev_count, count);
@@ -688,6 +722,14 @@ impl Driver {
             ids.push(entry);
         }
         assert_eq!(checked.len(), 20, "checked layouts {checked:?}");
+        if ty != val {
+            assert!(!widths.is_empty());
+            if self.value_widths.is_empty() {
+                self.value_widths = widths;
+            } else {
+                assert_eq!(self.value_widths, widths);
+            }
+        }
         assert_eq!(ids.len(), 57);
         assert_eq!(roles.len(), 50);
         self.definitions
@@ -712,10 +754,28 @@ impl rustc_driver::Callbacks for Driver {
         assert!(tcx.sess.opts.unstable_opts.mir_preserve_ub && !tcx.sess.ub_checks());
         assert_eq!(tcx.sess.mir_opt_level(), 0);
         assert_eq!(tcx.sess.opts.optimize, rustc_session::config::OptLevel::No);
-        self.visit(tcx, "words", tcx.types.u64, "u64");
+        self.visit(tcx, "words", tcx.types.u64, "u64", tcx.types.u64);
         let bytes =
             ty::Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, ty::Ty::new_slice(tcx, tcx.types.u8));
-        self.visit(tcx, "slices", bytes, "&[u8]");
+        self.visit(tcx, "slices", bytes, "&[u8]", bytes);
+        // Distinguish K::fixed_width from V::fixed_width by resolving
+        // the same sites with distinct key and value types. A value
+        // subtree stores units; the outer tree stores dynamic groups.
+        let collection = tcx
+            .hir_crate_items(())
+            .definitions()
+            .find(|&d| {
+                tcx.def_kind(d) == DefKind::Struct
+                    && tcx.def_path_str(d.to_def_id())
+                        == "tree_store::multimap_btree::DynamicCollection"
+            })
+            .unwrap();
+        for (kind, ty, key) in [("Words", tcx.types.u64, "u64"), ("Slices", bytes, "&[u8]")] {
+            let group = ty::Ty::new_adt(tcx, tcx.adt_def(collection), tcx.mk_args(&[ty.into()]));
+            let value = ty::Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, group);
+            self.visit(tcx, &format!("member{kind}"), ty, key, tcx.types.unit);
+            self.visit(tcx, &format!("group{kind}"), ty, key, value);
+        }
         assert!(tcx.dcx().has_errors().is_none());
         rustc_driver::Compilation::Stop
     }
@@ -737,5 +797,10 @@ fn main() {
     for (role, (count, _)) in &driver.bodies {
         println!("  | .{role} => {count}");
     }
+    println!("\ndef valueWidth : Method → Nat → Bool");
+    for (role, pc) in driver.value_widths {
+        println!("  | .{role}, {pc} => true");
+    }
+    println!("  | _, _ => false");
     println!("\n{}end Scan.Mir", driver.definitions);
 }

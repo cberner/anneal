@@ -170,7 +170,7 @@ fn index(source: &str) -> Instances<'_> {
     let mut entries = BTreeMap::<_, BTreeMap<_, _>>::new();
     let mut lines = source.lines();
     for kind in ["words", "slices"] {
-        for i in 0..105 {
+        for i in 0..203 {
             let heading = format!("def {kind}{i} : Instance :=");
             let line = lines.find(|line| line.ends_with(" : Instance :="));
             assert_eq!(line, Some(heading.as_str()), "unexpected table instance");
@@ -185,7 +185,7 @@ fn index(source: &str) -> Instances<'_> {
             );
         }
     }
-    assert_eq!(entries.len(), 105, "unpaired table roles");
+    assert_eq!(entries.len(), 203, "unpaired table roles");
     assert!(!lines.any(|line| line.ends_with(" : Instance :=")));
     entries
 }
@@ -199,25 +199,25 @@ const METHODS: &[Coverage] = &[
         "<table::OwnedRange<K, V> as core::iter::traits::double_ended::DoubleEndedIterator>::next_back",
         &["ownedNextBack"],
         "TableApi.PublicSteps",
-        "TableApi.RangeLaw",
+        "TableProgress.Ranges",
     ),
     (
         "<table::OwnedRange<K, V> as core::iter::traits::iterator::Iterator>::next",
         &["ownedNext"],
         "TableApi.PublicSteps",
-        "TableApi.RangeLaw",
+        "TableProgress.Ranges",
     ),
     (
         "<table::Range<'_, K, V> as core::iter::traits::double_ended::DoubleEndedIterator>::next_back",
         &["borrowedNextBack"],
         "TableApi.PublicSteps",
-        "TableApi.RangeLaw",
+        "TableProgress.Ranges",
     ),
     (
         "<table::Range<'a, K, V> as core::iter::traits::iterator::Iterator>::next",
         &["borrowedNext"],
         "TableApi.PublicSteps",
-        "TableApi.RangeLaw",
+        "TableProgress.Ranges",
     ),
     (
         "<table::ReadOnlyTable<K, V> as table::ReadableTable<K, V>>::lower_bound",
@@ -326,7 +326,7 @@ const METHODS: &[Coverage] = &[
         "table::Table::<'txn, K, V>::insert",
         &["writeInsert"],
         "Update.Public.Insert",
-        "Update.Native",
+        "TableProgress.Mutations",
     ),
     (
         "table::Table::<'txn, K, V>::pop_first",
@@ -344,33 +344,327 @@ const METHODS: &[Coverage] = &[
         "table::Table::<'txn, K, V>::remove",
         &["writeRemove"],
         "Update.Public.Remove",
-        "Update.Native",
+        "TableProgress.Mutations",
+    ),
+    (
+        "<(core::ops::range::Bound<KR>, core::ops::range::Bound<KR>) as key_range::KeyRange<K>>::key_bounds",
+        &["pairBounds"],
+        "TableApi.PairOpen",
+        "TableApi.OpenLaw",
+    ),
+    (
+        "<core::ops::range::Range<KR> as key_range::KeyRange<K>>::key_bounds",
+        &["halfBounds"],
+        "TableApi.HalfOpen",
+        "TableApi.OpenLaw",
+    ),
+    (
+        "<core::ops::range::RangeFull as key_range::KeyRange<K>>::key_bounds",
+        &["fullBounds"],
+        "TableApi.Full",
+        "TableApi.OpenLaw",
+    ),
+    // Additional progress contracts include helper methods called by
+    // the public wrappers. A callee here can be part of the enclosing
+    // result, not a second public root. For #266 to #269 a terminal value
+    // and state do not yet imply the full functional contract.
+    (
+        "<multimap_table::MultimapRange<'_, K, V> as core::iter::traits::double_ended::DoubleEndedIterator>::next_back",
+        &["outerBack"],
+        "TableProgress.Multi.Nested",
+        "TableProgress.Multi.Law",
+    ),
+    (
+        "<multimap_table::MultimapRange<'a, K, V> as core::iter::traits::iterator::Iterator>::next",
+        &["outerNext"],
+        "TableProgress.Multi.Nested",
+        "TableProgress.Multi.Law",
+    ),
+    (
+        "<multimap_table::MultimapValue<'_, V> as core::iter::traits::double_ended::DoubleEndedIterator>::next_back",
+        &["multiBack"],
+        "TableProgress.Multi.Law",
+        "TableProgress.Multi.Law",
+    ),
+    (
+        "<multimap_table::MultimapValue<'_, V> as core::ops::drop::Drop>::drop",
+        &["multiDrop"],
+        "TableProgress.Multi.Final",
+        "TableProgress.Multi.FreeLaw",
+    ),
+    (
+        "<multimap_table::MultimapValue<'a, V> as core::iter::traits::iterator::Iterator>::next",
+        &["multiNext"],
+        "TableProgress.Multi.Law",
+        "TableProgress.Multi.Law",
+    ),
+    (
+        "<multimap_table::OwnedMultimapRange<K, V> as core::iter::traits::double_ended::DoubleEndedIterator>::next_back",
+        &["ownedOuterBack"],
+        "TableProgress.Multi.Nested",
+        "TableProgress.Multi.Law",
+    ),
+    (
+        "<multimap_table::OwnedMultimapRange<K, V> as core::iter::traits::iterator::Iterator>::next",
+        &["ownedOuterNext"],
+        "TableProgress.Multi.Nested",
+        "TableProgress.Multi.Law",
+    ),
+    (
+        "<multimap_table::OwnedMultimapValue<V> as core::iter::traits::double_ended::DoubleEndedIterator>::next_back",
+        &["ownedMultiBack"],
+        "TableProgress.Multi.Law",
+        "TableProgress.Multi.Law",
+    ),
+    (
+        "<multimap_table::OwnedMultimapValue<V> as core::iter::traits::iterator::Iterator>::next",
+        &["ownedMultiNext"],
+        "TableProgress.Multi.Law",
+        "TableProgress.Multi.Law",
+    ),
+    (
+        "<table::CursorMut<'_, K, V> as core::ops::drop::Drop>::drop",
+        &["cursorDrop"],
+        "TableProgress.Flush.Closed",
+        "TableProgress.Flush.Law",
+    ),
+    (
+        "<table::ExtractIf<'_, K, V, F> as core::iter::traits::double_ended::DoubleEndedIterator>::next_back",
+        &["publicBack"],
+        "TableProgress.Filter.Advance",
+        "TableProgress.Park.Extraction",
+    ),
+    (
+        "<table::ExtractIf<'_, K, V, F> as core::ops::drop::Drop>::drop",
+        &["publicDrop"],
+        "TableProgress.Filter.Finalize",
+        "TableProgress.Park.Released",
+    ),
+    (
+        "<table::ExtractIf<'a, K, V, F> as core::iter::traits::iterator::Iterator>::next",
+        &["publicNext"],
+        "TableProgress.Filter.Advance",
+        "TableProgress.Park.Extraction",
+    ),
+    (
+        "multimap_table::LeafKeyIter::<'a, V>::new",
+        &["newLeafKeys"],
+        "TableProgress.Multi.Constructed",
+        "TableProgress.Multi.Opening",
+    ),
+    (
+        "multimap_table::MultimapValue::<'a, V>::from_collection",
+        &["collection"],
+        "TableProgress.Multi.Constructed",
+        "TableProgress.Multi.Opening",
+    ),
+    (
+        "multimap_table::MultimapValue::<'a, V>::new_inline",
+        &["newInline"],
+        "TableProgress.Multi.Constructed",
+        "TableProgress.Multi.Opening",
+    ),
+    (
+        "multimap_table::MultimapValue::<'a, V>::new_subtree",
+        &["newSubtree"],
+        "TableProgress.Multi.Constructed",
+        "TableProgress.Multi.Opening",
+    ),
+    (
+        "multimap_table::LeafKeyIter::<'a, V>::next_key",
+        &["inlineNext"],
+        "TableProgress.Multi.Inline",
+        "TableProgress.Multi.InlineLaw",
+    ),
+    (
+        "multimap_table::LeafKeyIter::<'a, V>::next_key_back",
+        &["inlineBack"],
+        "TableProgress.Multi.Inline",
+        "TableProgress.Multi.InlineLaw",
+    ),
+    (
+        "multimap_table::MultimapValue::<'a, V>::is_empty",
+        &["multiEmpty"],
+        "TableProgress.Multi.metadata",
+        "TableProgress.Multi.Law",
+    ),
+    (
+        "multimap_table::MultimapValue::<'a, V>::len",
+        &["multiLen"],
+        "TableProgress.Multi.metadata",
+        "TableProgress.Multi.Law",
+    ),
+    (
+        "multimap_table::OwnedMultimapValue::<V>::is_empty",
+        &["ownedMultiEmpty"],
+        "TableProgress.Multi.metadata",
+        "TableProgress.Multi.Law",
+    ),
+    (
+        "multimap_table::OwnedMultimapValue::<V>::len",
+        &["ownedMultiLen"],
+        "TableProgress.Multi.metadata",
+        "TableProgress.Multi.Law",
+    ),
+    (
+        "multimap_table::OwnedMultimapValue::<V>::new",
+        &["makeOwnedMulti"],
+        "TableProgress.Multi.Nested",
+        "TableProgress.Multi.Law",
+    ),
+    ("table::Cursor::<'_, K, V>::new", &["makeCursor"], "TableApi.BoundLaw", "TableApi.BoundLaw"),
+    (
+        "table::CursorMut::<'a, K, V>::close",
+        &["cursorClose"],
+        "TableProgress.Flush.Closed",
+        "TableProgress.Flush.Law",
+    ),
+    (
+        "table::CursorMut::<'a, K, V>::finish",
+        &["cursorFinish"],
+        "TableProgress.Flush.Closed",
+        "TableProgress.Flush.Law",
+    ),
+    (
+        "table::ExtractIf::<'a, K, V, F>::close",
+        &["publicClose"],
+        "TableProgress.Filter.Finalize",
+        "TableProgress.Park.Released",
+    ),
+    (
+        "table::ExtractIf::<'a, K, V, F>::new",
+        &["wrapExtract"],
+        "TableProgress.Filter.Open",
+        "TableProgress.Park.Extraction",
+    ),
+    ("table::OwnedRange::<K, V>::new", &["makeOwnedRange"], "TableApi.OpenLaw", "TableApi.OpenLaw"),
+    ("table::Range::<'_, K, V>::new", &["makeRange"], "TableApi.OpenLaw", "TableApi.OpenLaw"),
+    (
+        "table::ReadOnlyTable::<K, V>::range_in_bounds",
+        &["readRangeInBounds"],
+        "TableApi.OpenLaw",
+        "TableApi.OpenLaw",
+    ),
+    (
+        "table::Table::<'txn, K, V>::extract_if",
+        &["extract"],
+        "TableProgress.Filter.Open",
+        "TableProgress.Park.Extraction",
+    ),
+    (
+        "table::Table::<'txn, K, V>::extract_in_bounds",
+        &["extractBounds"],
+        "TableProgress.Filter.Open",
+        "TableProgress.Park.Extraction",
+    ),
+    (
+        "table::Table::<'txn, K, V>::range_in_bounds",
+        &["writeRangeInBounds"],
+        "TableApi.OpenLaw",
+        "TableApi.OpenLaw",
+    ),
+    (
+        "table::Table::<'txn, K, V>::retain",
+        &["retain"],
+        "TableProgress.Keep.Forward",
+        "TableProgress.Keep.Law",
+    ),
+    (
+        "table::Table::<'txn, K, V>::retain_in",
+        &["retainIn"],
+        "TableProgress.Keep.Forward",
+        "TableProgress.Keep.Law",
+    ),
+    (
+        "table::Table::<'txn, K, V>::retain_in_bounds",
+        &["retainBounds"],
+        "TableProgress.Keep.Forward",
+        "TableProgress.Keep.Law",
     ),
 ];
 
-fn link(report: &mut Value, source: &str) {
+fn definition(path: &str) -> String {
+    // The supplementary capture prints the re-export. The main census
+    // includes the private module in each trait's definition path.
+    path.replace("core::iter::traits::iterator::Iterator>", "core::iter::Iterator>")
+        .replace(
+            "core::iter::traits::double_ended::DoubleEndedIterator>",
+            "core::iter::DoubleEndedIterator>",
+        )
+        .replace("core::ops::drop::Drop>", "core::ops::Drop>")
+        .replace("core::ops::range::", "core::ops::")
+}
+
+// The retained contract summary is rebuilt from this reviewed index, not
+// copied from a previous report. The live verifier also checks the pinned
+// definition of every indexed call, even without a separate API scan.
+pub(super) fn progress_claims() -> BTreeMap<&'static str, Value> {
+    let mut claims = BTreeMap::new();
+    for &(path, roles, result, progress) in METHODS {
+        for name in [result, progress] {
+            assert!(closure::required(true).any(|(_, n)| n == name), "missing {name}");
+        }
+        for &role in roles {
+            let call = json!({"definition": path, "result": result, "progress": progress});
+            assert!(claims.insert(role, call).is_none(), "reused table role {role}");
+        }
+    }
+    for required in [
+        "Ordered.Calls",
+        "TableProgress.Law",
+        "TableProgress.Validation",
+        "WalkProgress.Law",
+        "TreeFlow.SpliceRun.Progress.Law",
+        "Reloc.Law",
+    ] {
+        assert!(closure::required(true).any(|(_, n)| n == required), "missing {required}");
+    }
+    assert_eq!(claims.len(), 74);
+    claims
+}
+
+pub(super) fn check_projection(source: &str) {
+    checked(source);
+}
+
+fn checked(source: &str) -> Instances<'_> {
     let entries = index(source);
-    let mut used = std::collections::BTreeSet::new();
+    let used = progress_claims();
+    for (role, call) in &used {
+        let expected = definition(call["definition"].as_str().unwrap());
+        for &(name, _) in entries[role].values() {
+            assert_eq!(name, expected, "wrong table definition for {role}");
+        }
+    }
+    // Check coverage in both directions. The only selected local table
+    // methods accounted for by the native program instead are the
+    // three shared bodies. Closures have no independent census row.
+    for (role, layouts) in &entries {
+        for &(path, _) in layouts.values() {
+            if *role == "packBound" {
+                // This free function is not an associated method.
+                assert_eq!(path, "table::bound_to_bytes");
+            } else if in_scope(path) && !path.contains("::{closure#") {
+                assert!(
+                    used.contains_key(role)
+                        || matches!(*role, "readLen" | "readEmpty" | "makeOwnedAccessGuard"),
+                    "untracked projected method {role}: {path}",
+                );
+            }
+        }
+    }
+    entries
+}
+
+fn link(report: &mut Value, source: &str) {
+    let entries = checked(source);
     for &(path, roles, result, progress) in METHODS {
         let record = &mut report["methods"][path];
         assert!(record.is_object(), "missing table definition {path}");
         assert_ne!(record["surface"], "trait declaration");
-        for name in [result, progress] {
-            assert!(closure::required(true).any(|(_, n)| n == name), "missing {name}");
-        }
-        // rustc prints the re-export here. The main census records the
-        // trait's full definition path, including the private module.
-        let expected = path
-            .replace("core::iter::traits::iterator::Iterator>", "core::iter::Iterator>")
-            .replace(
-                "core::iter::traits::double_ended::DoubleEndedIterator>",
-                "core::iter::DoubleEndedIterator>",
-            );
         let mut instances = BTreeMap::new();
         for &role in roles {
-            assert!(used.insert(role), "reused table role {role}");
-            for (key, &(definition, symbol)) in &entries[role] {
-                assert_eq!(definition, expected, "wrong table definition for {role}");
+            for (key, &(_, symbol)) in &entries[role] {
                 let instance = json!({"key": key, "role": role});
                 assert!(instances.insert(symbol, instance).is_none(), "duplicate {symbol}");
             }
@@ -387,7 +681,6 @@ fn link(report: &mut Value, source: &str) {
         }
         record["projection"] = claim;
     }
-    assert_eq!(used.len(), 33);
     report["supplementary"] = json!({
         "redb_revision": super::REVISION,
         "api_reference": "9203dbccaaf0021baab2898820f32888c4120197",
@@ -398,6 +691,11 @@ fn link(report: &mut Value, source: &str) {
         "correspondence": "TableApi.Overlap.Linked",
         "theorem": "TableApi.Law",
         "chained_calls": "TableApi.SessionLaw",
+        "progress": "Ordered.Calls",
+        "validation": "TableProgress.Validation",
+        "cursor_steps": "WalkProgress.Law",
+        "split_propagation": "TreeFlow.SpliceRun.Progress.Law",
+        "relocation": "Reloc.Law",
     });
 }
 
@@ -448,8 +746,11 @@ fn describe(
         "theorem": "Ordered.verify",
         "scope": "Local methods in this build, including helpers. Claims apply to \
             the listed instances under the page, transaction, projection and resource \
-            contracts of Ordered.verify. Null means no linked table claim. The entry, \
-            mutable cursor, predicate and multimap families have separate obligations.",
+            contracts of Ordered.verify. Null means no linked table claim. A progress \
+            claim covers a finite call, not exhaustion under cursor reversal. For \
+            mutable cursors, predicates and multimaps the linked results describe \
+            projected returns and finalization, not full map semantics. See #266 \
+            (entry), #267 (mutable cursor), #268 (predicates) and #269 (multimap).",
         "methods": entries,
     });
     (claims, report)
@@ -539,11 +840,82 @@ fn only_report_claims_for_the_selected_methods_and_receivers() {
     assert!(std::panic::catch_unwind(|| describe(methods, &instances)).is_err());
 }
 
+// Updating this pin requires reviewing the complete mapping, not just
+// membership of each declaration in the retained closure. In particular
+// exchanging two valid result or progress names must change the digest.
+#[test]
+fn table_contracts_match_reviewed_roles() {
+    let digest = Sha256::digest(serde_json::to_vec(METHODS).unwrap());
+    assert_eq!(
+        format!("{digest:x}"),
+        "a5b81b3f0d3c8850e4a12432386ab1fb338449fefaef379f32347407d387f2fb",
+        "review the definition, roles, result and progress of every changed entry",
+    );
+}
+
+#[test]
+fn extraction_claims_distinguish_opening_from_advancing() {
+    let claims = progress_claims();
+    for (role, result) in [
+        ("extract", "TableProgress.Filter.Open"),
+        ("extractBounds", "TableProgress.Filter.Open"),
+        ("wrapExtract", "TableProgress.Filter.Open"),
+        ("publicNext", "TableProgress.Filter.Advance"),
+        ("publicBack", "TableProgress.Filter.Advance"),
+    ] {
+        let call = &claims[role];
+        assert_eq!(call["result"], result, "wrong result for {role}");
+        assert_eq!(call["progress"], "TableProgress.Park.Extraction", "wrong progress for {role}");
+    }
+}
+
+#[test]
+fn progress_roots_name_their_own_retained_contracts() {
+    let mut roots = BTreeMap::new();
+    for &(path, roles, result, progress) in METHODS {
+        for decl in [result, progress] {
+            assert!(closure::required(true).any(|(_, n)| n == decl), "missing {decl}");
+        }
+        for &role in roles {
+            assert!(roots.insert(role, (path, progress)).is_none(), "duplicate {role}");
+        }
+    }
+    for (roles, contract) in [
+        (&["writeInsert", "writeRemove"][..], "TableProgress.Mutations"),
+        (&["writePopFirst", "writePopLast"], "TableApi.Pop.Progress"),
+        (&["ownedNextBack", "borrowedNext"], "TableProgress.Ranges"),
+        (&["retain", "retainIn", "retainBounds"], "TableProgress.Keep.Law"),
+        (
+            &["publicNext", "publicBack", "extract", "extractBounds", "wrapExtract"],
+            "TableProgress.Park.Extraction",
+        ),
+        (&["publicDrop", "publicClose"], "TableProgress.Park.Released"),
+        (&["cursorDrop", "cursorClose"], "TableProgress.Flush.Law"),
+        (
+            &["multiNext", "ownedMultiBack", "outerBack", "ownedOuterNext"],
+            "TableProgress.Multi.Law",
+        ),
+        (&["multiDrop"], "TableProgress.Multi.FreeLaw"),
+        (&["collection", "newLeafKeys", "newInline", "newSubtree"], "TableProgress.Multi.Opening"),
+    ] {
+        for role in roles {
+            assert_eq!(
+                roots.get(role).map(|x| x.1),
+                Some(contract),
+                "wrong progress theorem: {role}"
+            );
+        }
+    }
+    assert_eq!(roots.len(), 74);
+}
+
 // Positioned and CursorStep start with a live inner cursor. The public
 // contracts also cover the empty slot, and bounds return a transaction.
 #[test]
 fn bound_results_include_empty_and_live_cursors() {
-    for role in ["readLowerBound", "readUpperBound", "writeLowerBound", "writeUpperBound"] {
+    for role in
+        ["readLowerBound", "readUpperBound", "writeLowerBound", "writeUpperBound", "makeCursor"]
+    {
         let (_, _, result, progress) =
             METHODS.iter().find(|(_, roles, ..)| roles.contains(&role)).unwrap();
         assert_eq!((*result, *progress), ("TableApi.BoundLaw", "TableApi.BoundLaw"), "{role}");
@@ -584,10 +956,34 @@ fn range_results_bind_the_concrete_wrappers() {
         "readRangeOwned",
         "readAllOwned",
         "readPairOwned",
+        "makeOwnedRange",
+        "makeRange",
+        "readRangeInBounds",
+        "writeRangeInBounds",
     ] {
         let (_, _, result, progress) =
             METHODS.iter().find(|(_, roles, ..)| roles.contains(&role)).unwrap();
         assert_eq!((*result, *progress), ("TableApi.OpenLaw", "TableApi.OpenLaw"), "{role}");
+    }
+}
+
+#[test]
+fn member_results_cover_both_storage_kinds_and_standalone_metadata() {
+    let claims = progress_claims();
+    for role in ["multiNext", "multiBack", "ownedMultiNext", "ownedMultiBack"] {
+        assert_eq!(claims[role]["result"], "TableProgress.Multi.Law", "{role}");
+    }
+    for role in ["multiLen", "multiEmpty", "ownedMultiLen", "ownedMultiEmpty"] {
+        assert_eq!(claims[role]["result"], "TableProgress.Multi.metadata", "{role}");
+    }
+}
+
+#[test]
+fn public_finalization_includes_the_implicit_drop() {
+    let claims = progress_claims();
+    for role in ["publicClose", "publicDrop"] {
+        assert_eq!(claims[role]["result"], "TableProgress.Filter.Finalize", "{role}");
+        assert_eq!(claims[role]["progress"], "TableProgress.Park.Released", "{role}");
     }
 }
 
@@ -615,6 +1011,25 @@ fn table_projection_tracks_definitions() {
     }
     let check = |text: &str| link(&mut report.clone(), text);
     check(&source);
+    let entries = index(&source);
+    for role in [
+        "collection",
+        "newInline",
+        "newSubtree",
+        "newLeafKeys",
+        "multiNext",
+        "multiBack",
+        "multiDrop",
+        "outerNext",
+        "outerBack",
+        "retainScan",
+        "extractStep",
+        "extractBack",
+        "rangeClose",
+        "cursorFinish",
+    ] {
+        assert_eq!(entries.get(role).map(BTreeMap::len), Some(2), "missing {role}");
+    }
     let swapped = source
         .replace("\", .writeFirst, ", "\", .temporary, ")
         .replace("\", .writeLast, ", "\", .writeFirst, ")

@@ -54,7 +54,7 @@ theorem AtGap.member (path : AtGap c s h t x l r) : x.tip.page ∈ t.pages := by
     rw [level.below]
     exact pageOfChild (List.mem_append_right a (.head _)) ih
 
-private theorem Down.extreme {g : Gap Bytes} {p : Page}
+theorem Down.extreme {g : Gap Bytes} {p : Page}
     (down : Down w g p x) :
     (g = .start → x.tip.pos = 0) ∧ (g = .past → x.tip.pos = x.tip.len) := by
   induction down with

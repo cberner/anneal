@@ -22,6 +22,7 @@ import RawMir
 import ReadMir
 import SplitMir
 import GetMir
+import PublicMir
 import WriteMir
 import RangeMir
 import MoveMir
@@ -51,6 +52,7 @@ def PageModes :=
 
 def RunModes :=
   Agrees GetMir.program ∧ Agrees WriteMir.program ∧
-    Agrees RangeMir.program ∧ Agrees MoveMir.program ∧ PageModes
+  Agrees RangeMir.program ∧ Agrees MoveMir.program ∧
+  Agrees PublicMir.program ∧ PageModes
 
 end Ordered

@@ -31,8 +31,9 @@ use serde_json::json;
 
 use crate::core::validate_olean_v2_header;
 use crate::ndjson_comparator::{
-    ExportPlan, PINNED_INIT_PRIMITIVES, PINNED_SYSTEM_PLATFORM_DECLS, ProofExportLimit,
-    STANDARD_PERMITTED_AXIOMS, build_nanoda_config_json,
+    CanonicalArena, ExportPlan, ExportedEnv, MAX_CLEAN_BATCHES, PINNED_INIT_PRIMITIVES,
+    PINNED_SYSTEM_PLATFORM_DECLS, ProofExportLimit, STANDARD_PERMITTED_AXIOMS,
+    build_nanoda_config_json, parse_clean_exports,
 };
 use crate::olean_cache::{
     CacheImportBinding, CacheKind, OleanCache, OleanCacheKeyInput, PendingCacheHit,
@@ -342,6 +343,56 @@ struct InspectorOkTypedResponse<T> {
 /// environment), so oversized `5a` / `5-pin` root lists fail closed here with
 /// a clear diagnostic rather than as an opaque `E2BIG` inside the sandbox.
 const MAX_LEANEXPORT_ARG_BYTES: usize = 1 << 20;
+
+impl ExportPlan {
+    /// Bubblewrap counts the command as well as its own options towards
+    /// 9,000 arguments. Use the same deterministic split on every backend.
+    /// Repeat the complete import list, never a subset of the environment.
+    pub(crate) fn clean_batches(&self) -> Result<Vec<Vec<String>>, Failure> {
+        const MAX_ARGS: usize = 8_192;
+        let phase = "ndjson-export";
+        let mut prefix = self.modules.clone();
+        prefix.push("--".to_owned());
+        check_leanexport_args(phase, prefix.iter().chain(&self.roots))?;
+        let width = MAX_ARGS.saturating_sub(prefix.len());
+        if prefix.len() > MAX_ARGS || self.roots.len() > MAX_CLEAN_BATCHES * width {
+            return Err(Failure::operational(
+                phase,
+                format!("clean export exceeds {MAX_CLEAN_BATCHES} batches of {MAX_ARGS} arguments"),
+            ));
+        }
+        if self.roots.is_empty() {
+            // The pins export may request metadata alone.
+            return Ok(vec![prefix]);
+        }
+        Ok(self
+            .roots
+            .chunks(width)
+            .map(|roots| {
+                let mut args = prefix.clone();
+                args.extend_from_slice(roots);
+                args
+            })
+            .collect())
+    }
+}
+
+fn check_leanexport_args<'a>(
+    phase: &str,
+    args: impl Iterator<Item = &'a String>,
+) -> Result<(), Failure> {
+    let arg_bytes: usize = args.map(|a| a.len() + 1).sum();
+    if arg_bytes > MAX_LEANEXPORT_ARG_BYTES {
+        return Err(Failure::operational(
+            phase,
+            format!(
+                "leanexport command line needs {arg_bytes} bytes, above the \
+                 {MAX_LEANEXPORT_ARG_BYTES}-byte limit"
+            ),
+        ));
+    }
+    Ok(())
+}
 
 /// Copy the comparator-verified `proof_full.ndjson` into a kernel's sandbox
 /// input directory read-only and re-hash the copy, so every kernel checks
@@ -5254,16 +5305,7 @@ impl Checker {
         dest_ndjson: &Path,
         limit: ProofExportLimit,
     ) -> Result<String, Failure> {
-        let arg_bytes: usize = args.iter().map(|a| a.len() + 1).sum();
-        if arg_bytes > MAX_LEANEXPORT_ARG_BYTES {
-            return Err(Failure::operational(
-                phase,
-                format!(
-                    "leanexport command line needs {arg_bytes} bytes, above the \
-                     {MAX_LEANEXPORT_ARG_BYTES}-byte limit"
-                ),
-            ));
-        }
+        check_leanexport_args(phase, args.iter())?;
         let (leanexport_host, expected_sha, sysroot_prefix, sysroot_lib_lean) = {
             let adm = self.admitted()?;
             let tools = adm.ndjson_tools.as_ref().ok_or_else(|| {
@@ -5574,7 +5616,7 @@ impl Checker {
     /// `stage/expected_lib/` containing strictly `{Model, Capture,
     /// Specification, Expected}` `.olean`s (zero `Proof.*` or `Anneal.*` files
     /// mounted) and export `plan.roots` with their dependencies to
-    /// `expected_cone.ndjson` via sandboxed `leanexport`.
+    /// one or more closed streams via sandboxed `leanexport`.
     ///
     /// `--ignore-missing` is never passed: `leanexport` aborts on any absent
     /// root or dependency instead of silently truncating the export.
@@ -5582,8 +5624,8 @@ impl Checker {
         &self,
         trusted_modules: &[String],
         plan: &ExportPlan,
-        filename: &str,
-    ) -> Result<(PathBuf, String), Failure> {
+        arena: &mut CanonicalArena,
+    ) -> Result<(ExportedEnv, String), Failure> {
         let phase = "ndjson-export-expected";
         let expected_lib = self.stage.join("expected_lib");
         if expected_lib.exists() {
@@ -5604,21 +5646,7 @@ impl Checker {
                 }
             }
         }
-        let ndjson_dir = self.stage.join("ndjson");
-        create_dir_mode(&ndjson_dir, 0o700)?;
-        let dest = ndjson_dir.join(filename);
-
-        let mut args = plan.modules.clone();
-        args.push("--".to_string());
-        args.extend(plan.roots.iter().cloned());
-        let sha = self.run_sandboxed_leanexport(
-            phase,
-            Some(&expected_lib),
-            &args,
-            &dest,
-            ProofExportLimit::default(),
-        )?;
-        Ok((dest, sha))
+        self.export_clean_batches(phase, Some(&expected_lib), plan, "expected_cone", arena)
     }
 
     /// Action `5-pin`: re-export `plan.roots` (every sysroot-named constant
@@ -5628,18 +5656,33 @@ impl Checker {
     pub(crate) fn export_ndjson_sysroot_pins(
         &self,
         plan: &ExportPlan,
-        filename: &str,
-    ) -> Result<(PathBuf, String), Failure> {
-        let phase = "ndjson-sysroot-pins";
-        let ndjson_dir = self.stage.join("ndjson");
-        create_dir_mode(&ndjson_dir, 0o700)?;
-        let dest = ndjson_dir.join(filename);
-        let mut args = plan.modules.clone();
-        args.push("--".to_string());
-        args.extend(plan.roots.iter().cloned());
-        let sha =
-            self.run_sandboxed_leanexport(phase, None, &args, &dest, ProofExportLimit::default())?;
-        Ok((dest, sha))
+        arena: &mut CanonicalArena,
+    ) -> Result<(ExportedEnv, String), Failure> {
+        self.export_clean_batches("ndjson-sysroot-pins", None, plan, "sysroot_pins", arena)
+    }
+
+    /// Each batch gets fresh sandbox directories and a separate output
+    /// file. No clean child can read another child's output or the proof.
+    fn export_clean_batches(
+        &self,
+        phase: &str,
+        lib: Option<&Path>,
+        plan: &ExportPlan,
+        stem: &str,
+        arena: &mut CanonicalArena,
+    ) -> Result<(ExportedEnv, String), Failure> {
+        let dir = self.stage.join("ndjson");
+        create_dir_mode(&dir, 0o700)?;
+        let batches = plan.clean_batches()?;
+        parse_clean_exports(arena, stem, batches.len(), |i, limit| {
+            let path = if i == 0 {
+                dir.join(format!("{stem}.ndjson"))
+            } else {
+                dir.join(format!("{stem}.{i}.ndjson"))
+            };
+            let sha = self.run_sandboxed_leanexport(phase, lib, &batches[i], &path, limit)?;
+            Ok((path, sha))
+        })
     }
 
     /// Action `5b` (`AnnealExportProof`): export `proof_full.ndjson` from the

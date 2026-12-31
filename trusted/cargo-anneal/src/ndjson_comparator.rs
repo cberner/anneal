@@ -27,7 +27,7 @@
 //!    Every export must declare each constant's dependencies before it
 //!    (except within one inductive record), and each inductive record must
 //!    be a consistent mutual block. Every constant in
-//!    `expected_cone.ndjson` (exported with zero `Proof.*` or `Anneal.*`
+//!    the expected cone (exported with zero `Proof.*` or `Anneal.*`
 //!    modules mounted) that also appears in `proof_full.ndjson` must be
 //!    structurally identical there, and the whole cone of the expected
 //!    declaration must appear, normalizing away per-file table indices.
@@ -67,7 +67,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry},
     fs,
     io::{BufRead, BufReader, Read},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
@@ -88,7 +88,7 @@ pub const MAX_NDJSON_BYTES: u64 = 256 * 1024 * 1024;
 pub(crate) struct ProofExportLimit(u64);
 
 impl ProofExportLimit {
-    const CEILING: u64 = 512 * 1024 * 1024;
+    const CEILING: u64 = 544 * 1024 * 1024;
 
     pub(crate) fn bytes(self) -> u64 {
         self.0
@@ -387,9 +387,9 @@ pub struct RecursorRule {
 /// references interned into a shared [`CanonicalArena`].
 ///
 /// Because every subterm is interned into one shared arena across
-/// `init_primitives_cone.ndjson`, `expected_cone.ndjson`, and
-/// `proof_full.ndjson`, structural DAG equality across files reduces to `O(1)`
-/// value equality with zero recursive traversal and zero stack-overflow risk.
+/// the primitive, expected, sysroot pin and proof streams, structural DAG
+/// equality across files reduces to `O(1)` value equality with zero recursive
+/// traversal and zero stack-overflow risk.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CanonConstInfo {
     Axiom {
@@ -1197,7 +1197,7 @@ pub struct InductiveBlock {
     pub recs: Vec<CanonNameId>,
 }
 
-/// Parsed constant table from one NDJSON export file, interned into a shared
+/// Parsed constant table from an export or its batches, interned into a shared
 /// [`CanonicalArena`].
 #[derive(Debug)]
 pub struct ExportedEnv {
@@ -1290,6 +1290,17 @@ pub(crate) fn parse_bounded_export(
     label: &str,
     limit: ProofExportLimit,
 ) -> Result<(ExportedEnv, String), Failure> {
+    let bytes = read_bounded_export(path, label, limit)?;
+    let sha = sha256_bytes(&bytes);
+    let env = parse_ndjson_reader(BufReader::new(bytes.as_slice()), arena, label)?;
+    Ok((env, sha))
+}
+
+fn read_bounded_export(
+    path: &Path,
+    label: &str,
+    limit: ProofExportLimit,
+) -> Result<Vec<u8>, Failure> {
     let max_bytes = limit.bytes();
     let meta = fs::metadata(path).map_err(|e| {
         Failure::operational(label, format!("{label}: cannot stat {}: {e}", path.display()))
@@ -1323,9 +1334,111 @@ pub(crate) fn parse_bounded_export(
             format!("{label}: {} grew past maximum NDJSON size", path.display()),
         ));
     }
-    let sha = sha256_bytes(&bytes);
-    let env = parse_ndjson_reader(BufReader::new(bytes.as_slice()), arena, label)?;
-    Ok((env, sha))
+    Ok(bytes)
+}
+
+/// Clean exports alone may span batches. Keep the original byte and record
+/// bounds on each stream. Account for repeated dependencies with at most
+/// twice the default bytes in total, still sharing one record budget.
+pub(crate) const MAX_CLEAN_BATCHES: usize = 3;
+
+pub(crate) fn parse_clean_exports(
+    arena: &mut CanonicalArena,
+    label: &str,
+    count: usize,
+    mut export: impl FnMut(usize, ProofExportLimit) -> Result<(PathBuf, String), Failure>,
+) -> Result<(ExportedEnv, String), Failure> {
+    if !(1..=MAX_CLEAN_BATCHES).contains(&count) {
+        return Err(Failure::operational(label, "invalid clean export batch count"));
+    }
+    let mut remaining = 2 * MAX_NDJSON_BYTES;
+    let mut lines = MAX_NDJSON_LINES;
+    let mut merged: Option<ExportedEnv> = None;
+    let mut manifest = b"anneal-clean-export-v1\0".to_vec();
+    for i in 0..count {
+        if remaining == 0 {
+            return Err(Failure::policy(label, "clean export exhausted the byte budget"));
+        }
+        let limit = ProofExportLimit(remaining.min(MAX_NDJSON_BYTES));
+        let (path, exported_sha) = export(i, limit)?;
+        let bytes = read_bounded_export(&path, label, limit)?;
+        let sha = sha256_bytes(&bytes);
+        if sha != exported_sha {
+            return Err(Failure::operational(
+                "ndjson-comparator",
+                format!("{label}.ndjson batch {i} changed before verification"),
+            ));
+        }
+        if count > 1 {
+            remaining -= bytes.len() as u64;
+            let records = bytes.split_inclusive(|&b| b == b'\n').count();
+            lines = lines.checked_sub(records).ok_or_else(|| {
+                Failure::policy(label, "clean exports exceed the shared line budget")
+            })?;
+        }
+        // Restart all file-local indices. Only canonical IDs are shared.
+        let env = parse_ndjson_reader(bytes.as_slice(), arena, label)?;
+        if count == 1 {
+            return Ok((env, sha));
+        }
+        // A previous batch must not repair an open or out-of-order one.
+        check_export_well_formed(arena, &env, label, label == "sysroot_pins")?;
+        match &mut merged {
+            Some(prior) => prior.merge_clean_batch(env, label)?,
+            None => merged = Some(env),
+        }
+        // Bind the ordered list of fixed-width lowercase hex digests.
+        manifest.extend_from_slice(sha.as_bytes());
+    }
+    let env = merged.ok_or_else(|| Failure::operational(label, "missing clean export"))?;
+    Ok((env, sha256_bytes(&manifest)))
+}
+
+impl ExportedEnv {
+    /// Both arguments are individually closed and well ordered. Appending
+    /// only new constants in export order therefore preserves dependency
+    /// order. The comparator checks the whole union again before using it.
+    fn merge_clean_batch(&mut self, batch: Self, label: &str) -> Result<(), Failure> {
+        if self.meta != batch.meta {
+            return Err(Failure::operational(label, "export metadata differs across batches"));
+        }
+        let existing: BTreeMap<_, _> = self
+            .inductive_blocks
+            .iter()
+            .map(|block| (block.types.first().copied(), block))
+            .collect();
+        let mut new_blocks = Vec::new();
+        for block in batch.inductive_blocks {
+            if block
+                .types
+                .iter()
+                .chain(&block.ctors)
+                .chain(&block.recs)
+                .any(|name| self.constants.contains_key(name))
+            {
+                if existing.get(&block.types.first().copied()).copied() != Some(&block) {
+                    return Err(Failure::policy(label, "inductive record differs across batches"));
+                }
+            } else {
+                new_blocks.push(block);
+            }
+        }
+        self.inductive_blocks.extend(new_blocks);
+        self.const_order
+            .extend(batch.const_order.into_iter().filter(|id| !self.constants.contains_key(id)));
+        for (id, info) in batch.constants {
+            match self.constants.entry(id) {
+                Entry::Occupied(e) if e.get() != &info => {
+                    return Err(Failure::policy(label, "declaration differs across batches"));
+                }
+                Entry::Occupied(_) => {}
+                Entry::Vacant(e) => {
+                    e.insert(info);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Parse a JSON document while rejecting duplicate object keys at any nesting
@@ -2450,9 +2563,13 @@ pub struct NdjsonAuditVerdict {
     /// Number of sysroot-named `expected_cone` / `proof_full` constant
     /// occurrences pinned to the clean sysroot re-export.
     pub sysroot_pinned_declarations: usize,
+    /// Clean stream SHA-256, or for multiple streams, SHA-256 over
+    /// `anneal-clean-export-v1` followed by NUL and all 64-byte lowercase
+    /// hexadecimal stream hashes in invocation order.
     pub expected_cone_sha256: String,
     pub proof_ndjson_sha256: String,
     pub init_primitives_sha256: String,
+    /// Same single-stream or batch commitment as `expected_cone_sha256`.
     pub sysroot_pins_sha256: String,
     pub leanexport_sha256: String,
     pub nanoda_bin_sha256: String,
@@ -2811,8 +2928,7 @@ pub struct StructuralCompareSummary {
     pub canonical_parity: CanonicalClosureParity,
 }
 
-/// Defining-module and command-line arguments for one sandboxed `leanexport`
-/// run (`5a` or `5-pin`).
+/// All imports and roots for a clean export (`5a` or `5-pin`), before batching.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportPlan {
     /// Modules to import (`leanexport <modules...> -- <roots...>`).
@@ -4396,16 +4512,18 @@ mod tests {
         assert_eq!(default.bytes(), 256 * 1024 * 1024);
         let ordered = "402653184".parse::<ProofExportLimit>().unwrap();
         assert_eq!(ordered.bytes(), 384 * 1024 * 1024);
-        let largest = "536870912".parse::<ProofExportLimit>().unwrap();
-        assert_eq!(largest.bytes(), 512 * 1024 * 1024);
-        for bad in ["0", "-1", "NaN", "536870913", "18446744073709551616"] {
+        let previous = "536870912".parse::<ProofExportLimit>().unwrap();
+        assert_eq!(previous.bytes(), 512 * 1024 * 1024);
+        let largest = "570425344".parse::<ProofExportLimit>().unwrap();
+        assert_eq!(largest.bytes(), 544 * 1024 * 1024);
+        for bad in ["0", "-1", "NaN", "570425345", "18446744073709551616"] {
             assert!(bad.parse::<ProofExportLimit>().is_err(), "{bad}");
         }
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("proof.ndjson");
         let parse = |limit| parse_bounded_export(&path, &mut CanonicalArena::new(), "proof", limit);
-        for limit in [default, ordered, largest] {
+        for limit in [default, ordered, previous, largest] {
             // Test the size limit before allocating or parsing a sparse file.
             fs::File::create(&path).unwrap().set_len(limit.bytes() + 1).unwrap();
             let error = parse(limit).err().unwrap();
@@ -4607,6 +4725,21 @@ mod tests {
         };
         let good = record("[240]", "[241]", ctor, 0, &rec("[240]", 241));
         run_compare(&init_s, &expected_s, &format!("{proof_s}{good}\n"), false).unwrap();
+        let mut arena = CanonicalArena::new();
+        let mut parse = |record: &str| {
+            let stream = format!("{proof_s}{record}\n");
+            let env = parse_ndjson_reader(stream.as_bytes(), &mut arena, "batch").unwrap();
+            check_export_well_formed(&arena, &env, "batch", false).unwrap();
+            env
+        };
+        let mut merged = parse(&good);
+        merged.merge_clean_batch(parse(&good), "batch").unwrap();
+        assert_eq!(merged.inductive_blocks.len(), 1);
+        // The same type with a different recursor is a different block,
+        // even when the type and constructor themselves are identical.
+        let renamed = good.replace(r#""str":"rec""#, r#""str":"otherRec""#);
+        let err = merged.merge_clean_batch(parse(&renamed), "batch").unwrap_err();
+        assert!(err.message.contains("inductive record differs"), "{err}");
         let cases = [
             // A constructor its type does not list (an orphan).
             (
@@ -6218,6 +6351,111 @@ mod tests {
         let req = default_req(false, &sysroot, &origins);
         let err = run_compare_with(&init_s, &expected_s, &proof_s, &req).unwrap_err();
         assert!(err.message.contains("specification constant `Contract.extra` is absent"), "{err}");
+    }
+
+    #[test]
+    fn reexport_batches_independent_specifications_without_losing_roots() {
+        let (_, _, proof) = synthetic_ndjson_fixture();
+        let mut arena = CanonicalArena::new();
+        let env =
+            parse_ndjson_reader(BufReader::new(proof.as_bytes()), &mut arena, "proof").unwrap();
+        let mut origins = default_origins();
+        // These declarations do not appear in the proof. Its dependency
+        // frontier cannot stand in for any of them.
+        for i in 0..19_196 {
+            origins
+                .insert(format!("Spec.extra{i}"), origin("Spec", TargetOriginRole::Specification));
+        }
+        let mut modules: Vec<_> = (0..906).map(|i| format!("Mod{i}")).collect();
+        modules.extend(["Spec".to_owned(), "Expected".to_owned()]);
+        let plan =
+            plan_expected_export(&mut arena, &env, &origins, &modules, "Expected.claim").unwrap();
+        assert_eq!(plan.roots.len(), 19_197);
+        let args = plan.clean_batches().unwrap();
+        assert_eq!(args.len(), 3);
+        let mut seen = vec![];
+        for batch in &args {
+            assert!(batch.len() <= 8_192);
+            assert_eq!(&batch[..modules.len()], plan.modules);
+            assert_eq!(batch[modules.len()], "--");
+            seen.extend_from_slice(&batch[modules.len() + 1..]);
+        }
+        assert_eq!(seen, plan.roots);
+    }
+
+    #[test]
+    fn clean_batches_enforce_the_plan_and_shared_record_limits() {
+        let mut plan = ExportPlan { modules: vec!["Init".into()], roots: Vec::new() };
+        assert_eq!(plan.clean_batches().unwrap(), [["Init", "--"]]);
+        plan.roots = vec!["x".repeat(128); 8_192];
+        assert!(plan.clean_batches().unwrap_err().message.contains("byte limit"));
+        plan.roots = vec!["x".into(); 3 * (8_192 - 2) + 1];
+        assert!(plan.clean_batches().is_err());
+        plan.modules = vec!["M".into(); 8_191];
+        plan.roots.truncate(1);
+        assert!(plan.clean_batches().is_err());
+
+        // A second stream can fit its own line budget but not the joint
+        // budget. Reject it before interning even its first record.
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("clean.ndjson");
+        let (_, first, _) = synthetic_ndjson_fixture();
+        let second = "\n".repeat(MAX_NDJSON_LINES);
+        let mut arena = CanonicalArena::new();
+        let err = parse_clean_exports(&mut arena, "expected_cone", 2, |i, _| {
+            let bytes = if i == 0 { first.as_bytes() } else { second.as_bytes() };
+            fs::write(&path, bytes).unwrap();
+            Ok((path.clone(), sha256_bytes(bytes)))
+        })
+        .unwrap_err();
+        assert!(err.message.contains("shared line budget"), "{err}");
+    }
+
+    #[test]
+    fn clean_export_restarts_indices_and_binds_every_batch() {
+        let (_, expected, proof) = synthetic_ndjson_fixture();
+        let temp = tempfile::tempdir().unwrap();
+        let mut arena = CanonicalArena::new();
+        let reference = parse_ndjson_reader(proof.as_bytes(), &mut arena, "full").unwrap();
+        let mut load = |parts: &[&str], stale: bool| {
+            parse_clean_exports(&mut arena, "expected_cone", parts.len(), |i, limit| {
+                assert_eq!(limit, ProofExportLimit::default());
+                let path = temp.path().join(i.to_string());
+                fs::write(&path, parts[i]).unwrap();
+                let signed = if stale { parts[0] } else { parts[i] };
+                Ok((path, sha256_bytes(signed.as_bytes())))
+            })
+        };
+        assert_eq!(load(&[&proof], false).unwrap().1, sha256_bytes(proof.as_bytes()));
+        // Both fragments contain the same declarations at different file
+        // indices. The second also contributes one new declaration.
+        let (merged, digest) = load(&[&expected, &proof], false).unwrap();
+        assert_eq!(merged.constants, reference.constants);
+        assert_eq!(merged.const_order, reference.const_order);
+        let manifest = format!(
+            "anneal-clean-export-v1\0{}{}",
+            sha256_bytes(expected.as_bytes()),
+            sha256_bytes(proof.as_bytes())
+        );
+        assert_eq!(digest, sha256_bytes(manifest.as_bytes()));
+        assert_ne!(load(&[&proof, &expected], false).unwrap().1, digest);
+        assert_ne!(load(&[&expected, &proof, &proof], false).unwrap().1, digest);
+        let err = load(&[&expected, &proof], true).unwrap_err();
+        assert!(err.message.contains("changed before verification"), "{err}");
+        // An earlier batch cannot close a later one.
+        let open = expected
+            .lines()
+            .filter(|line| !line.contains(r#""all":[18]"#))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let err = load(&[&proof, &open], false).unwrap_err();
+        assert!(err.message.contains("not closed"), "{err}");
+        let different = proof.replace("4.35.0", "4.35.1");
+        let err = load(&[&expected, &different], false).unwrap_err();
+        assert!(err.message.contains("metadata"), "{err}");
+        let changed = expected.replace(r#""safety":"safe""#, r#""safety":"unsafe""#);
+        let err = load(&[&proof, &changed], false).unwrap_err();
+        assert!(err.message.contains("differs across"), "{err}");
     }
 
     #[test]

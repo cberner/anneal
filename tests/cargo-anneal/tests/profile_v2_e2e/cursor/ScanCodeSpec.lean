@@ -22,7 +22,7 @@ inductive Method where
   | next | nextBack | newCursor | check | latch | seek | seekBody | fetch
   | branch | adjacent | isNext | lowerEntry | child | descend | moveLeaf
   | prepareLeaf | ensure | entry | ranges | guard | keyBytes
-  | forward | backward | normalize | inLeaf
+  | forward | backward | normalize | inLeaf | peekNext | peekPrev
   | number | position | compare
 
 inductive Site where

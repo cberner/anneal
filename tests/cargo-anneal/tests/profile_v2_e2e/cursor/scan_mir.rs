@@ -134,6 +134,8 @@ fn check_layout<'tcx>(tcx: TyCtxt<'tcx>, ty: ty::Ty<'tcx>, checked: &mut BTreeSe
     checked.insert(path);
 }
 
+const PEEK_NEXT: &str = "tree_store::btree_cursor::Cursor::<K, V>::peek_next";
+const PEEK_PREV: &str = "tree_store::btree_cursor::Cursor::<K, V>::peek_prev";
 const RANGE: &str = "tree_store::btree::Btree::<K, V>::range_bounds";
 const NEXT: &str =
     "<tree_store::btree_cursor_range::BtreeCursorRange<K, V> as core::iter::Iterator>::next";
@@ -177,6 +179,8 @@ fn method(path: &str) -> Option<&'static str> {
             "normalize_forward_gap::{closure#0}" => "inLeaf",
             "next" => "forward",
             "prev" => "backward",
+            "peek_next" => "peekNext",
+            "peek_prev" => "peekPrev",
             "page_number" => "number",
             "position" => "position",
             "compare_position" => "compare",
@@ -614,7 +618,9 @@ impl Driver {
                 continue;
             }
             let id = d.to_def_id();
-            if !matches!(tcx.def_path_str(id).as_str(), RANGE | NEXT | BACK) {
+            let path = tcx.def_path_str(id);
+            let peek = matches!(path.as_str(), PEEK_NEXT | PEEK_PREV);
+            if !peek && !matches!(path.as_str(), RANGE | NEXT | BACK) {
                 continue;
             }
             let args = ty::GenericArgs::for_item(tcx, id, |param, _| match param.kind {
@@ -624,9 +630,15 @@ impl Driver {
             });
             let inst = ty::Instance::try_resolve(tcx, env, id, args).unwrap().unwrap();
             assert_eq!(inst.def_id(), id);
-            pending.push(inst);
+            // Keep the native range closure's indices stable. The public
+            // cursor's peek methods have no corresponding range slot.
+            if peek {
+                pending.insert(0, inst);
+            } else {
+                pending.push(inst);
+            }
         }
-        assert_eq!(pending.len(), 3);
+        assert_eq!(pending.len(), 5);
         let mut seen = BTreeMap::new();
         let mut roles = BTreeSet::new();
         let mut checked = BTreeSet::new();
@@ -676,8 +688,8 @@ impl Driver {
             ids.push(entry);
         }
         assert_eq!(checked.len(), 20, "checked layouts {checked:?}");
-        assert_eq!(ids.len(), 55);
-        assert_eq!(roles.len(), 48);
+        assert_eq!(ids.len(), 57);
+        assert_eq!(roles.len(), 50);
         self.definitions
             .push_str(&format!("def {suffix} : List Instance := {}\n\n", list(ids.into_iter())));
     }
@@ -712,7 +724,7 @@ impl rustc_driver::Callbacks for Driver {
 fn main() {
     let mut driver = Driver::default();
     rustc_driver::run_compiler(&std::env::args().collect::<Vec<_>>(), &mut driver);
-    assert_eq!(driver.bodies.len(), 48);
+    assert_eq!(driver.bodies.len(), 50);
     println!("prelude\nimport ScanCodeSpec\n\nnamespace Scan.Mir\n");
     for (role, (_, code)) in &driver.bodies {
         println!("def {role}Code : List Block :=\n  {code}\n");

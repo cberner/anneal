@@ -9,6 +9,7 @@
 prelude
 import PublicSpec
 import WriteCalls
+import TableApiEdit
 
 namespace Update.Public
 open Spec Dispatch TreeFlow TreeFlow.Grow
@@ -20,7 +21,8 @@ theorem insert (key : Point.typed fixed k) (value : Point.typed fixed v)
     {es ds} (run : Direct.Returns c b (initial c (.bytes k) (.bytes v) before)
       none es ds (success (.fields [old, guard 0])) after) :
     Insert fixed c b before after k v old := by
-  refine ⟨⟨es, ds, run⟩, encoded key, encoded value, ?_, ?_, ?_⟩
+  refine ⟨⟨es, ds, run⟩, encoded key, encoded value, ?_, ?_, ?_,
+    TableApi.insert key value c before old⟩
   · cases fixed <;>
       exact .call rfl (.jump rfl (.call rfl (.jump rfl
         (.cut ⟨_, _, _, rfl, rfl, rfl, .jump rfl (.jump rfl
@@ -37,7 +39,8 @@ theorem remove (key : Point.typed fixed k)
     {effect es ds} (run : Direct.Returns c b (Driver.initial c k true before)
       effect es ds (success old) after) :
     Remove fixed c b before after k old := by
-  refine ⟨⟨effect, es, ds, run⟩, encoded key, ?_, ?_⟩
+  refine ⟨⟨effect, es, ds, run⟩, encoded key, ?_, ?_,
+    TableApi.remove fixed c before k old⟩
   · cases fixed <;>
       exact .call rfl (.jump rfl
         (.cut ⟨_, _, _, rfl, rfl, rfl, .jump rfl (.cut ⟨_, rfl, rfl, rfl⟩)⟩))

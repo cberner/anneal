@@ -91,9 +91,9 @@ impl Inventory {
         }
     }
 
-    /// Join generated inputs to the independent replay inventory. The scan
-    /// and relocation drivers read redb directly. Their Lean specifications
-    /// compare the overlapping projections with two native captures each.
+    /// Join generated inputs to the independent replay inventory. The scan,
+    /// table and relocation drivers read redb directly. Their Lean specs
+    /// compare overlapping projections with two native captures each.
     pub(super) fn bind(mut self, audit: &Value) -> BTreeMap<String, Value> {
         let mut bound = BTreeMap::new();
         for source in audit["sources"].as_array().unwrap() {
@@ -116,6 +116,15 @@ impl Inventory {
                     "redb_revision": super::REVISION,
                     "checked_against": ["RangeMir", "RangeSeq"],
                     "correspondence": "Scan.NativeView.Both",
+                }),
+                super::TABLE_MODULE => json!({
+                    "extractor": "ordered/table_mir.rs",
+                    "redb_revision": super::REVISION,
+                    "checked_against": ["PublicMir", "PublicSeq"],
+                    "correspondence": "TableApi.Overlap.Linked",
+                    "subjects": "TableApi.Subjects",
+                    "scope": "Read-only len, is_empty and OwnedAccessGuard::new overlap. \
+                        Other methods use the supplementary value projection.",
                 }),
                 "RelocInput" => json!({
                     "extractor": "relocate/reloc_mir.rs",
@@ -148,7 +157,9 @@ impl Inventory {
         for program in bound.values() {
             for key in ["projection_of", "checked_against"] {
                 for name in program[key].as_array().into_iter().flatten() {
-                    let native = &bound[name.as_str().unwrap()];
+                    let name = name.as_str().unwrap();
+                    let native =
+                        bound.get(name).unwrap_or_else(|| panic!("missing generated input {name}"));
                     if let Some(services) = program["external_implementations"].as_object() {
                         for (method, service) in services {
                             let index = service["index"].as_u64().unwrap().to_string();
@@ -165,7 +176,7 @@ impl Inventory {
     }
 }
 
-// Resolve just the generic forms in the four native capture selections.
+// Resolve just the generic forms in the native capture selections.
 // rustc prints the definition's path for a non-generic selection. For
 // an instantiation it erases lifetimes and qualifies the range type.
 impl super::Selection for BTreeSet<String> {
@@ -181,8 +192,16 @@ impl super::Selection for BTreeSet<String> {
                 let guard = owner.replace("<'a, V>", &format!("<'_, {v}>"));
                 format!("{guard}::{method}")
             }
+            [v] if owner == super::OWNED => {
+                let guard = owner.replace("<V>", &format!("<{v}>"));
+                format!("{guard}::{method}")
+            }
+            [table] if owner == super::METADATA => format!("<{table} as {owner}>::{method}"),
             [k] => format!("{owner}::{method}::<{k}>"),
             [k, v] => format!("{}::{method}", pair(k, v)),
+            [k, v, q] if owner == super::READ_ONLY && method == "get" => {
+                format!("{}::{method}::<'_, {q}>", pair(k, v))
+            }
             [k, v, r] if method == "encode_bounds" => {
                 format!("{owner}::{method}::<'_, {k}, {v}, {}>", range(r))
             }
@@ -205,7 +224,7 @@ pub(super) fn selected(capture: &super::Capture) -> BTreeSet<String> {
 }
 
 // The receipt and its companion report can agree yet both lack a
-// module. Use the live capture list and the two extractor pins as
+// module. Use the live capture list and the extractor pins as
 // independent requirements. The common controller modules are checked
 // by controller_fields against the other invocation.
 pub(super) fn check_generated(audit: &Value, inputs: &BTreeMap<String, Value>, ordered: bool) {
@@ -269,7 +288,7 @@ pub(super) fn retained(audit: &Value, inputs: &Value) -> BTreeMap<String, Value>
     let mut listed = Inventory::default();
     for (module, item) in inputs.as_object().unwrap() {
         listed.sources.insert(module.clone(), item["lean_sha256"].as_str().unwrap().to_owned());
-        if !matches!(module.as_str(), "EntryMir" | "ScanMir" | "RelocInput") {
+        if module != "EntryMir" && !super::PROJECTIONS.iter().any(|(name, _)| name == module) {
             listed.programs.insert(module.clone(), item.clone());
         }
     }

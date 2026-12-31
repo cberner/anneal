@@ -36,9 +36,9 @@ use crate::{
     ndjson_comparator::{
         CanonicalArena, CanonicalClosureParity, NdjsonAuditVerdict, NdjsonTimingMs,
         PINNED_INIT_PRIMITIVES, SkippedKernel, StructuralCompareRequest, TargetConstIndex,
-        TargetConstOrigin, TargetOriginRole, parse_bounded_export, parse_ndjson_file,
-        parse_ndjson_reader, plan_expected_export, plan_sysroot_pin_export,
-        validate_ndjson_verdict, verify_ndjson_structure,
+        TargetConstOrigin, TargetOriginRole, parse_bounded_export, parse_ndjson_reader,
+        plan_expected_export, plan_sysroot_pin_export, validate_ndjson_verdict,
+        verify_ndjson_structure,
     },
     sandbox::{create_dir_mode, set_mode},
     stage::{
@@ -3005,7 +3005,7 @@ impl Checker {
     ///   `Specification` constant (except paired compiler auxiliaries:
     ///   `partial` `p._unsafe_rec` or verified `unsafe` `T.ctorIdx._impl`), and
     ///   every target-module constant that `proof_full` contains to
-    ///   `expected_cone.ndjson`.
+    ///   one or more independently checked clean batches.
     /// - `5-pin`: clean-sysroot re-export (zero target `.olean`s) of every
     ///   sysroot-named constant that `expected_cone` or `proof_full` uses.
     /// - `5c` (`AnnealVerifyNdjson`): pure safe Rust structural verification
@@ -3183,20 +3183,7 @@ impl Checker {
                         trusted_modules,
                         &request.expected_declaration,
                     )?;
-                    let (expected_path, expected_cone_sha256) = self.export_ndjson_expected(
-                        trusted_modules,
-                        &expected_plan,
-                        "expected_cone.ndjson",
-                    )?;
-                    let (expected_env, parsed_expected_sha) =
-                        parse_ndjson_file(&expected_path, &mut arena, "expected_cone")?;
-                    if parsed_expected_sha != expected_cone_sha256 {
-                        return Err(Failure::operational(
-                            "ndjson-comparator",
-                            "expected_cone.ndjson changed before verification",
-                        ));
-                    }
-                    Ok((expected_env, expected_cone_sha256))
+                    self.export_ndjson_expected(trusted_modules, &expected_plan, &mut arena)
                 })();
                 export_expected_ms = t_exp.elapsed().as_millis() as u64;
                 let (expected_env, expected_cone_sha256) = exp_res?;
@@ -3215,17 +3202,7 @@ impl Checker {
                     if pin_plan.modules.is_empty() {
                         pin_plan.modules.push("Init".to_owned());
                     }
-                    let (pins_path, sysroot_pins_sha256) =
-                        self.export_ndjson_sysroot_pins(&pin_plan, "sysroot_pins.ndjson")?;
-                    let (pins_env, parsed_pins_sha) =
-                        parse_ndjson_file(&pins_path, &mut arena, "sysroot_pins")?;
-                    if parsed_pins_sha != sysroot_pins_sha256 {
-                        return Err(Failure::operational(
-                            "ndjson-comparator",
-                            "sysroot_pins.ndjson changed before verification",
-                        ));
-                    }
-                    Ok((pins_env, sysroot_pins_sha256))
+                    self.export_ndjson_sysroot_pins(&pin_plan, &mut arena)
                 })();
                 sysroot_pins_ms = t_pins.elapsed().as_millis() as u64;
                 let (pins_env, sysroot_pins_sha256) = pins_res?;

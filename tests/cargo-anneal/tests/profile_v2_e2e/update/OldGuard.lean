@@ -19,7 +19,7 @@ theorem guardCode : GuardCode := ⟨rfl, rfl, Dispatch.agree rfl⟩
 variable {fixed : Bool} {c : Config} {cmp : Compare}
   {page v : Bytes} {lo hi : Nat}
 
-private theorem readSlice (fixed : Bool) {tag : Nat} {items : List Data} (action : Data) (es : List Event)
+theorem readSlice (fixed : Bool) {tag : Nat} {items : List Data} (action : Data) (es : List Event)
     (image : Trace GetMir.body_19 [.tagged tag items] es (.page page))
     (slice : Slice page lo hi v) (bound : page.length < 2 ^ 64) :
     oldRead fixed (.tagged tag items) es page lo (hi - lo) action v := by

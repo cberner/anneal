@@ -68,7 +68,7 @@
 //!   --lean "$ANNEAL_LEAN" --lean-memory-mb 6600 --child-timeout-secs 3600 \
 //!   --request "$out/combined/request.json" --artifacts "$out/joint" \
 //!   --receipt-out "$out/joint.json" --max-inspector-output-bytes 268435456 \
-//!   --max-proof-export-bytes 536870912 --export-lean-lib
+//!   --max-proof-export-bytes 570425344 --export-lean-lib
 //! cargo anneal inspect "$out/joint.json" --verify-artifacts "$out/joint" \
 //!   --require-exact-artifacts --allow-anneal-unstable=capture_alpha \
 //!   --allow-anneal-unstable=mir_ast --allow-anneal-unstable=mir_semantics \

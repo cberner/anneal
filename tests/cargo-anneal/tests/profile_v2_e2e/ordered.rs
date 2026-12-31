@@ -2545,8 +2545,10 @@ impl Scope {
         using the pinned value projection in MutMir. The proof assumes valid loans \
         and moves, finite allocation, matching encodings, no unmodeled drops \
         and the listed finite data and storage services. It tracks both mutable \
-        inputs and outputs. The wrappers propagate inner results and latch errors. \
-        A poison call prevents commit. Drop after close runs the captured destructor. \
+        inputs and outputs. The wrappers propagate inner results and latch \
+        storage errors. Ordering and size errors allow further edits. \
+        A poison call prevents commit. Consuming close records the header loan \
+        through its implicit destructor. Standalone drop checks the same header. \
         The mutable bounds use a valid tree with an accurate count. The projected \
         descent uses the scan resolver with the mutable cursor's page hint. \
         With no pending edits, the advance service follows move_to_adjacent_leaf \
@@ -2574,7 +2576,8 @@ impl Scope {
         detached read error leaves the original run for close or drop. \
         Moves and removals use the installed tree after applying the run. \
         Sessions compose finite public calls up to the first storage error. \
-        Further calls report PreviousIo. After successful finalization \
+        Further peeks, moves, insertions and removals report PreviousIo. \
+        Close and drop still run cleanup. After successful finalization \
         of a normal history, lookup at each key and the row count reflect \
         the edits in reply order. A read failure preserves that replay \
         on successful cleanup, with one possible extra row. If a flush at \
@@ -4598,6 +4601,8 @@ receipt_rejections! {
         "missing MutStateSpec declaration MutCursor.Blocked";
     retained_pair_requires_mutable_finalization("MutCursor.Finished") =>
         "missing MutStateSpec declaration MutCursor.Finished";
+    retained_pair_requires_consumed_header("MutCursor.Consumed") =>
+        "missing MutStateSpec declaration MutCursor.Consumed";
     retained_pair_requires_mutable_wrappers("MutCursor.Wrappers") =>
         "missing MutWrapperSpec declaration MutCursor.Wrappers";
     retained_pair_requires_mutable_opening("MutCursor.Opening") =>

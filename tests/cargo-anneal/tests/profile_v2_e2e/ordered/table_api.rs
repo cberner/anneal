@@ -1022,6 +1022,16 @@ fn table_contracts_match_reviewed_roles() {
 }
 
 #[test]
+fn cursor_contracts_match_reviewed_roles() {
+    let digest = Sha256::digest(serde_json::to_vec(&CURSOR).unwrap());
+    assert_eq!(
+        format!("{digest:x}"),
+        "174631a20c77c328837f3a315eca62f7f57b29ddb242c51e8edf7f4df08d84c9",
+        "review the definition, role, result and progress of every changed cursor entry",
+    );
+}
+
+#[test]
 fn extraction_claims_distinguish_opening_from_advancing() {
     let claims = progress_claims();
     for (role, result) in [

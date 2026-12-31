@@ -588,6 +588,22 @@ impl Driver {
                     ty::EarlyBinder::bind(mir.clone()),
                 )
                 .unwrap();
+            // Descent takes &mut F, but the resolved fetch bodies read
+            // through &F. The close proof observes the by-value receiver
+            // in slot 1 through its implicit drop.
+            if role == "fetch" {
+                let receiver = body.local_decls[mir::Local::from_u32(1)].ty;
+                let ty::Ref(_, closure, mir::Mutability::Not) = *receiver.kind() else {
+                    panic!("expected shared fetch receiver for {name}");
+                };
+                assert!(matches!(closure.kind(), ty::Closure(def, _) if *def == id));
+            } else if MUTABLE && role == "close" {
+                let receiver = body.local_decls[mir::Local::from_u32(1)].ty;
+                let ty::Adt(cursor, _) = *receiver.kind() else {
+                    panic!("expected consuming close for {name}");
+                };
+                assert_eq!(tcx.def_path_str(cursor.did()), "table::CursorMut");
+            }
             let types = list(body.local_decls.iter().map(|t| {
                 let ty = t.ty;
                 assert!(!ty.has_non_region_param() && !ty.has_non_region_infer());

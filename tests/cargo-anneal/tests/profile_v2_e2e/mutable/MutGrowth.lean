@@ -12,6 +12,7 @@ import SpliceGrowth
 import WordOrder
 import Map
 import MutRunClient
+import MutUnique
 
 namespace MutCursor.Growth
 open Spec TreeEdit.Flush.Sample
@@ -127,8 +128,9 @@ private theorem save (laws : Law) (ready : Ready profile origin (stage four) fou
     obtain ⟨rfl, rfl, rfl⟩ := canonical pending before
     cases denied
 
--- Repeatedly insert before the forward gap. Peek back at the buffered
--- value, then flush those same four entries into four separate leaves.
+-- The 16-byte base pages in SpliceGrowth force a split with four word
+-- pairs. Check that consuming close cannot leave the old empty header,
+-- even with the same successful result and splice transcript.
 theorem grow {p} (checked : Ordered.specs.property p) :
     ∃ first replies j, Open false absent .unbounded (ok (stage []).live) first ∧
       History profile origin (stage []) [] [] requests origin (stage four) four [] replies ∧
@@ -139,6 +141,8 @@ theorem grow {p} (checked : Ordered.specs.property p) :
       Closed funded origin (stage four) four [] false j ∧
       j.height = 2 ∧ j.rows = four ∧ Exact [] j.rows replies ∧
       Spliced profile origin j vacantHome false four seed empty ∧
+      ¬Consumed (stage four) false accepted (clean absent absent)
+        (flushLog profile origin vacantHome false four accepted j.root) ∧
       Finished (stage four) false accepted (clean j.root absent)
         (flushLog profile origin vacantHome false four accepted j.root) := by
   have laws : Law := checked.2.2.2.2.1.edits
@@ -175,7 +179,14 @@ theorem grow {p} (checked : Ordered.specs.property p) :
   have rows := closed.rows.trans (List.append_nil four)
   have replay := (laws.exactlyOnce _ _ _ _ _ _ _ _ _ _ _ history).2.2 _ _ _ closed
   refine ⟨first, _, j, opened, history, ?_, read, closed,
-    install.2.2.2.2.2.1.trans shape.2.2.2.1, rows, replay, install, finished⟩
-  simp only [List.map_cons, List.map_nil, out1, out2, out3, out4, out5]
+    install.2.2.2.2.2.1.trans shape.2.2.2.1, rows, replay, install, ?_, finished⟩
+  · simp only [List.map_cons, List.map_nil, out1, out2, out3, out4, out5]
+  · intro stale
+    have same := ((stale []).unique (finished.2.1 [])).2.1
+    cases j with
+    | mk db height view =>
+      cases view with
+      | none => cases rows
+      | some t => cases same
 
 end MutCursor.Growth

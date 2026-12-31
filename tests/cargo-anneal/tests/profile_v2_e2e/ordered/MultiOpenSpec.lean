@@ -12,10 +12,10 @@ import MultiWalkSpec
 namespace TableProgress.Multi
 open Spec Dispatch Point TableApi
 
--- Inputs to the terminating collection decoder are the bytes of the
--- yielded value, not the result of running from_collection. As for an
--- indexed key, require the actual page slice, count and subtree header
--- from the storage format. No completed call or iterator is supplied.
+-- The decoder receives the value guard and the bytes it spans.
+-- Inline member guards use absolute positions on that same page.
+-- The storage format supplies the count, member spans and subtree
+-- header. No completed call or iterator is supplied.
 inductive Group (f : Bool) where
   | leaf (key : Nat → Data) (n : Nat) (fits : n < bias)
   | branch (i : Image f (some 0)) (t : View) (sum : Nat) (source : i.source = some t)
@@ -25,8 +25,10 @@ variable {f : Bool}
 
 def pool := Pool.mk [] absent (.token 4) absent
 
-def held (g : Scan.Guard) (bs : Bytes) :=
-  (guardAt ⟨g.page, bs⟩ g.valueLo g.valueHi).repr
+def collectionGuard (g : Scan.Guard) (bs : Bytes) :=
+  guardAt ⟨g.page, bs⟩ g.valueLo g.valueHi
+
+def held (g : Scan.Guard) (bs : Bytes) := (collectionGuard g bs).repr
 
 def embedded (f : Bool) (g : Scan.Guard) (bs : Bytes) : Leaf :=
   ⟨held g bs, .page bs, .range (g.valueLo + 1) g.valueHi, .column (fieldWidth f)⟩

@@ -84,7 +84,7 @@ def Pair (d : Scan.Side) (raw : Data) (calls : List TableApi.Event) (out lasting
 def groupCalls (e : Entry) (g : Scan.Guard) (bs : Bytes) (answer : Data) :=
   let r : Snapshot := ⟨g.page, bs⟩
   let span := Data.range g.valueLo g.valueHi
-  let v := (guardAt r g.valueLo g.valueHi).repr
+  let v := held g bs
   [get .inlineKey (Scan.Read.receiver g bs) (.bytes e.1),
    get .guardOwned (.bytes e.1) (copied e.1), ⟨.guard, [r.handle, span], v⟩,
    TableApi.retain, get .cloneResolver resolver resolver,
@@ -102,10 +102,11 @@ def groupRow (d : Scan.Side) (e : Entry) (g : Scan.Guard) (bs : Bytes)
     ∀ err, let failed := present (Point.err err)
            Pair d read (groupCalls e g bs (Point.err err)) failed failed []
 
-def groups (decode : Bytes → Group f) (plan : Nat → Entry → List Scan.Side) : Actions where
+def groups (decode : Point.Guard → Bytes → Group f)
+    (plan : Nat → Entry → List Scan.Side) : Actions where
   stop _ := True
   done d := Pair d absent [] absent absent []
-  item n d e g bs := groupRow d e g bs (plan n e) (decode e.2)
+  item n d e g bs := groupRow d e g bs (plan n e) (decode (collectionGuard g bs) e.2)
   fail _ d e :=
     let failed := present (Point.err e)
     Pair d failed [] failed failed []
@@ -113,10 +114,11 @@ def groups (decode : Bytes → Group f) (plan : Nat → Entry → List Scan.Side
 -- Each successful outer advance consumes a group. Each child call then
 -- consumes at most one member or reports exhaustion or a fault. A change
 -- of direction never reloads a consumed row at either level. The format
--- service supplies a descriptor for the stored bytes, never a completed
--- constructor result. A subtree read may fail on its first actual seek.
+-- service sees the same value guard as from_collection. Equal inline
+-- bytes in distinct slots can therefore yield distinct member guards.
+-- A subtree read may fail on its first actual seek.
 def Nested := ∀ f (i : Image f none) a b, Scan.Legal i.cfg a → Scan.Legal i.cfg b →
-  ∀ (decode : Bytes → Group f) plan ds, Walk i a b (groups decode plan) ds
+  ∀ (decode : Point.Guard → Bytes → Group f) plan ds, Walk i a b (groups decode plan) ds
 
 structure Law : Prop where
   targets : Linked

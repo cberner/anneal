@@ -55,9 +55,9 @@ private theorem same {s xs e j h ys first log refused}
   subst h
   exact ⟨rfl, rfl, offer.before⟩
 
-private theorem noError {xs e why t log}
+private theorem noError {xs e why t log recovery}
     (small : size (xs ++ [e]) < threshold)
-    (fail : InsertFault reads origin (stage xs) xs [] false e why t log) : False := by
+    (fail : InsertFault reads origin (stage xs) xs [] false e why t log recovery) : False := by
   cases fail with
   | seek _ bad =>
     obtain ⟨_, _, denied⟩ := bad
@@ -71,7 +71,7 @@ private theorem noError {xs e why t log}
       generalize left : xs = l at bad
       cases bad with
       | read _ fail => exact fail.unreliable
-      | @flush h old ys _ _ _ diff fail =>
+      | @flush h old ys _ _ _ _ diff fail =>
         cases old with
         | false => exact diff rfl
         | true => cases xs <;> cases congrArg State.run eq
@@ -103,7 +103,7 @@ private theorem push (laws : Law) {xs} (ready : Ready profile origin (stage xs) 
             vacantHome.cursor origin false (xs ++ [e]) := by cases xs <;> rfl
         rw [state]
         exact ⟨y, call, acceptedKey⟩
-  · obtain ⟨_, _, _, bad, _⟩ := fail
+  · obtain ⟨_, _, _, _, bad, _⟩ := fail
     exact False.elim (noError small bad)
 
 private theorem preserves {s l r out t log}
@@ -130,7 +130,7 @@ private theorem copied (laws : Law) (ready : Ready profile origin (stage four) f
       exact ⟨⟨_, log, .skip⟩,
         ⟨⟨rfl, rfl, rfl, rfl, _, rfl, saw, gives⟩, ran, ready⟩, rfl,
         laws.guards.read _ _ (item 9) _ gives⟩
-  · obtain ⟨_, _, _, bad, _⟩ := fail
+  · obtain ⟨_, _, _, _, bad, _⟩ := fail
     generalize eq : stage four = s at bad
     generalize left : four = l at bad
     generalize right : ([] : List Entry) = r at bad

@@ -54,11 +54,11 @@ def Answer (z : Storage a) (i : Image) (s : State) (l r : List Entry) (req : Req
       (reply.out ≠ accepted ∧ reply.edit = Edit.skip))
 
 def Failure (z : Storage a) (i : Image) (s : State) (l r : List Entry) (req : Request)
-    (why : Error) (t : State) (log : List Event) :=
+    (why : Error) (t : State) (log : List Event) (recovery : Recovery) :=
   match req with
-  | .peek d => PeekFault z i l r s d why t log
-  | .change erase d => ChangeFault z i d s l r erase why t log
-  | .insert d e => InsertFault z i s l r (descending d) e why t log
+  | .peek d => PeekFault z i l r s d why t log recovery
+  | .change erase d => ChangeFault z i d s l r erase why t log recovery
+  | .insert d e => InsertFault z i s l r (descending d) e why t log recovery
 
 structure Call (z : Storage a) (i : Image) (s : State) (l r : List Entry) (req : Request)
     (j : Image) (t : State) (u v : List Entry) (reply : Reply) : Prop where
@@ -68,7 +68,7 @@ structure Call (z : Storage a) (i : Image) (s : State) (l r : List Entry) (req :
 
 def Stopped (z : Storage a) (i : Image) (s : State) (l r : List Entry)
     (req : Request) :=
-  ∃ why t log, Failure z i s l r req why t log ∧
+  ∃ why t log recovery, Failure z i s l r req why t log recovery ∧
     Public req.method s req.args (req.error why) t true log ∧
     ∀ last : Storage a, CleanUp last i s l r t
 

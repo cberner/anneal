@@ -775,6 +775,7 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MutChangeSpec,
         MutCloseSpec,
         MutHistorySpec,
+        MutRecoverySpec,
         MutGuardSpec,
         MutSpec,
     );
@@ -827,8 +828,9 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MutPeek,
         MutChange,
         MutClose,
-        MutSession,
         MutExact,
+        MutRecovery,
+        MutSession,
         MutSingleton,
         MutGrowth,
         MutVerify,
@@ -2552,7 +2554,8 @@ impl Scope {
         methods and replay the drop actions on the same guards. Removal uses \
         key_data at that slot and pop_leaf_entry on that path. Successful plans \
         supply ownership and allocation grants. Drop completes a pending leaf \
-        edit before the next cursor operation. A storage error gives no new map. \
+        edit before the next cursor operation. A failed page mutation \
+        provides no resulting map. \
         Opening a run copies the adjacent keys and uses extend_from_leaf_range \
         on the decoded local prefix in ascending order. A nonempty flush \
         supplies the rest of that leaf, the saved path and the exact addition \
@@ -2568,8 +2571,13 @@ impl Scope {
         detached read error leaves the original run for close or drop. \
         Moves and removals use the installed tree after applying the run. \
         Sessions compose finite public calls up to the first storage error. \
-        Further calls report PreviousIo. After successful finalization the \
-        lookup at each key and the row count reflect the edits in reply order.";
+        Further calls report PreviousIo. After successful finalization \
+        of a normal history, lookup at each key and the row count reflect \
+        the edits in reply order. A read failure preserves that replay \
+        on successful cleanup, with one possible extra row. If a flush at \
+        the byte limit succeeds and its reseek fails, the tree includes \
+        the insertion that reported the error. This describes the installed \
+        tree and makes no promise that a later read or commit succeeds.";
         const MUTATOR: &str = "EntrySuccessSpec requires local reads, reservations and service \
         contracts on an isolated transaction. The verifier lists the individual clauses.";
         const EDIT: &str = "UpdateCheckSpec adds the wrapper and guard contracts, \
@@ -4629,6 +4637,10 @@ receipt_rejections! {
         "missing MutServiceSpec declaration MutCursor.Allocation";
     retained_pair_requires_mutable_interruption("MutCursor.Interrupted") =>
         "missing MutServiceSpec declaration MutCursor.Interrupted";
+    retained_pair_requires_mutable_recovery("MutCursor.Recovery") =>
+        "missing MutServiceSpec declaration MutCursor.Recovery";
+    retained_pair_requires_mutable_after_flush("MutCursor.afterFlush") =>
+        "missing MutServiceSpec declaration MutCursor.afterFlush";
     retained_pair_requires_mutable_reversal("MutCursor.Source") =>
         "missing MutOfferSpec declaration MutCursor.Source";
     retained_pair_requires_mutable_offer("MutCursor.Offer") =>
@@ -4667,6 +4679,14 @@ receipt_rejections! {
         "missing MutHistorySpec declaration MutCursor.ExactlyOnce";
     retained_pair_requires_mutable_sessions("MutCursor.Sessions") =>
         "missing MutHistorySpec declaration MutCursor.Sessions";
+    retained_pair_requires_mutable_kept("MutCursor.Kept") =>
+        "missing MutRecoverySpec declaration MutCursor.Kept";
+    retained_pair_requires_mutable_extra("MutCursor.Extra") =>
+        "missing MutRecoverySpec declaration MutCursor.Extra";
+    retained_pair_requires_mutable_recovered("MutCursor.Recovered") =>
+        "missing MutRecoverySpec declaration MutCursor.Recovered";
+    retained_pair_requires_mutable_after_error("MutCursor.AfterError") =>
+        "missing MutRecoverySpec declaration MutCursor.AfterError";
     retained_pair_requires_cursor_guard_decoder("MutCursor.decodeGuard") =>
         "missing MutGuardSpec declaration MutCursor.decodeGuard";
     retained_pair_requires_cursor_pair_decoder("MutCursor.decodePair") =>

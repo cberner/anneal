@@ -36,7 +36,7 @@ private theorem move_from {pos}
     obtain ⟨_, _, visit, _⟩ := fail
     have ran := ((changeGap false d _ _ _).1 _ _ applyRun).2 _ (visit_failure true visit seek)
     rw [← List.append_assoc] at ran
-    exact .inr ⟨_, _, _, .visit here visit, ran⟩
+    exact .inr ⟨_, _, _, _, .visit here visit, ran⟩
 
 private theorem remove_from {pos}
     (here : Located z i s l r j pos (first ++ last))
@@ -54,7 +54,7 @@ private theorem remove_from {pos}
     | failed why root =>
       have ran := ((changeGap true d _ _ _).1 _ _ applyRun).2 why (pick.fail seek root why)
       rw [← List.append_assoc] at ran
-      exact .inr ⟨_, _, _, .pop here pick answer, ran⟩
+      exact .inr ⟨_, _, _, _, .pop here pick answer, ran⟩
     | grant p g =>
       obtain ⟨k, applied, pair, erased⟩ := pick.commit here.valid g
       have next := applied.2.2.2.2.2.2.2.1
@@ -66,7 +66,7 @@ private theorem remove_from {pos}
   · obtain ⟨_, _, visit⟩ := fail
     have ran := ((changeGap true d _ _ _).1 _ _ applyRun).2 _ (erase_failed visit seek)
     rw [← List.append_assoc] at ran
-    exact .inr ⟨_, _, _, .visit here visit, ran⟩
+    exact .inr ⟨_, _, _, _, .visit here visit, ran⟩
 
 private theorem after_apply (step : AppliedRun z i s l r j t first)
     (run : Inner .applyRun s [] accepted t first)
@@ -82,7 +82,7 @@ private theorem after_apply (step : AppliedRun z i s l r j t first)
     · exact remove_from here run settled.ran d
   | inr fail =>
     obtain ⟨_, fail⟩ := fail
-    refine .inr ⟨_, _, _, .settle step fail, ((changeGap erase d _ _ _).1 _ _ run).2 _ ?_⟩
+    refine .inr ⟨_, _, _, _, .settle step fail, ((changeGap erase d _ _ _).1 _ _ run).2 _ ?_⟩
     cases erase
     · exact settle_failure true d fail.ran
     · exact erase_denied d fail.ran
@@ -103,9 +103,9 @@ theorem changing : Changing := by
       exact after_apply (.flushed resumed) (applied run)
         (.resting resumed.ready.1 resumed.ready.2) rfl d erase
     | inr fail =>
-      obtain ⟨_, t, _, stopped, run⟩ := fail
+      obtain ⟨_, t, _, _, stopped, run⟩ := fail
       have same : t.stash absent = t := by rw [← stopped.clear]; rfl
-      refine .inr ⟨_, _, _, .flush stopped, (changeGap erase d _ _ _).2 _ ?_⟩
+      refine .inr ⟨_, _, _, _, .flush stopped, (changeGap erase d _ _ _).2 _ ?_⟩
       exact same ▸ applied run
 
 end MutCursor

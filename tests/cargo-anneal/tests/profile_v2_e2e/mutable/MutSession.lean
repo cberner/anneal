@@ -8,7 +8,7 @@
 
 prelude
 import MutChange
-import MutClose
+import MutRecovery
 import MutInsert
 
 namespace MutCursor
@@ -18,11 +18,11 @@ open Scan (Data ok)
 variable {a : Profile} {i : Image} {s : State} {l r : List Entry}
   {z : Storage a} {req : Request}
 
-private theorem stop {why t log} (ready : Ready a i s l r)
-    (fail : Failure z i s l r req why t log)
+private theorem stop {why t log recovery} (ready : Ready a i s l r)
+    (fail : Failure z i s l r req why t log recovery)
     (ran : Public req.method s req.args (req.error why) t true log) :
     Stopped z i s l r req :=
-  ⟨_, _, _, fail, ran, cleanup ready fail⟩
+  ⟨_, _, _, _, fail, ran, cleanup ready fail⟩
 
 private theorem accepted_put {desc e j t u v out log}
     (put : Put z i s l r desc e j t u v out log) :
@@ -41,7 +41,7 @@ theorem progress : Progress := by
       exact .inl ⟨i, t, l, r, ⟨ok out, log, .skip⟩,
         ⟨rfl, rfl, rfl, rfl, out, rfl, peeked, gives⟩, ran, next⟩
     | inr fail =>
-      obtain ⟨_, _, _, why, ran⟩ := fail
+      obtain ⟨_, _, _, _, why, ran⟩ := fail
       exact .inr (stop ready why ran)
   | change erase d =>
     cases changing _ _ _ _ _ ready d erase z with
@@ -49,7 +49,7 @@ theorem progress : Progress := by
       obtain ⟨_, _, _, _, _, answer, next, ran⟩ := done
       exact .inl ⟨_, _, _, _, _, answer, ran, next⟩
     | inr fail =>
-      obtain ⟨_, _, _, why, ran⟩ := fail
+      obtain ⟨_, _, _, _, why, ran⟩ := fail
       exact .inr (stop ready why ran)
   | insert d e =>
     cases inserting _ _ _ _ _ ready d e legal z with
@@ -61,7 +61,7 @@ theorem progress : Progress := by
       · exact .inl ⟨j, t, u, v, ⟨out, log, .skip⟩,
           ⟨put, effect, .inr ⟨no, rfl⟩⟩, ran, next⟩
     | inr fail =>
-      obtain ⟨_, _, _, why, ran⟩ := fail
+      obtain ⟨_, _, _, _, why, ran⟩ := fail
       exact .inr (stop ready why ran)
 
 -- The client controls the number and direction of calls. Each call

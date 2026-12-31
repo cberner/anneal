@@ -24,10 +24,10 @@ theorem Put.success (put : Put z i s l r (descending d) e k t u v out log)
     Inserts z i s l r d e :=
   .inl ⟨_, _, _, _, _, _, put, put.ready ready, put.map, ran⟩
 
-theorem InsertFault.failure
-    (fail : InsertFault z i s l r (descending d) e why t log)
+theorem InsertFault.failure {recovery}
+    (fail : InsertFault z i s l r (descending d) e why t log recovery)
     (ran : Public (insert d) s (insertArgs e) why.insert t true log) :
-    Inserts z i s l r d e := .inr ⟨_, _, _, fail, ran⟩
+    Inserts z i s l r d e := .inr ⟨_, _, _, _, fail, ran⟩
 
 theorem accepted_key (ready : Ready a i s l r)
     (offer : Offer z i s l r (descending d) e j h xs first log false)
@@ -45,7 +45,7 @@ theorem accepted_key (ready : Ready a i s l r)
       have ran := add_success (d := d) (b := true) offer.fits seek body rfl rfl
       exact Put.success (.added offer added (.sent full sent)) ready ran
     | inr error =>
-      obtain ⟨_, _, _, stopped, flush⟩ := error
+      obtain ⟨_, _, _, _, stopped, flush⟩ := error
       have body := pushed_body (e := e) ensure offer.window.increment
         (.flush full (.error _) flush)
       have ran := add_failure (d := d) offer.fits seek body rfl stopped.clear
@@ -91,7 +91,7 @@ theorem inserting : Inserting := by
         obtain ⟨_, _, _, _, start, w, ensure⟩ := started
         exact ready_key ready typed fits settled start w ensure
       | inr error =>
-        obtain ⟨_, _, _, stopped, fail⟩ := error
+        obtain ⟨_, _, _, _, stopped, fail⟩ := error
         have ran := add_failure (d := d) fits settled.ran (ensure_error fail e) rfl stopped.clear
         exact InsertFault.failure (.start fits settled stopped) ran
 

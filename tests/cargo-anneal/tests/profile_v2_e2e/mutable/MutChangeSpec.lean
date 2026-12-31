@@ -70,29 +70,31 @@ inductive Changed (z : Storage a) (i : Image) (s : State) (l r : List Entry)
         (log ++ popLog j x (d.slot x) e (ok (p.guards (d.slot x) e)) k.root), .erase e⟩
 
 inductive ChangeFault (z : Storage a) (i : Image) (d : Side) :
-    State → List Entry → List Entry → Bool → Error → State → List Event → Prop where
-  | flush {h desc xs erase why t log}
-      (fail : Interrupted z z.resume i h desc xs why t log) :
+    State → List Entry → List Entry → Bool → Error → State → List Event → Recovery → Prop where
+  | flush {h desc xs erase why t log image}
+      (fail : Interrupted z z.resume i h desc xs why t log image) :
     ChangeFault z i d (h.cursor i desc xs) (h.live desc xs).before (h.live desc xs).after
-      erase why t (log ++ poisonLog t)
+      erase why t (log ++ poisonLog t) (afterFlush none image)
   | settle {s l r erase j t first log} (applied : AppliedRun z i s l r j t first)
       (fail : Unsettled z j t log) :
     ChangeFault z i d s l r erase z.settle.error (clean j.root absent) (first ++ log)
+      (.stored j none)
   | visit {s l r erase j pos first next log} (here : Located z i s l r j pos first)
       (fail : Visit a j z.access.allow d pos next z.access.error.result log) :
     ChangeFault z i d s l r erase z.access.error (clean j.root next) (first ++ log)
+      (.stored j none)
   | pop {s l r j pos first t x e u v log why root}
       (here : Located z i s l r j pos first)
       (pick : Selected a j z.access.allow d pos l r t x e u v log)
       (fail : z.remove j t x (d.slot x) = .failed why root) :
     ChangeFault z i d s l r true why (clean root absent)
-      (first ++ (log ++ popLog j x (d.slot x) e why.result root))
+      (first ++ (log ++ popLog j x (d.slot x) e why.result root)) .popFailed
 
 def Changes (z : Storage a) (i : Image) (s : State) (l r : List Entry)
     (d : Side) (erase : Bool) :=
   (∃ j t u v reply, Changed z i s l r d erase j t u v reply ∧ Ready a j t u v ∧
     Public (change erase d) s [] reply.out t false reply.log) ∨
-  ∃ why t log, ChangeFault z i d s l r erase why t log ∧
+  ∃ why t log recovery, ChangeFault z i d s l r erase why t log recovery ∧
     Public (change erase d) s [] why.result t true log
 
 def Changing : Prop :=

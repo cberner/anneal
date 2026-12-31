@@ -28,7 +28,7 @@ def Held (z : Storage a) (i : Image) (h : Home) (desc : Bool)
   (∃ out log, RunPeek z i h xs desc d out log ∧
     Gives a i (neighbor d s.before s.after) out ∧
     Inner (inspect d) t [] (ok out) t (readEnd s d :: log)) ∨
-  ∃ why log, PeekFault z i s.before s.after t d why t log ∧
+  ∃ why log, PeekFault z i s.before s.after t d why t log .buffered ∧
     Inner (inspect d) t [] why.result t log
 
 private theorem predecessor (path : At a i pos l r)

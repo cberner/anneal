@@ -53,7 +53,7 @@ theorem peeking : Peeking := by
   · cases ready.locate idle z with
     | inr fail =>
       obtain ⟨_, fail⟩ := fail
-      exact .inr ⟨_, _, _, .settle fail,
+      exact .inr ⟨_, _, _, _, .settle fail,
         (inspection d _ _ _).2 _ (settle_failure false d fail.ran)⟩
     | inl done =>
       obtain ⟨_, _, settled, valid, path⟩ := done
@@ -66,7 +66,7 @@ theorem peeking : Peeking := by
           (inspection d _ _ _).1 _ (seen.inner settled.ran)⟩
       | inr fail =>
         obtain ⟨_, _, visit, _⟩ := fail
-        exact .inr ⟨_, _, _, .visit settled visit,
+        exact .inr ⟨_, _, _, _, .visit settled visit,
           (inspection d _ _ _).2 _ (visit_failure false visit settled.ran)⟩
   cases ready with
   | resting | postponed => exact False.elim (busy rfl)
@@ -78,6 +78,6 @@ theorem peeking : Peeking := by
         (inspection d _ _ _).1 _ run⟩
     | inr fail =>
       obtain ⟨_, _, failure, run⟩ := fail
-      exact .inr ⟨_, _, _, failure, (inspection d _ _ _).2 _ run⟩
+      exact .inr ⟨_, _, _, .buffered, failure, (inspection d _ _ _).2 _ run⟩
 
 end MutCursor

@@ -13,6 +13,7 @@ import MutDeleteSpec
 import MutNeighborSpec
 import MutFlushSpec
 import MutInsertSpec
+import MutHistorySpec
 
 namespace MutCursor
 
@@ -24,5 +25,11 @@ structure Law : Prop where
   normalizing : Normalizing
   flushing : Flushing
   inserting : Inserting
+  peeking : Peeking
+  changing : Changing
+  closing : Closing
+  progress : Progress
+  sessions : Sessions
+  exactlyOnce : ExactlyOnce
 
 end MutCursor

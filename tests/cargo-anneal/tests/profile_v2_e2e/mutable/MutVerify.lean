@@ -15,10 +15,13 @@ import MutDelete
 import MutNormalize
 import MutFlush
 import MutInsert
+import MutSession
+import MutExact
 
 namespace MutCursor
 
 theorem law : Law :=
-  ⟨wrappers, opening, browsing, removing, normalizing, flushing, inserting⟩
+  ⟨wrappers, opening, browsing, removing, normalizing, flushing, inserting,
+    peeking, changing, closing, progress, sessions, exactlyOnce⟩
 
 end MutCursor

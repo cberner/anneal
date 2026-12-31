@@ -113,6 +113,7 @@ impl Inventory {
             let mut item = match module {
                 "ScanMir" => json!({
                     "extractor": "cursor/scan_mir.rs",
+                    "driver": "cursor/project.rs",
                     "redb_revision": super::REVISION,
                     "checked_against": ["RangeMir", "RangeSeq"],
                     "correspondence": "Scan.NativeView.Both",

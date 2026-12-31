@@ -153,7 +153,7 @@ const LOOKUP: Capture = Capture {
 // Keep the insert run's service boundary separate from the 518 bodies
 // indexed by the read and edit evaluators.
 const INSERT_RUN: Capture = Capture {
-    modules: ["GapMir", "GapSeq"],
+    modules: ["InsertRunMir", "InsertRunSeq"],
     roots: 4,
     bodies: 10,
     select: |cmd, key| {
@@ -3579,12 +3579,19 @@ fn omit_program(name: &str) {
 }
 
 #[test]
-fn ordered_projections_leave_table_mir_to_transactions() {
-    // The joint proof imports both sets of sources by module name.
-    // TableMir already describes the transaction table controller.
-    for (name, _) in PROJECTIONS {
-        assert_ne!(name, "TableMir", "reserved by redb_transactions");
+fn ordered_inputs_leave_transaction_controllers_free() {
+    // The joint replay imports the transaction cursor and table
+    // controllers alongside the ordered captures and projections.
+    let check = |name: &str| {
+        assert!(!matches!(name, "GapMir" | "TableMir"), "{name} belongs to redb_transactions");
+    };
+    for name in ORDERED_CAPTURES.iter().flat_map(|capture| capture.modules) {
+        check(name);
     }
+    for (name, _) in PROJECTIONS {
+        check(name);
+    }
+    update_modules(|_, name, _| check(name));
 }
 
 #[test]
@@ -3705,7 +3712,7 @@ fn retained_pair_rejects_a_repeated_profile() {
 }
 
 #[test]
-#[should_panic(expected = "changed services for GapMir")]
+#[should_panic(expected = "changed services for InsertRunMir")]
 fn retained_pair_rejects_swapped_buffer_ends() {
     revise_pair(true, |_, inputs| {
         for module in INSERT_RUN.modules {

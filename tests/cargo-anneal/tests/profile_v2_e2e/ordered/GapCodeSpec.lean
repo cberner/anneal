@@ -7,14 +7,14 @@
 -- those terms.
 
 prelude
-import GapMir
-import GapSeq
+import InsertRunMir
+import InsertRunSeq
 import GuardSpec
 
 namespace InsertRun
 open Spec Dispatch Trusted.MirAst Trusted.MirSemantics
 
-def program (tb : Bool) := if tb then GapMir.program else GapSeq.program
+def program (tb : Bool) := if tb then InsertRunMir.program else InsertRunSeq.program
 
 def Named (p : Program) :=
   let run := stringAppend "tree_store::btree_cursor::InsertRun::"
@@ -30,8 +30,8 @@ def Named (p : Program) :=
       (false, "<u64 as types::Key>::compare"),
       (false, "<u64 as types::Value>::from_bytes")]
 
-def Code := GapMir.program.mirProfileVersion = 3 ∧
-  GapSeq.program.mirProfileVersion = 2 ∧ ∀ tb, Named (program tb)
+def Code := InsertRunMir.program.mirProfileVersion = 3 ∧
+  InsertRunSeq.program.mirProfileVersion = 2 ∧ ∀ tb, Named (program tb)
 
 def flag (b : Bool) := Data.word (if b then 1 else 0)
 

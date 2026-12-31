@@ -41,8 +41,8 @@ private theorem reads (moving : Bool) (d : Side) :
 variable {moving : Bool} {d : Side} {root pos next reply out : Data}
 variable {first log last : List Event} {s : State}
 
--- move_next and move_prev flush again inside the loan. Prove that
--- this call finds no run and consumes no further storage events.
+-- The next and prev callbacks flush again inside the loan, before
+-- move_next or move_prev. This flush consumes no storage events.
 theorem inside (h : Body (raw moving d) (clean root pos) [] reply (clean root next) log)
     (give : Give reply out last) :
     Callback (action moving d) (.tag (handler moving d) []) (clean root pos) out

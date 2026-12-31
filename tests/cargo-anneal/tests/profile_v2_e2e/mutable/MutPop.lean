@@ -16,7 +16,7 @@ open Scan (Data ok absent present flag)
 
 variable {root pos next : Data} {x : Scan.Focus} {d : Side} {log : List Event}
 
--- pop_leaf_entry returns a pair, whereas remove_at_leaf returns an
+-- pop_leaf_entry returns a pair, whereas remove_leaf_entry returns an
 -- optional pair. The key copy is made before the edit, while the old
 -- leaf is still readable. A failing pop discards the copy.
 inductive Popped (key : Bytes) : Data → Data → Data → Prop where

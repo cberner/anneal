@@ -19,10 +19,10 @@ variable {a : Profile} {i j : Image} {h : Home} {desc : Bool} {xs : List Entry}
   {l r : List Entry} {f : Fetch} {why : Error}
 
 theorem Rebuilt.valid (paid : Rebuilt z i h desc xs j q) : Valid a j := by
-  unfold Rebuilt at paid
+  have installed := paid.installed
   cases eq : z.allocate i h xs with
-  | failed => rw [eq] at paid; cases paid
-  | grant => rw [eq] at paid; exact paid.1.2.2.2.2.2.2.1
+  | failed => rw [eq] at installed; cases installed
+  | grant => rw [eq] at installed; exact installed.2.2.2.2.2.2.1
 
 theorem Resumed.ready (done : Resumed z f i h desc xs j pos log) :
     Valid a j ∧ At a j pos (h.live desc xs).before (h.live desc xs).after := by
@@ -44,15 +44,15 @@ theorem dispatch_flush (p : Pending a i h desc xs) (z : Storage a) (f : Fetch) :
   | failed why root =>
     have ran := p.consume (root := root) key (.failed true why)
     rw [List.append_nil] at ran
-    exact .inr ⟨_, _, _, .splice request, ran⟩
+    exact .inr ⟨_, _, _, .splice p request, ran⟩
   | grant b d supply =>
     obtain ⟨j, result⟩ := p.install supply
     have valid := result.2.2.2.2.2.2.1
     have target := p.target supply result key
     have paid : Rebuilt z i h desc xs j q := by
-      unfold Rebuilt
+      refine ⟨p, ?_, target⟩
       rw [request]
-      exact ⟨result, target⟩
+      exact result
     cases search valid q f.allow f.error with
     | inl found =>
       obtain ⟨_, _, _, _, arrived, path, cut⟩ := found

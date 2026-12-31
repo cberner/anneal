@@ -148,6 +148,6 @@ def block (m : Method) (pc : Nat) (s : Regs) : Transition := do
   if pc = 0 then
     let .fields [] ← s 1000 | none
   let bb ← (Mir.code m)[pc]?
-  terminate m (← statements s bb.statements) bb.exit
+  terminate m (← statements s [] bb.statements) bb.exit
 
 end MutCursor

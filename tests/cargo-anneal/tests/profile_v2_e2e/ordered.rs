@@ -725,7 +725,7 @@ pub(crate) fn update_inputs(
     inventory.source(TABLE_MODULE, &table);
     add("specification", TABLE_MODULE, &table);
     INSERT_RUN.programs(inventory, &mut add);
-    let edits = projection(dir, include_str!("cursor/edit_mir.rs"), MUT_MIR);
+    let edits = cursor_projection(dir);
     inventory.source("MutMir", &edits);
     add("specification", "MutMir", &edits);
     EDITS.programs(inventory, &mut add);
@@ -1429,6 +1429,12 @@ const PROJECTIONS: [(&str, &str); 4] = [
     ("RelocInput", RELOC_INPUT),
     (TABLE_MODULE, TABLE_MIR),
 ];
+
+fn cursor_projection(dir: &tempfile::TempDir) -> String {
+    let edits = projection(dir, include_str!("cursor/edit_mir.rs"), MUT_MIR);
+    table_api::check_cursors(&edits);
+    edits
+}
 
 fn projection(dir: &tempfile::TempDir, driver: &str, digest: &str) -> String {
     let build = tempfile::TempDir::new().unwrap();
@@ -2172,6 +2178,11 @@ pub(crate) fn ordered() {
             cmd
         };
         eprintln!("Checking the ordered API in {model}");
+        // The stand-alone projection is shared across profiles. Check
+        // its public slots even when running only the API census.
+        if !tb {
+            cursor_projection(&dir);
+        }
         focused(tb);
         let mut raw = super::mutator::scan(command(), None);
         relative_locations(dir.path(), &mut raw);
@@ -2184,6 +2195,7 @@ pub(crate) fn ordered() {
         let methods = api["methods"].as_object().unwrap();
         assert_eq!(methods.len(), 212);
         assert_eq!(methods.values().filter(|m| !m["projection"].is_null()).count(), 74);
+        assert_eq!(methods.values().filter(|m| !m["cursor_projection"].is_null()).count(), 16);
         let insert = &methods["table::Table::<'txn, K, V>::insert"]["projection"];
         assert_eq!(insert["result"], "Update.Public.Insert");
         assert_eq!(insert["progress"], "TableProgress.Mutations");
@@ -3617,6 +3629,15 @@ fn retained_pair_checks_the_scan_pin() {
 #[should_panic(expected = "changed projection MutMir")]
 fn retained_pair_checks_the_mutable_cursor_pin() {
     replace_generated("MutMir", true);
+}
+
+#[test]
+#[should_panic(expected = "retained disclosures changed")]
+fn retained_pair_checks_mutable_cursor_method_claims() {
+    revise_pair(true, |_, inputs| {
+        let path = "table::CursorMut::<'a, K, V>::peek_prev";
+        inputs["MutMir"]["methods"][path]["progress"] = json!("MutCursor.Inserting");
+    });
 }
 
 #[test]

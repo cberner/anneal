@@ -157,6 +157,7 @@ pub(super) fn report(
     );
     let (claims, mut report) = describe(methods, instances);
     link(&mut report, source);
+    link_cursors(&mut report["methods"]);
     (claims, report)
 }
 
@@ -746,14 +747,181 @@ fn describe(
         "theorem": "Ordered.verify",
         "scope": "Local methods in this build, including helpers. Claims apply to \
             the listed instances under the page, transaction, projection and resource \
-            contracts of Ordered.verify. Null means no linked table claim. A progress \
-            claim covers a finite call, not exhaustion under cursor reversal. For \
-            mutable cursors, predicates and multimaps the linked results describe \
-            projected returns and finalization, not full map semantics. See #266 \
-            (entry), #267 (mutable cursor), #268 (predicates) and #269 (multimap).",
+            contracts of Ordered.verify. The projection field covers table claims. \
+            The cursor_projection field records the additional MutMir claims for \
+            mutable cursor methods, including helpers in their enclosing calls. \
+            Both profiles share these projections. Progress covers finite calls. \
+            Cursor reversal may prevent exhaustion. See #266 (entry), #267 (mutable \
+            cursor), #268 (predicates) and #269 (multimap) for the individual scopes.",
         "methods": entries,
     });
     (claims, report)
+}
+
+// Keep the read capture's body indices separate from the slots in
+// MutCursor.Mir.words and .slices. The slots and roles below are checked
+// against each generated instance and by MutCursor.Linked in Lean.
+// The final two columns name the result and finite execution clauses.
+const CURSOR: [(usize, &str, &str, &str, &str); 16] = [
+    (0, "drop", "dropCursor", "Finished", "Closing"),
+    (1, "finish", "finish", "Finished", "Closing"),
+    (13, "latch_error", "latch", "Stopped", "Progress"),
+    (14, "check_usable", "usable", "Blocked", "Wrappers"),
+    (15, "close", "close", "Finalizes", "Closing"),
+    (16, "remove_prev", "removePrev", "Changed", "Changing"),
+    (34, "remove_next", "removeNext", "Changed", "Changing"),
+    (40, "insert_after", "insertAfter", "InsertMap", "Inserting"),
+    (52, "insert_before", "insertBefore", "InsertMap", "Inserting"),
+    (57, "prev", "prev", "Changed", "Changing"),
+    (65, "next", "next", "Changed", "Changing"),
+    (72, "peek_prev", "peekPrev", "Peeked", "Peeking"),
+    (77, "peek_next", "peekNext", "Peeked", "Peeking"),
+    (82, "new", "newCursor", "Open", "Opening"),
+    (83, "upper_bound_mut", "upper", "Split", "Opening"),
+    (90, "lower_bound_mut", "lower", "Split", "Opening"),
+];
+
+fn cursor_instance(method: &str, ty: &str) -> String {
+    match method {
+        "drop" => format!("<table::CursorMut<'_, {ty}, {ty}> as core::ops::Drop>::drop"),
+        "lower_bound_mut" | "upper_bound_mut" => {
+            format!("table::Table::<'_, {ty}, {ty}>::{method}::<'_, {ty}>")
+        }
+        "insert_before" | "insert_after" => {
+            format!("table::CursorMut::<'_, {ty}, {ty}>::{method}::<'_, '_, {ty}, {ty}>")
+        }
+        _ => format!("table::CursorMut::<'_, {ty}, {ty}>::{method}"),
+    }
+}
+
+pub(super) fn check_cursors(source: &str) {
+    for (index, method, role, _, _) in CURSOR {
+        for (list, ty) in [("words", "u64"), ("slices", "&[u8]")] {
+            let name = cursor_instance(method, ty);
+            let start = format!("def {list}{index} : Instance :=\n  ⟨\"{name}\", .{role}, ");
+            assert!(source.contains(&start), "wrong {list}{index} binding for {name}");
+        }
+    }
+}
+
+pub(super) fn cursor_claims() -> BTreeMap<String, Value> {
+    let mut claims = BTreeMap::new();
+    for (index, method, role, result, progress) in CURSOR {
+        let path = match method {
+            "drop" => "<table::CursorMut<'_, K, V> as core::ops::drop::Drop>::drop".to_owned(),
+            "lower_bound_mut" | "upper_bound_mut" => {
+                format!("table::Table::<'txn, K, V>::{method}")
+            }
+            _ => format!("table::CursorMut::<'a, K, V>::{method}"),
+        };
+        let [result, progress] = [result, progress].map(|law| {
+            let claim = format!("MutCursor.{law}");
+            assert!(closure::required(true).any(|(_, name)| name == claim), "missing {claim}");
+            claim
+        });
+        let instances =
+            BTreeMap::from(["u64", "&[u8]"].map(|ty| (cursor_instance(method, ty), index)));
+        let projection = json!({
+            "module": "MutMir", "method": role, "instances": instances,
+            "result": result, "progress": progress,
+        });
+        assert!(claims.insert(path, projection).is_none());
+    }
+    claims
+}
+
+fn link_cursors(methods: &mut Value) {
+    let mut claims = cursor_claims();
+    for (path, entry) in methods.as_object_mut().unwrap() {
+        if entry["family"] == "mutable cursor" {
+            assert_ne!(entry["surface"], "trait declaration", "missing body for {path}");
+            let claim =
+                claims.remove(path).unwrap_or_else(|| panic!("untracked cursor method {path}"));
+            // Both extractors cover finalization. Keep the table contract
+            // and require the same two resolved receivers in each projection.
+            if matches!(claim["method"].as_str(), Some("close" | "finish" | "dropCursor")) {
+                let table = &entry["projection"];
+                assert_eq!(table["module"], super::TABLE_MODULE, "missing table claim for {path}");
+                let instances = table["instances"].as_object().unwrap();
+                let cursors = claim["instances"].as_object().unwrap();
+                assert_eq!(instances.len(), cursors.len());
+                assert!(cursors.keys().all(|key| instances.contains_key(key)), "{path}");
+            } else {
+                assert!(entry["projection"].is_null(), "unexpected table claim for {path}");
+            }
+            assert!(entry.get("cursor_projection").is_none(), "duplicate claim for {path}");
+            entry["cursor_projection"] = claim;
+        }
+    }
+    assert!(claims.is_empty(), "missing cursor methods: {:?}", claims.keys());
+}
+
+#[test]
+fn cursor_contracts_cover_exactly_the_methods_with_bodies() {
+    let mut methods = json!({});
+    for (path, claim) in &cursor_claims() {
+        let (owner, name) = path.rsplit_once("::").unwrap();
+        methods[path] = json!({
+            "surface": surface(owner, name, true), "family": family(owner, name),
+            "projection": null,
+        });
+        if matches!(name, "drop" | "close" | "finish") {
+            methods[path]["projection"] = json!({
+                "module": super::TABLE_MODULE, "instances": claim["instances"],
+            });
+        }
+    }
+    let mut linked = methods.clone();
+    link_cursors(&mut linked);
+    let remove = "table::CursorMut::<'a, K, V>::remove_prev";
+    let entry = &linked[remove]["cursor_projection"];
+    let close = "table::CursorMut::<'a, K, V>::close";
+    assert_eq!(linked[close]["projection"], methods[close]["projection"]);
+    assert_eq!(linked[close]["cursor_projection"]["result"], "MutCursor.Finalizes");
+    assert_eq!(entry["module"], "MutMir");
+    assert_eq!(entry["result"], "MutCursor.Changed");
+    assert_eq!(entry["progress"], "MutCursor.Changing");
+    assert_eq!(entry["instances"]["table::CursorMut::<'_, u64, u64>::remove_prev"], 16);
+    assert_eq!(entry["instances"]["table::CursorMut::<'_, &[u8], &[u8]>::remove_prev"], 16);
+
+    let rejects =
+        |mut invalid| std::panic::catch_unwind(move || link_cursors(&mut invalid)).is_err();
+    assert!(rejects(linked));
+    let mut missing = methods.clone();
+    missing[close]["projection"] = Value::Null;
+    assert!(rejects(missing));
+    let mut wrong = methods.clone();
+    wrong[close]["projection"]["instances"] = cursor_claims()[remove]["instances"].clone();
+    assert!(rejects(wrong));
+    let mut extra = methods.clone();
+    extra["table::CursorMut::<'a, K, V>::other"] = methods[remove].clone();
+    assert!(rejects(extra));
+    methods[remove]["surface"] = json!("trait declaration");
+    assert!(rejects(methods.clone()));
+    methods.as_object_mut().unwrap().remove(remove).unwrap();
+    assert!(rejects(methods));
+}
+
+#[test]
+fn check_each_projected_specialization_and_role() {
+    let mut source = String::new();
+    for (index, name, role, _, _) in CURSOR {
+        for (list, ty) in [("words", "u64"), ("slices", "&[u8]")] {
+            let path = cursor_instance(name, ty);
+            source.push_str(&format!("def {list}{index} : Instance :=\n  ⟨\"{path}\", .{role}, 1"));
+            source.push_str("⟩\n");
+        }
+    }
+    check_cursors(&source);
+    for changed in [
+        source.replace("def words77 ", "def words78 "),
+        source.replace("def slices0 ", "def slices1 "),
+        source.replace(".insertBefore,", ".insertAfter,"),
+        source.replace("::lower_bound_mut::", "::upper_bound_mut::"),
+        source.replace("&[u8]", "u64"),
+    ] {
+        assert!(std::panic::catch_unwind(|| check_cursors(&changed)).is_err());
+    }
 }
 
 #[test]

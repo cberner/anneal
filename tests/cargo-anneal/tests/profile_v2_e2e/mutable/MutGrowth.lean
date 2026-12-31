@@ -11,15 +11,15 @@ import OrderedSpec
 import SpliceGrowth
 import WordOrder
 import Map
-import MutNormalize
+import MutRunClient
 
 namespace MutCursor.Growth
 open Spec TreeEdit.Flush.Sample
 open FillBounds.Sample (item)
+open RunClient (origin)
 open Scan (ok absent)
 
 def profile : Profile := ⟨true, words, ⟨rfl, rfl⟩, WordOrder.total base⟩
-def origin : Image := ⟨blank, 0, none⟩
 
 -- The first four public insertions must succeed even if every attempt
 -- to allocate a page would fail. Only close needs a real page supply.
@@ -27,84 +27,17 @@ def reads : Storage profile :=
   ⟨fun _ _ _ => .failed prior absent, fun _ _ _ _ => .failed prior absent,
     ⟨reliable, prior⟩, ⟨reliable, prior⟩, ⟨reliable, prior⟩, ⟨reliable, prior⟩⟩
 
-def stage (xs : List Entry) := afterRefusal origin vacantHome false xs
-
-private theorem vacant {h} (saved : Anchored profile origin h) : h = vacantHome := by
-  have leaf := saved.leaf
-  unfold Local at leaf
-  cases eq : h.focus with
-  | some _ => rw [eq] at leaf; cases leaf.1
-  | none => rw [eq] at leaf; exact leaf.2
-
-private theorem same {s xs e j h ys first log refused}
-    (offer : Offer reads origin s xs [] false e j h ys first log refused) :
-    j = origin ∧ h = vacantHome ∧ ys = xs := by
-  have image : j = origin := by
-    obtain ⟨_, _, start⟩ := offer.prepared
-    generalize right : ([] : List Entry) = r at start
-    cases start with
-    | keep => rfl
-    | fresh source =>
-      cases source with
-      | idle => rfl
-      | reverse _ done =>
-        cases done with
-        | found rebuilt => cases rebuilt.installed
-  subst j
-  have home := vacant offer.window.anchored
-  subst h
-  exact ⟨rfl, rfl, offer.before⟩
-
-private theorem noError {xs e why t log recovery}
-    (small : size (xs ++ [e]) < threshold)
-    (fail : InsertFault reads origin (stage xs) xs [] false e why t log recovery) : False := by
-  cases fail with
-  | seek _ bad =>
-    obtain ⟨_, _, denied⟩ := bad
-    cases denied
-  | start _ ready bad =>
-    generalize eq : stage xs = s at ready
-    cases ready with
-    | seek => cases xs <;> cases congrArg State.pending eq
-    | stay =>
-      generalize right : ([] : List Entry) = r at bad
-      generalize left : xs = l at bad
-      cases bad with
-      | read _ fail => exact fail.unreliable
-      | @flush h old ys _ _ _ _ diff fail =>
-        cases old with
-        | false => exact diff rfl
-        | true => cases xs <;> cases congrArg State.run eq
-  | flush offer _ full _ =>
-    obtain ⟨rfl, rfl, rfl⟩ := same offer
-    exact (Nat.not_le_of_lt small) full
+def stage (xs : List Entry) := RunClient.stage .left xs
 
 private theorem push (laws : Law) {xs} (ready : Ready profile origin (stage xs) xs [])
     (e : Entry) (typed : Typed profile e) (fits : limits e = none)
     (order : FitsAt words xs [] e.1) (small : size (xs ++ [e]) < threshold) :
     ∃ y, Call reads origin (stage xs) xs [] (.insert .left e)
       origin (stage (xs ++ [e])) (xs ++ [e]) [] y ∧ y.out = accepted := by
-  rcases laws.progress _ _ _ _ _ ready (.insert .left e) typed reads with done | fail
-  · obtain ⟨j, t, u, v, y, call⟩ := done
-    obtain ⟨put, effect, _⟩ := call.answer
-    have acceptedKey := effect.1.mpr ⟨fits, order⟩
-    generalize out : y.out = result at put
-    generalize events : y.log = log at put
-    cases put with
-    | large error => rw [fits] at error; cases error
-    | refused => rw [out] at acceptedKey; cases acceptedKey
-    | added offer _ stored =>
-      obtain ⟨rfl, rfl, eq⟩ := same offer
-      cases eq.symm
-      cases stored with
-      | sent full _ => exact False.elim ((Nat.not_le_of_lt small) full)
-      | kept =>
-        have state : stage (xs ++ [e]) =
-            vacantHome.cursor origin false (xs ++ [e]) := by cases xs <;> rfl
-        rw [state]
-        exact ⟨y, call, acceptedKey⟩
-  · obtain ⟨_, _, _, _, bad, _⟩ := fail
-    exact False.elim (noError small bad)
+  rcases RunClient.push (d := .left) (xs := xs) laws reads rfl ready typed fits order with
+    ⟨_, y, call, out, _⟩ | ⟨full, _⟩
+  · exact ⟨y, call, out⟩
+  · exact False.elim ((Nat.not_le_of_lt small) full)
 
 private theorem preserves {s l r out t log}
     (saw : Peeked reads origin s l r .left out t log) (pending : s.run ≠ absent) :
@@ -170,7 +103,7 @@ def funded := { reads with allocate }
 private theorem canonical {h desc xs} (p : Pending profile origin h desc xs)
     (before : four = (h.live desc xs).before) :
     h = vacantHome ∧ desc = false ∧ xs = four := by
-  have home := vacant p.anchored
+  have home := RunClient.vacant p.anchored
   subst h
   cases desc with
   | false => exact ⟨rfl, rfl, before.symm⟩

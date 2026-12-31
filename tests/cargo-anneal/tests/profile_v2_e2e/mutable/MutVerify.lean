@@ -17,11 +17,12 @@ import MutFlush
 import MutInsert
 import MutSession
 import MutExact
+import MutGuards
 
 namespace MutCursor
 
 theorem law : Law :=
   ⟨wrappers, opening, browsing, removing, normalizing, flushing, inserting,
-    peeking, changing, closing, progress, sessions, exactlyOnce⟩
+    peeking, changing, closing, progress, sessions, exactlyOnce, guardLaw⟩
 
 end MutCursor

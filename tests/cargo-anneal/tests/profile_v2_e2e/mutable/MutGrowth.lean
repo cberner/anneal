@@ -116,7 +116,8 @@ private theorem preserves {s l r out t log}
 
 private theorem copied (laws : Law) (ready : Ready profile origin (stage four) four []) :
     ∃ y, Call reads origin (stage four) four [] (.peek .left)
-      origin (stage four) four [] y ∧ y.out = ok (Scan.present (copiedPair (item 9))) := by
+      origin (stage four) four [] y ∧ y.out = ok (Scan.present (copiedPair (item 9))) ∧
+      ReturnedGuards profile origin y.out (item 9) (Update.Guard.Quiet true) := by
   rcases laws.peeking _ _ _ _ _ ready .left reads with done | fail
   · obtain ⟨out, t, log, saw, gives, _, ran⟩ := done
     have same := preserves saw (by intro h; cases h)
@@ -128,7 +129,8 @@ private theorem copied (laws : Law) (ready : Ready profile origin (stage four) f
       cases stored
     | copy =>
       exact ⟨⟨_, log, .skip⟩,
-        ⟨⟨rfl, rfl, rfl, rfl, _, rfl, saw, gives⟩, ran, ready⟩, rfl⟩
+        ⟨⟨rfl, rfl, rfl, rfl, _, rfl, saw, gives⟩, ran, ready⟩, rfl,
+        laws.guards.read _ _ (item 9) _ gives⟩
   · obtain ⟨_, _, _, bad, _⟩ := fail
     generalize eq : stage four = s at bad
     generalize left : four = l at bad
@@ -156,6 +158,8 @@ theorem grow {p} (checked : Ordered.specs.property p) :
       History profile origin (stage []) [] [] requests origin (stage four) four [] replies ∧
       replies.map Reply.out =
         [accepted, accepted, accepted, accepted, ok (Scan.present (copiedPair (item 9)))] ∧
+      ReturnedGuards profile origin (ok (Scan.present (copiedPair (item 9)))) (item 9)
+        (Update.Guard.Quiet true) ∧
       j.height = 2 ∧ j.rows = four ∧ Exact [] j.rows replies ∧
       Spliced profile origin j vacantHome false four seed empty ∧
       Finished (stage four) false accepted (clean j.root absent)
@@ -185,7 +189,8 @@ theorem grow {p} (checked : Ordered.specs.property p) :
       simp only [List.nil_append, List.cons_append, List.mem_cons, List.not_mem_nil,
         or_false] at m
       rcases m with rfl | rfl | rfl <;> decide)) (by decide)
-  obtain ⟨y, peek, out5⟩ := copied laws fourth.next
+  obtain ⟨y, peek, out5, read⟩ := copied laws fourth.next
+  rw [out5] at read
   have history : History profile origin (stage []) [] [] requests origin
       (stage four) four [] [u, v, w, x, y] :=
     .step one (.step two (.step three (.step fourth (.step peek .done))))
@@ -198,7 +203,7 @@ theorem grow {p} (checked : Ordered.specs.property p) :
   obtain ⟨j, _, install, flushed⟩ :=
     (laws.flushing _ _ _ _ _ pending).2.2 _ _ grant
   have rows : j.rows = four := flushed.1.2.2.2
-  refine ⟨first, _, j, opened, history, ?_, install.2.2.2.2.2.1.trans shape.2.2.2.1,
+  refine ⟨first, _, j, opened, history, ?_, read, install.2.2.2.2.2.1.trans shape.2.2.2.1,
     rows, ?_, install, flushed.2.1 false⟩
   · simp only [List.map_cons, List.map_nil, out1, out2, out3, out4, out5]
   · rw [rows]

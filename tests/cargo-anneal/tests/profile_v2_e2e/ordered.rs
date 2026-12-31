@@ -775,6 +775,7 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MutChangeSpec,
         MutCloseSpec,
         MutHistorySpec,
+        MutGuardSpec,
         MutSpec,
     );
     modules!(
@@ -821,6 +822,7 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MutDetached,
         MutPeekRun,
         MutGives,
+        MutGuards,
         MutHeld,
         MutPeek,
         MutChange,
@@ -2544,7 +2546,10 @@ impl Scope {
         descent uses the scan resolver with the mutable cursor's page hint. \
         With no pending edits, the advance service follows move_to_adjacent_leaf \
         and entry_ref supplies both ranges from the scan entry projection. \
-        Guard reads require a live lease on the old allocation. Removal uses \
+        Guard reads require a live lease on the old allocation. Decode both \
+        guards from the returned fields and the leased store. Check copies \
+        against the writer constructor, read through the captured value \
+        methods and replay the drop actions on the same guards. Removal uses \
         key_data at that slot and pop_leaf_entry on that path. Successful plans \
         supply ownership and allocation grants. Drop completes a pending leaf \
         edit before the next cursor operation. A storage error gives no new map. \
@@ -3008,7 +3013,7 @@ fn ordered_disclosures_cover_each_specification() {
         "-- anneal-assumes removal guards drop before the next cursor operation.",
         "-- anneal-assumes reflexive Borrow, matching encodings and widths for edits.",
         "-- anneal-assumes the finite data and storage services in mutable traces.",
-        "-- anneal-assumes owned access guards span their entire copied vector.",
+        "-- anneal-assumes cursor guard handles pin the old bytes through release.",
         "-- anneal-assumes detached reads use the scan resolver with PageHint::None.",
         "-- anneal-assumes removal grants meet the delete and install contracts.",
         "-- anneal-assumes poisoning a transaction prevents commit.",
@@ -3999,8 +4004,8 @@ receipt_rejections! {
         "faithful cursor values, tags, box addresses and moves.";
     retained_controller_pair_checks_cursor_services("services in mutable traces") =>
         "the finite data and storage services in mutable traces.";
-    retained_pair_checks_cursor_guard_copy("span their entire copied vector") =>
-        "owned access guards span their entire copied vector.";
+    retained_pair_checks_cursor_guard_lease("pin the old bytes through release") =>
+        "cursor guard handles pin the old bytes through release.";
     retained_pair_checks_cursor_detached_resolver("detached reads use") =>
         "detached reads use the scan resolver with PageHint::None.";
     retained_pair_checks_cursor_removal_plan("removal grants meet") =>
@@ -4662,6 +4667,16 @@ receipt_rejections! {
         "missing MutHistorySpec declaration MutCursor.ExactlyOnce";
     retained_pair_requires_mutable_sessions("MutCursor.Sessions") =>
         "missing MutHistorySpec declaration MutCursor.Sessions";
+    retained_pair_requires_cursor_guard_decoder("MutCursor.decodeGuard") =>
+        "missing MutGuardSpec declaration MutCursor.decodeGuard";
+    retained_pair_requires_cursor_pair_decoder("MutCursor.decodePair") =>
+        "missing MutGuardSpec declaration MutCursor.decodePair";
+    retained_pair_requires_cursor_guard_law("MutCursor.GuardLaw") =>
+        "missing MutGuardSpec declaration MutCursor.GuardLaw";
+    retained_pair_requires_guard_reads("Update.Guard.Reads") =>
+        "missing GuardExitSpec declaration Update.Guard.Reads";
+    retained_pair_requires_guard_drops("Update.Guard.Drops") =>
+        "missing GuardExitSpec declaration Update.Guard.Drops";
     retained_pair_requires_owned_build("TableRead.Owned.Build") =>
         "missing OwnedSpec declaration TableRead.Owned.Build";
     retained_pair_requires_owned_decoder("TableRead.Owned.inner") =>

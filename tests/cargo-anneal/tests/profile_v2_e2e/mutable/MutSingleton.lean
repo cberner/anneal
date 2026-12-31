@@ -35,6 +35,8 @@ theorem removeLast {p} (checked : Ordered.specs.property p) (z : Storage slices)
       Public .removeNext start [] (ok (present (last.guards 0 ([], content))))
         finish false events ∧
       Applied slices i last 0 j ∧ OldPair slices i last 0 ([], content) ∧
+      ReturnedGuards slices i (ok (present (last.guards 0 ([], content)))) ([], content)
+        (fun v => Update.Guard.Drops false bc v job 0) ∧
       Deleted slices i j ([], content) [] [] ∧ j.view = none ∧
       Finished finish false accepted finish [] := by
   have laws : Law := checked.2.2.2.2.1.edits
@@ -78,8 +80,8 @@ theorem removeLast {p} (checked : Ordered.specs.property p) (z : Storage slices)
       | some _ => rw [h] at noneLeft; cases noneLeft
     have done : Ready slices j (reseeking j.root []) [] [] :=
       .postponed applied.2.2.2.2.2.2.2.1 deleted.2.1 deleted.2.2.2.2.2.1
-    refine ⟨db, t, j, pos, log, _, created, opened, ran, applied, old, deleted,
-      gone, ?_⟩
+    refine ⟨db, t, j, pos, log, _, created, opened, ran, applied, old,
+      laws.guards.remove _ _ _ _ _ grant.cfg grant.slot old, deleted, gone, ?_⟩
     rcases laws.closing _ _ _ _ _ done z false with closed | bad
     · obtain ⟨_, _, _, state, tail, saved, _, _, finished⟩ := closed
       generalize eq : reseeking j.root [] = s at saved

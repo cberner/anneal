@@ -14,6 +14,7 @@ import MutNeighborSpec
 import MutFlushSpec
 import MutInsertSpec
 import MutHistorySpec
+import MutGuardSpec
 
 namespace MutCursor
 
@@ -31,5 +32,6 @@ structure Law : Prop where
   progress : Progress
   sessions : Sessions
   exactlyOnce : ExactlyOnce
+  guards : GuardLaw
 
 end MutCursor

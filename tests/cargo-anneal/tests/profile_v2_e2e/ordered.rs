@@ -827,6 +827,8 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MutClose,
         MutSession,
         MutExact,
+        MutSingleton,
+        MutGrowth,
         MutVerify,
     );
     relocate_modules(&mut add);

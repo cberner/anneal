@@ -8,6 +8,7 @@
 
 prelude
 import ScanCross
+import ScanGuardSpec
 
 namespace Scan
 open Spec
@@ -17,12 +18,6 @@ variable {l r : List Entry}
 
 def atPos (x : Focus) (i : Nat) : Focus :=
   ⟨x.path, ⟨x.tip.page, i, x.tip.len⟩⟩
-
--- The index used for entry_ranges points at the row consumed at this
--- step. The byte image belongs to the very same leaf in the saved path.
-def ReadsRow (c : Config) (s : Store) (tip : Tip) (i : Nat) (e : Entry) : Prop :=
-  ∃ page xs, s tip.page = some page ∧ Fields.LeafFields c page xs ∧
-    tip.len = xs.length ∧ xs[i]? = some e
 
 theorem AtGap.next (path : AtGap c s h t x l r) (has : Has .front x.tip) :
     ∃ e tail, r = e :: tail ∧ ReadsRow c s x.tip x.tip.pos e ∧

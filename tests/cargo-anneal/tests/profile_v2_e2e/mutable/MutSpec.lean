@@ -9,6 +9,7 @@
 prelude
 import MutTreeSpec
 import MutReadSpec
+import MutDeleteSpec
 
 namespace MutCursor
 
@@ -16,5 +17,6 @@ structure Law : Prop where
   wrappers : Wrappers
   opening : Opening
   browsing : Browsing
+  removing : Removing
 
 end MutCursor

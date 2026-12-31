@@ -67,7 +67,7 @@ private theorem sorted (asc : ordered c (xs ++ ys))
       | head => exact left e (.head _)
       | tail _ m => exact first x (List.mem_append_right _ m)
 
-private theorem update (ord : KeyOrder c order)
+theorem update (ord : KeyOrder c order)
     (left : ∀ x, x ∈ xs → c.lt x.1 k) (v q : Bytes) :
     lookup q (xs ++ (k, v) :: ys) =
       if q = k then some v else lookup q (xs ++ ys) := by

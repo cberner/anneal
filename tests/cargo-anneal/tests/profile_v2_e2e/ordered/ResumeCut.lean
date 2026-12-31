@@ -24,7 +24,7 @@ theorem rows (d : Bool) (gap : Flush.Gap) :
     State.after, live, List.append_assoc]
 
 -- The first pending row follows the gap in a descending run.
-private theorem before (ord : KeyOrder c order)
+theorem before (ord : KeyOrder c order)
     (asc : ordered c (xs ++ e :: ys)) :
     Scan.Cut order (.before e.1) xs (e :: ys) := by
   constructor

@@ -11,7 +11,8 @@
 -- anneal-assumes public get uses reflexive Borrow on u64 or byte slices.
 -- anneal-assumes mutable table loans preserve the root and cursor state.
 -- anneal-assumes faithful cursor values, tags, box addresses and moves.
--- anneal-assumes finite allocations and noninterfering releases and drops.
+-- anneal-assumes finite allocations and no unmodeled drop effects.
+-- anneal-assumes removal guards drop before the next cursor operation.
 -- anneal-assumes reflexive Borrow, matching encodings and widths for edits.
 -- anneal-assumes the finite data and storage services in mutable traces.
 -- anneal-assumes buffer front and back return the stored end pairs.

@@ -12,6 +12,12 @@ import ScanDataSpec
 namespace Scan
 open Spec
 
+-- The index used for entry_ranges points at the row consumed at this
+-- step. The byte image belongs to the very same leaf in the saved path.
+def ReadsRow (c : Config) (s : Store) (tip : Tip) (i : Nat) (e : Entry) : Prop :=
+  ∃ page xs, s tip.page = some page ∧ Fields.LeafFields c page xs ∧
+    tip.len = xs.length ∧ xs[i]? = some e
+
 -- An EntryGuard holds a page and two Range<usize> values. In particular
 -- its representation carries no row bytes or comparison results.
 structure Guard where

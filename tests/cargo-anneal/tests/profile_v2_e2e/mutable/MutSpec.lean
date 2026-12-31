@@ -8,11 +8,13 @@
 
 prelude
 import MutTreeSpec
+import MutReadSpec
 
 namespace MutCursor
 
 structure Law : Prop where
   wrappers : Wrappers
   opening : Opening
+  browsing : Browsing
 
 end MutCursor

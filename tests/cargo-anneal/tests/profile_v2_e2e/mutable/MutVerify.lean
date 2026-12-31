@@ -10,9 +10,10 @@ prelude
 import MutSpec
 import MutPublic
 import MutSearch
+import MutObserve
 
 namespace MutCursor
 
-theorem law : Law := ⟨wrappers, opening⟩
+theorem law : Law := ⟨wrappers, opening, browsing⟩
 
 end MutCursor

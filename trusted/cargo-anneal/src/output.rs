@@ -1628,6 +1628,19 @@ pub fn render_success_card(receipt: &Value, opts: CardRenderOptions<'_>) -> Stri
         out,
         "  Spec Bound : {spec_decl} ({spec_mod_count} spec module(s))  [sha256:{spec_sha_display}]"
     );
+    for claim in receipt["audit"]["replacements"].as_array().into_iter().flatten() {
+        let name = |side: &str, key: &str| {
+            SanitizedInline::new(claim[side][key].as_str().unwrap_or("<unknown>"))
+        };
+        let _ = writeln!(
+            out,
+            "  Replaces   : `{}` ({}) can take the place of `{}` ({})",
+            name("replacement", "function"),
+            name("replacement", "program"),
+            name("original", "function"),
+            name("original", "program"),
+        );
+    }
 
     let theorem_decl =
         SanitizedInline::new(receipt["audit"]["theorem"].as_str().unwrap_or("Proof.verify"));

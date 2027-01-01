@@ -1313,6 +1313,11 @@ def targetAuditObligation (sess : SessionState) (j : Json)
   let specWarnings :=
     (← inspectSpecVacuity checkedEnv allMatchers authoredSpecDefs subjectName
       specName inScope).map SpecLintWarning.toJson
+  let replacements ← extractReplacements checkedEnv specName inScope
+  -- A proof with `sorry` proves none of them.
+  let replacementFields :=
+    if replacements.isEmpty || !sorryDecls.isEmpty then []
+    else [("replacements", .arr replacements)]
   let baseFields := [("theorem", toJson theoremName),
     ("canonicalRoot", toJson canonicalRoot), ("subject", toJson subjectName),
     ("specification", toJson specName), ("graph", combinedGraph),
@@ -1346,8 +1351,8 @@ def targetAuditObligation (sess : SessionState) (j : Json)
       ]
     else
       pure []
-  return (.ok (Json.mkObj (baseFields ++ envFields ++ targetConstsField)),
-    nextSess)
+  return (.ok (Json.mkObj (baseFields ++ replacementFields ++ envFields ++
+    targetConstsField)), nextSess)
 
 /-- Execute Phase 4 (`"target-audit"`) as a single-obligation session with
 empty initial `SessionState` and zero cross-obligation caching. -/

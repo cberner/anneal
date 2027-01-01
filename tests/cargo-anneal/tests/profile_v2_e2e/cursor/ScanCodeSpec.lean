@@ -60,7 +60,7 @@ inductive Arg where
   | ordering (bits : Nat)
 
 inductive Binary where
-  | add | sub | eq | ne | lt | gt | ge
+  | add | sub | eq | ne | lt | gt | ge | div
 
 inductive Expr where
   | use (x : Arg) (retag : Bool)

@@ -13,6 +13,13 @@ import DispatchSpec
 namespace TableApi
 open Dispatch
 
+-- Boolean equality keeps lookup through hundreds of live/dead updates
+-- within the default recursion bound.
+private def fastPut (s : Regs) (i : Nat) (v : Option Data) : Regs :=
+  fun j => match Nat.beq i j with
+  | true => v
+  | false => s j
+
 -- A value projection, not an aliasing judgment. Reborrows share the
 -- projected handle. Services receive the handle at each call, including
 -- after a seek, rather than a copy of the page store or cursor state.
@@ -28,7 +35,12 @@ private def selectField (v : Data) : List Scan.Projection → Option Data
   | _ => none
 
 private def load (s : Regs) (p : Scan.Place) : Option Data := do
-  selectField (← s p.slot) p.parts
+  match p.parts with
+  | [.deref, .index i] =>
+    let .bytes bs ← s p.slot | none
+    let .word j ← s i | none
+    return .word (← bs[j]?).toNat
+  | _ => selectField (← s p.slot) p.parts
 
 private def arg (s : Regs) : Scan.Arg → Option Data
   | .copy p | .move p => load s p
@@ -48,6 +60,9 @@ private def expression (s : Regs) : Scan.Expr → Option Data
     return .word i
   | .aggregate none xs => do return .fields (← args s xs)
   | .aggregate (some i) xs => do return .tagged i (← args s xs)
+  | .len a => do
+    let .bytes bs ← arg s a | none
+    return .word bs.length
   | .binary .ne a (.bits 1) => do
     match ← arg s a with
     | .test p => return .test (¬p)
@@ -59,6 +74,8 @@ private def expression (s : Regs) : Scan.Expr → Option Data
     let .word j ← arg s b | none
     match op with
     | .eq => return .test (i = j)
+    | .ne => return .test (i ≠ j)
+    | .div => if j = 2 then return .word (i / 2) else none
     | .lt => return .test (i < j)
     | .gt => return .test (j < i)
     | .add => return .fields [.word (i + j), .test (2 ^ 64 ≤ i + j)]
@@ -83,7 +100,7 @@ private def store (s : Regs) (p : Scan.Place) (v : Data) : Option Regs := do
       let _ ← ys[j]?
       some (Data.fields (xs.set i (.fields (ys.set j v))))
     | _ => none
-  return put s p.slot (some value)
+  return fastPut s p.slot (some value)
 
 -- A temporary loan records a returned alias or a pending reborrow.
 -- Only a matching subsequent use can commit. A pause or symbolic
@@ -130,10 +147,10 @@ private def statements (loan : Loan) (s : Regs) : List Scan.Statement → Option
   | [] => some s
   | .assign ⟨i, []⟩ x :: rest => do
     let v ← expression s x
-    statements loan (put s i (some v)) rest
+    statements loan (fastPut s i (some v)) rest
   | .assign p x :: rest => do
     statements loan (← writePlace loan s p (← expression s x)) rest
-  | .live i :: rest | .dead i :: rest => statements loan (put s i none) rest
+  | .live i :: rest | .dead i :: rest => statements loan (fastPut s i none) rest
   | .mention _ :: rest => statements loan s rest
 
 -- The projected take and clear sites borrow a field, possibly reborrowing it
@@ -180,7 +197,7 @@ abbrev Invoke := Method → List Data → State → Answer
 
 private def service (s : State) (op : Service) (vs : List Data) : Answer :=
   match op, vs with
-  | .borrow, [x] | .deref, [x] | .arrayRef, [x] | .slice, [x]
+  | .borrow, [x] | .deref, [x] | .vecMut, [x] | .arrayRef, [x] | .slice, [x]
   | .boundRef, [x] | .toVec, [x] | .residual, [x]
   | .optionRef, [x] | .optionMut, [x] | .take, [x] | .intoIter, [x] | .collect, [x]
     => some (x, s)
@@ -208,6 +225,9 @@ private def service (s : State) (op : Service) (vs : List Data) : Answer :=
       .word 0, .tagged 0 [], .tagged 0 []], s)
   | .fullStart, [.fields []] | .fullEnd, [.fields []] => some (.tagged 2 [], s)
   | .cloneRange, [span] => some (span, s)
+  | .isOk, [.tagged 0 [_]] => some (.word 1, s)
+  | .isOk, [.tagged 1 [_]] => some (.word 0, s)
+  | .unitBytes, [.fields []] => some (.bytes [], s)
   | .unitWidth, [] => some (.column (some 0), s)
   | .pairStart, [.fields [a, _]] => some (a, s)
   | .pairEnd, [.fields [_, b]] => some (b, s)
@@ -219,6 +239,14 @@ private def service (s : State) (op : Service) (vs : List Data) : Answer :=
   | .encode, [.word n] => some (.bytes (Spec.little 8 n), s)
   | .encode, [.bytes bs] => some (.bytes bs, s)
   | .length, [.bytes bs] => some (.word bs.length, s)
+  | .allNext, _ | .allPages, _ | .appendKey, _ | .asInline, _
+  | .copyLeaf, _ | .findKey, _ | .freeMember, _ | .grantPage, _
+  | .groupErase, _ | .groupGet, _ | .groupInsertInner, _ | .groupPut, _
+  | .groupRange, _ | .groupRemoveInner, _ | .keyLength, _
+  | .leafBuilder, _ | .leafLength, _ | .leafPosition, _ | .makeInline, _
+  | .makeSubtree, _ | .memberHeader, _ | .memberRoot, _ | .memberTree, _
+  | .mutNumber, _ | .pageMut, _ | .pageSize, _ | .requiredBytes, _
+  | .shortCount, _ | .sliceMut, _ | .wrapGroup, _ | .zeros, _
   | .accessor, _ | .activate, _ | .applyPending, _ | .arm, _ | .below, _
   | .boundsEmpty, _ | .boxBack, _ | .boxNext, _ | .buffered, _
   | .cloneAllocator, _ | .closeLeaf, _ | .collection, _ | .cursorFinish, _
@@ -580,11 +608,17 @@ inductive Stop where
   | pause (pc : Nat) (locals : Regs) (state : State)
   | test (p : Prop) (yes no : Option Nat) (locals : Regs) (state : State)
 
+-- The larger multimap bodies have almost 300 blocks. Skip eight at
+-- a time to keep lookup within the kernel's reduction depth.
+private def blockAt : List Block → Nat → Option Block
+  | _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ :: bs, i + 8 => blockAt bs i
+  | bs, i => bs[i]?
+
 private def segmentFrom (f : Invoke) (code : List Block) :
     Nat → Loan → Nat → Regs → State → Option Stop
   | 0, loan, pc, s, t => if loan.isSome then none else some (.pause pc s t)
   | n + 1, loan, pc, s, t => do
-    let b ← code[pc]?
+    let b ← blockAt code pc
     let r ← statements loan s b.statements
     match b.exit with
     | .done => return .exit (← r 0) r t
@@ -601,6 +635,22 @@ private def segmentFrom (f : Invoke) (code : List Block) :
       let inputs ← args r xs
       let (v, u) ← invoke f t site inputs
       let (value, post) ← match site with
+        | .service .groupInsertInner | .service .groupRemoveInner => do
+          -- The guard wrapper reborrows self before moving key and value.
+          let [.move ⟨i, []⟩, _, _] := xs | none
+          let (⟨1, [.deref]⟩, _) ← origin i b.statements.reverse | none
+          let .fields [result, receiver] := v | none
+          some (result, fastPut r 1 (some receiver))
+        | .service .deferPage => do
+          -- A local Vec::push updates the borrowed vector. Other
+          -- deferrals use a shared queue behind a lock.
+          match loan with
+          | none => some (v, r)
+          | some (slot, p) =>
+            let [.move ⟨i, []⟩, _] := xs | none
+            let [.vector ps, x] := inputs | none
+            if i = slot then (store r p (.vector (ps ++ [x]))).map (v, ·)
+            else none
         | .service .replace => (exchange r loan b.statements xs inputs).map (v, ·)
         | .service .take => (taken loan r b.statements xs v).map (v, ·)
         | .service .clearVec =>
@@ -634,8 +684,16 @@ private def segmentFrom (f : Invoke) (code : List Block) :
         | .invoke .advance | .invoke .latchError | .service .extractClose
         | .service .extractNext | .service .extractNextBack => receive r b.statements xs 0 v
         | _ => some (v, r)
-      let frame := put post dst (some value)
+      let frame := fastPut post dst (some value)
       match site with
+      | .service .branch =>
+        -- In remove_all the mutable borrow precedes the try operator
+        -- on the page number. Preserve its origin through that switch.
+        let nextLoan : Loan := match b.statements.reverse with
+          | .assign _ _ :: .live _ :: .live _ :: .live _ ::
+              .assign ⟨i, []⟩ (.borrow ⟨j, []⟩ true) :: _ => some (i, ⟨j, []⟩)
+          | _ => none
+        segmentFrom f code n nextLoan next frame u
       | .service .newMut =>
         segmentFrom f code n (← retainLoan b.statements xs dst) next frame u
       | .service .boundRef =>

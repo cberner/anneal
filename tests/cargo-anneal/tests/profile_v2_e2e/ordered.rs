@@ -245,7 +245,7 @@ pub(crate) fn disclose(root: &str, source: &str, notes: &mut BTreeSet<String>) -
             include(include_str!("update/UpdateCheckSpec.lean"), 64, Some(&EDITS));
             include(include_str!("cursor/ScanSpec.lean"), 13, Some(&RANGE));
             include(include_str!("relocate/RelocSpec.lean"), 22, Some(&RELOCATE));
-            include(source, 46, Some(&TABLE_READS));
+            include(source, 51, Some(&TABLE_READS));
             for &(_, path) in INSERT_RUN.calls {
                 notes.insert(format!("the insert run contract for {path}"));
             }
@@ -893,6 +893,15 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MultiWalkSpec,
         MultiOpenSpec,
         MultiGroupSpec,
+        MultiMapSpec,
+        MultiEditSpec,
+        MultiResizeSpec,
+        MultiRetireSpec,
+        MultiBuildSpec,
+        MultiModelSpec,
+        MultiStorageSpec,
+        MultiTreeSpec,
+        MultiSetSpec,
         BufferProgressSpec,
         FlushFrameSpec,
         FlushSeekSpec,
@@ -947,6 +956,17 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MultiWalk,
         MultiOpen,
         MultiGroupLaws,
+        MultiMap,
+        MultiEdit,
+        MultiGrow,
+        MultiShrink,
+        MultiRetire,
+        MultiCopy,
+        MultiBuild,
+        MultiFrames,
+        MultiStorage,
+        MultiTree,
+        MultiSet,
         BufferProgress,
         FlushFrame,
         FlushSeek,
@@ -1434,7 +1454,7 @@ const MUT_MIR: &str = "db44ddb440dc2d6eedeb82a39a76774ddd1226eb9d753d718ed06f95f
 const RELOC_INPUT: &str = "c8e6a8f794b2527f518e3cce1fe1dbdfff469f631e841605ee472d9f8263257a";
 
 const TABLE_MODULE: &str = "TableApiMir";
-const TABLE_MIR: &str = "de79e9967df3a2960b059efed6e6a08412eace1a530dfc709e6a5806fba479d1";
+const TABLE_MIR: &str = "b79f1ca1d32d5079ab5d328ca0528facbbb6fd06d644b0e5fa6cc2338783aa7d";
 const PROJECTIONS: [(&str, &str); 4] = [
     ("ScanMir", SCAN_MIR),
     ("MutMir", MUT_MIR),
@@ -2206,7 +2226,7 @@ pub(crate) fn ordered() {
         let (table, api) = table_scan(tb);
         let methods = api["methods"].as_object().unwrap();
         assert_eq!(methods.len(), 212);
-        assert_eq!(methods.values().filter(|m| !m["projection"].is_null()).count(), 74);
+        assert_eq!(methods.values().filter(|m| !m["projection"].is_null()).count(), 95);
         assert_eq!(methods.values().filter(|m| !m["cursor_projection"].is_null()).count(), 16);
         let insert = &methods["table::Table::<'txn, K, V>::insert"]["projection"];
         assert_eq!(insert["result"], "Update.Public.Insert");
@@ -2540,6 +2560,25 @@ impl Scope {
         InsertRun.Resume.Law and MutCursor.Law give the additional cursor \
         guarantees below. The table progress laws alone do not establish \
         map semantics for entry, cursor, predicate or multimap calls.";
+        const MULTIMAP: &str = "TableProgress.Multi.Map.Law connects successful \
+        public multimap projections to ordered key and member splits. The caller \
+        supplies a valid snapshot, exact pair count and legal bounds. Tree calls \
+        must implement the lookup, range and single-slot edits at those splits. \
+        Accessors supply the stored entries and exact positions. Builders encode \
+        their append stream. For conversion, the decoder reads Spec.image, \
+        the member store realizes Spec.edit, and a leaf read supplies that \
+        edit's image plus arbitrary padding with its used length. The outer \
+        root bytes identify the returned member tree. NestedChanges takes \
+        valid trees and search paths with rebuilt rows. It derives both \
+        structural changes and follows the published member root and count \
+        through the outer edit and scan. Sizing, tags, roots, \
+        checksums, allocation, page copies and page enumeration follow the \
+        format and storage contracts. \
+        The proof assumes validated input sizes, matching u64 or byte-slice \
+        codecs, sufficient space and live transaction and guard handles. It \
+        checks the count writes, duplicate and removal flags, inline rebuilds, \
+        representation changes and finite execution for each supplied plan. \
+        It does not establish Arc internals, backend execution or rollback.";
         const GAP: &str = "InsertRun.Law assumes an ordered gap with compatible encoded keys. \
         Buffer front and back return the logical end pairs. The next_key mapper takes the \
         key from buffered_next or the opening successor. Inserted describes the logical \
@@ -2769,7 +2808,7 @@ impl Scope {
             "Ordered.verify" => (
                 "ordered",
                 ORDERED_CAPTURES,
-                &[POINT, TABLE, PROGRESS, GAP, CURSOR, MUTATOR, EDIT, SCAN, MOVE],
+                &[POINT, TABLE, PROGRESS, MULTIMAP, GAP, CURSOR, MUTATOR, EDIT, SCAN, MOVE],
             ),
             _ => panic!("unrecognized redb theorem {theorem}"),
         };
@@ -3036,6 +3075,11 @@ fn ordered_disclosures_cover_each_specification() {
     // The CLI reads the specification header, independently of the
     // supplementary contract summary checked below.
     for assumption in [
+        "-- anneal-assumes multimap searches split ordered keys and members at the query.",
+        "-- anneal-assumes builders encode appended pairs and report exact sizes.",
+        "-- anneal-assumes tree edits realize their ordered splits behind live handles.",
+        "-- anneal-assumes each retired subtree page is enumerated exactly once.",
+        "-- anneal-assumes successful multimap edits fit validated sizes and counts.",
         "-- anneal-assumes pending edit tokens resolve in the held private version.",
         "-- anneal-assumes enabled steps for edit progress until the public return.",
         "-- anneal-assumes passive calls and nested worker helpers finish for progress.",
@@ -4290,6 +4334,106 @@ receipt_rejections! {
         "missing MultiGroupSpec declaration TableProgress.Multi.Nested";
     retained_pair_requires_progress_multi_law("TableProgress.Multi.Law") =>
         "missing MultiGroupSpec declaration TableProgress.Multi.Law";
+    retained_pair_requires_multimap_pairs("TableProgress.Multi.Map.pairs") =>
+        "missing MultiMapSpec declaration TableProgress.Multi.Map.pairs";
+    retained_pair_requires_multimap_atkey("TableProgress.Multi.Map.atKey") =>
+        "missing MultiMapSpec declaration TableProgress.Multi.Map.atKey";
+    retained_pair_requires_multimap_represents("TableProgress.Multi.Map.Represents") =>
+        "missing MultiMapSpec declaration TableProgress.Multi.Map.Represents";
+    retained_pair_requires_multimap_snapshot("TableProgress.Multi.Map.Snapshot") =>
+        "missing MultiMapSpec declaration TableProgress.Multi.Map.Snapshot";
+    retained_pair_requires_multimap_reads("TableProgress.Multi.Map.Reads") =>
+        "missing MultiMapSpec declaration TableProgress.Multi.Map.Reads";
+    retained_pair_requires_multimap_bounds("TableProgress.Multi.Map.Bounds") =>
+        "missing MultiMapSpec declaration TableProgress.Multi.Map.Bounds";
+    retained_pair_requires_multimap_missing("TableProgress.Multi.Map.Missing") =>
+        "missing MultiMapSpec declaration TableProgress.Multi.Map.Missing";
+    retained_pair_requires_multimap_hit("TableProgress.Multi.Map.Hit") =>
+        "missing MultiMapSpec declaration TableProgress.Multi.Map.Hit";
+    retained_pair_requires_multimap_insert("TableProgress.Multi.Map.Insert") =>
+        "missing MultiEditSpec declaration TableProgress.Multi.Map.Insert";
+    retained_pair_requires_multimap_remove("TableProgress.Multi.Map.Remove") =>
+        "missing MultiEditSpec declaration TableProgress.Multi.Map.Remove";
+    retained_pair_requires_multimap_duplicate("TableProgress.Multi.Map.duplicate") =>
+        "missing MultiEditSpec declaration TableProgress.Multi.Map.duplicate";
+    retained_pair_requires_multimap_treeinsert("TableProgress.Multi.Map.treeInsert") =>
+        "missing MultiEditSpec declaration TableProgress.Multi.Map.treeInsert";
+    retained_pair_requires_multimap_miss("TableProgress.Multi.Map.miss") =>
+        "missing MultiEditSpec declaration TableProgress.Multi.Map.miss";
+    retained_pair_requires_multimap_last("TableProgress.Multi.Map.last") =>
+        "missing MultiEditSpec declaration TableProgress.Multi.Map.last";
+    retained_pair_requires_multimap_singleton("TableProgress.Multi.Map.singleton") =>
+        "missing MultiResizeSpec declaration TableProgress.Multi.Map.singleton";
+    retained_pair_requires_multimap_promotion("TableProgress.Multi.Map.promotion") =>
+        "missing MultiResizeSpec declaration TableProgress.Multi.Map.promotion";
+    retained_pair_requires_multimap_reduction("TableProgress.Multi.Map.reduction") =>
+        "missing MultiResizeSpec declaration TableProgress.Multi.Map.reduction";
+    retained_pair_requires_multimap_removed("TableProgress.Multi.Map.Removed") =>
+        "missing MultiRetireSpec declaration TableProgress.Multi.Map.Removed";
+    retained_pair_requires_multimap_retireleaf("TableProgress.Multi.Map.RetireLeaf") =>
+        "missing MultiRetireSpec declaration TableProgress.Multi.Map.RetireLeaf";
+    retained_pair_requires_multimap_retiretree("TableProgress.Multi.Map.RetireTree") =>
+        "missing MultiRetireSpec declaration TableProgress.Multi.Map.RetireTree";
+    retained_pair_requires_multimap_collect("TableProgress.Multi.Map.collect") =>
+        "missing MultiRetireSpec declaration TableProgress.Multi.Map.collect";
+    retained_pair_requires_multimap_inserts("TableProgress.Multi.Map.Inserts") =>
+        "missing MultiSetSpec declaration TableProgress.Multi.Map.Inserts";
+    retained_pair_requires_multimap_removes("TableProgress.Multi.Map.Removes") =>
+        "missing MultiSetSpec declaration TableProgress.Multi.Map.Removes";
+    retained_pair_requires_multimap_removals("TableProgress.Multi.Map.Removals") =>
+        "missing MultiSetSpec declaration TableProgress.Multi.Map.Removals";
+    retained_pair_requires_multimap_law("TableProgress.Multi.Map.Law") =>
+        "missing MultiSetSpec declaration TableProgress.Multi.Map.Law";
+    retained_pair_requires_multimap_grow("TableProgress.Multi.Map.Grow") =>
+        "missing MultiBuildSpec declaration TableProgress.Multi.Map.Grow";
+    retained_pair_requires_multimap_shrink("TableProgress.Multi.Map.Shrink") =>
+        "missing MultiBuildSpec declaration TableProgress.Multi.Map.Shrink";
+    retained_pair_requires_multimap_rebuilds("TableProgress.Multi.Map.Rebuilds") =>
+        "missing MultiBuildSpec declaration TableProgress.Multi.Map.Rebuilds";
+    retained_pair_requires_multimap_rebuild("TableProgress.Multi.Map.rebuild") =>
+        "missing MultiBuildSpec declaration TableProgress.Multi.Map.rebuild";
+    retained_pair_requires_multimap_appended("TableProgress.Multi.Map.appended") =>
+        "missing MultiBuildSpec declaration TableProgress.Multi.Map.appended";
+    retained_pair_requires_multimap_place("TableProgress.Multi.Map.Place") =>
+        "missing MultiModelSpec declaration TableProgress.Multi.Map.Place";
+    retained_pair_requires_multimap_ordered("TableProgress.Multi.Map.Ordered") =>
+        "missing MultiModelSpec declaration TableProgress.Multi.Map.Ordered";
+    retained_pair_requires_multimap_exact("TableProgress.Multi.Map.Exact") =>
+        "missing MultiModelSpec declaration TableProgress.Multi.Map.Exact";
+    retained_pair_requires_multimap_frames("TableProgress.Multi.Map.Frames") =>
+        "missing MultiModelSpec declaration TableProgress.Multi.Map.Frames";
+    retained_pair_requires_multimap_split("TableProgress.Multi.Map.Split") =>
+        "missing MultiModelSpec declaration TableProgress.Multi.Map.Split";
+    retained_pair_requires_multimap_pairchange("TableProgress.Multi.Map.PairChange") =>
+        "missing MultiModelSpec declaration TableProgress.Multi.Map.PairChange";
+    retained_pair_requires_multimap_changes("TableProgress.Multi.Map.Changes") =>
+        "missing MultiModelSpec declaration TableProgress.Multi.Map.Changes";
+    retained_pair_requires_multimap_clear("TableProgress.Multi.Map.Clear") =>
+        "missing MultiModelSpec declaration TableProgress.Multi.Map.Clear";
+    retained_pair_requires_multimap_linkededits("TableProgress.Multi.Map.LinkedEdits") =>
+        "missing MultiSetSpec declaration TableProgress.Multi.Map.LinkedEdits";
+    retained_pair_requires_multimap_examples("TableProgress.Multi.Map.Examples") =>
+        "missing MultiSetSpec declaration TableProgress.Multi.Map.Examples";
+    retained_pair_requires_multimap_treestep("TableProgress.Multi.Map.TreeStep") =>
+        "missing MultiTreeSpec declaration TableProgress.Multi.Map.TreeStep";
+    retained_pair_requires_multimap_changed("TableProgress.Multi.Map.Changed") =>
+        "missing MultiTreeSpec declaration TableProgress.Multi.Map.Changed";
+    retained_pair_requires_multimap_installed("TableProgress.Multi.Map.Installed") =>
+        "missing MultiTreeSpec declaration TableProgress.Multi.Map.Installed";
+    retained_pair_requires_multimap_rootvalue("TableProgress.Multi.Map.rootValue") =>
+        "missing MultiTreeSpec declaration TableProgress.Multi.Map.rootValue";
+    retained_pair_requires_multimap_nestedchanges("TableProgress.Multi.Map.NestedChanges") =>
+        "missing MultiTreeSpec declaration TableProgress.Multi.Map.NestedChanges";
+    retained_pair_requires_multimap_entries("TableProgress.Multi.Map.entries") =>
+        "missing MultiStorageSpec declaration TableProgress.Multi.Map.entries";
+    retained_pair_requires_multimap_replaced("TableProgress.Multi.Map.Replaced") =>
+        "missing MultiStorageSpec declaration TableProgress.Multi.Map.Replaced";
+    retained_pair_requires_multimap_stored("TableProgress.Multi.Map.Stored") =>
+        "missing MultiStorageSpec declaration TableProgress.Multi.Map.Stored";
+    retained_pair_requires_multimap_transitions("TableProgress.Multi.Map.Transitions") =>
+        "missing MultiStorageSpec declaration TableProgress.Multi.Map.Transitions";
+    retained_pair_requires_multimap_edits("TableProgress.Multi.Map.Edits") =>
+        "missing MultiSetSpec declaration TableProgress.Multi.Map.Edits";
     retained_pair_requires_progress_layout_memberwords("Scan.Mir.memberWords") =>
         "missing ScanMir declaration Scan.Mir.memberWords";
     retained_pair_requires_progress_layout_memberslices("Scan.Mir.memberSlices") =>

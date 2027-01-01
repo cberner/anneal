@@ -178,6 +178,7 @@ def binary (op : Binary) (a b : Nat) : Data :=
   | .lt => .test (a < b)
   | .gt => .test (b < a)
   | .ge => .test (b ≤ a)
+  | .div => .bits (a / b)
 
 def expression (s : Regs) : Expr → Option Data
   | .use arg _ => operand s arg
@@ -193,6 +194,11 @@ def expression (s : Regs) : Expr → Option Data
   | .len arg => do
     let .shared (.raw _ page _) ← operand s arg | none
     some (.bits page.length)
+  -- Only the multimap projection admits division, always by two.
+  | .binary .div a (.bits 2) => do
+    let .bits i ← operand s a | none
+    some (binary .div i 2)
+  | .binary .div _ _ => none
   | .binary op a b => do
     let .bits i ← operand s a | none
     let .bits j ← operand s b | none

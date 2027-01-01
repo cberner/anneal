@@ -63,8 +63,17 @@ inductive Method where
   | collection | newSubtree | openMembers | encodeFull | fullKey | newInline | newLeafKeys
   | retainScan | saveKey | seekEnd | startExtract | withCursor | wrapExtract
 
+  | groupReadIter | groupReadRangeAll | groupReadBounds | makeGroupRange
+  | groupWriteIter | groupWriteRangeAll | groupWriteBounds | groupReadEmpty
+  | groupReadLen | groupWriteEmpty | groupWriteLen | groupRangeOwnedAll
+  | makeOwnedGroupRange | groupRangeOwnedPair | groupRangeOwned
+  | groupGetOwned | groupGetInner | groupRemoveInner | groupInsertInner
+  | groupRemoveAll | retireGroup | retireTree | groupRemove | groupInsert
+  | groupReadRangePair | groupReadRange | groupReadGet | groupWriteRangePair
+  | groupWriteRange | groupWriteGet
+
 inductive Service where
-  | borrow | cloneTx | deref | branch
+  | borrow | cloneTx | deref | vecMut | branch
   | residual | back | front | clonePage
   | lifetime | encode | toVec | slice
   | arrayRef | boundRef | length | transaction
@@ -105,6 +114,12 @@ inductive Service where
   | collectionType | collectionValue | fullEnd | fullStart | inlineCount | inlineRange
   | membersFromBounds | newArc | newBox | newLeafKeys | pairCount | signedIndex
   | sliceIndex | unitWidth
+  | allNext | allPages | appendKey | asInline | copyLeaf | findKey
+  | freeMember | grantPage | groupErase | groupGet | groupInsertInner
+  | groupPut | groupRange | groupRemoveInner | isOk | keyLength | leafBuilder
+  | leafLength | leafPosition | makeInline | makeSubtree | memberHeader
+  | memberRoot | memberTree | mutNumber | pageMut | pageSize | requiredBytes
+  | shortCount | sliceMut | unitBytes | wrapGroup | zeros
 
 inductive Site where
   | service (s : Service)

@@ -61,7 +61,7 @@ fn methods<'tcx>(tcx: TyCtxt<'tcx>, key: ty::Ty<'tcx>) -> Vec<ty::Instance<'tcx>
             .definitions()
             .map(|d| d.to_def_id())
             .find(|d| tcx.def_path_str(*d) == name)
-            .unwrap()
+            .unwrap_or_else(|| panic!("missing {name}"))
     };
     let args_for = |id, self_ty: ty::Ty<'tcx>, range: ty::Ty<'tcx>| {
         ty::GenericArgs::for_item(tcx, id, |param, _| match param.kind {
@@ -89,7 +89,51 @@ fn methods<'tcx>(tcx: TyCtxt<'tcx>, key: ty::Ty<'tcx>) -> Vec<ty::Instance<'tcx>
     let full =
         get_ty(tcx.parent(named("<core::ops::RangeFull as key_range::KeyRange<K>>::key_bounds")));
     let mut pending = Vec::new();
-    // Visit this set last to keep native-overlap indices unchanged.
+    // Visit the multimap roots last so existing call indices stay stable.
+    for path in [
+        "<multimap_table::MultimapTable<'_, K, V> as table::ReadableTableMetadata>::len",
+        "<multimap_table::MultimapTable<'_, K, V> as multimap_table::ReadableMultimapTable<K, V>>::get",
+        "<multimap_table::MultimapTable<'_, K, V> as multimap_table::ReadableMultimapTable<K, V>>::range",
+        "<multimap_table::ReadOnlyMultimapTable<K, V> as table::ReadableTableMetadata>::len",
+        "<multimap_table::ReadOnlyMultimapTable<K, V> as multimap_table::ReadableMultimapTable<K, V>>::get",
+        "<multimap_table::ReadOnlyMultimapTable<K, V> as multimap_table::ReadableMultimapTable<K, V>>::range",
+        "multimap_table::MultimapTable::<'txn, K, V>::insert",
+        "multimap_table::MultimapTable::<'txn, K, V>::remove",
+        "multimap_table::MultimapTable::<'txn, K, V>::remove_all",
+        "multimap_table::MultimapTable::<'txn, K, V>::insert_inner",
+        "multimap_table::MultimapTable::<'txn, K, V>::remove_inner",
+        "multimap_table::ReadOnlyMultimapTable::<K, V>::get_owned",
+        "multimap_table::ReadOnlyMultimapTable::<K, V>::range_owned",
+    ] {
+        let id = named(path);
+        let mut push = |r| {
+            let args = args_for(id, key, r);
+            pending.push(
+                ty::Instance::try_resolve(tcx, TypingEnv::fully_monomorphized(), id, args)
+                    .unwrap()
+                    .unwrap(),
+            );
+        };
+        push(range);
+        if path.ends_with("::range") || path.ends_with("::range_owned") {
+            push(pair);
+            push(full);
+        }
+    }
+    for path in
+        ["table::ReadableTableMetadata::is_empty", "multimap_table::ReadableMultimapTable::iter"]
+    {
+        let id = named(path);
+        for owner in ["multimap_table::MultimapTable", "multimap_table::ReadOnlyMultimapTable"] {
+            let args = args_for(id, get_ty(named(owner)), range);
+            pending.push(
+                ty::Instance::try_resolve(tcx, TypingEnv::fully_monomorphized(), id, args)
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+    }
+    // The progress roots follow the original table roots.
     for &(path, _) in progress_mir::ROOTS {
         let id = named(path);
         let args = args_for(id, key, range);
@@ -129,7 +173,7 @@ fn methods<'tcx>(tcx: TyCtxt<'tcx>, key: ty::Ty<'tcx>) -> Vec<ty::Instance<'tcx>
             push(get_ty(named("table::ReadOnlyTable")), range);
         }
     }
-    assert_eq!(pending.len(), 43 + progress_mir::ROOTS.len());
+    assert_eq!(pending.len(), 66 + progress_mir::ROOTS.len());
     pending
 }
 fn is_root(path: &str) -> bool {
@@ -191,6 +235,67 @@ fn instance_role<'tcx>(
 
 fn method(path: &str, name: &str) -> Option<&'static str> {
     Some(match path {
+        "<multimap_table::MultimapTable<'_, K, V> as table::ReadableTableMetadata>::len" => {
+            "groupWriteLen"
+        }
+        "<multimap_table::MultimapTable<'_, K, V> as multimap_table::ReadableMultimapTable<K, V>>::get" => {
+            "groupWriteGet"
+        }
+        "<multimap_table::MultimapTable<'_, K, V> as multimap_table::ReadableMultimapTable<K, V>>::range" => {
+            if name.contains("RangeFull") {
+                "groupWriteRangeAll"
+            } else if name.contains("Bound<") {
+                "groupWriteRangePair"
+            } else {
+                "groupWriteRange"
+            }
+        }
+        "<multimap_table::ReadOnlyMultimapTable<K, V> as table::ReadableTableMetadata>::len" => {
+            "groupReadLen"
+        }
+        "<multimap_table::ReadOnlyMultimapTable<K, V> as multimap_table::ReadableMultimapTable<K, V>>::get" => {
+            "groupReadGet"
+        }
+        "<multimap_table::ReadOnlyMultimapTable<K, V> as multimap_table::ReadableMultimapTable<K, V>>::range" => {
+            if name.contains("RangeFull") {
+                "groupReadRangeAll"
+            } else if name.contains("Bound<") {
+                "groupReadRangePair"
+            } else {
+                "groupReadRange"
+            }
+        }
+        "multimap_table::MultimapTable::<'txn, K, V>::insert" => "groupInsert",
+        "multimap_table::MultimapTable::<'txn, K, V>::remove" => "groupRemove",
+        "multimap_table::MultimapTable::<'txn, K, V>::remove_all" => "groupRemoveAll",
+        "multimap_table::MultimapTable::<'txn, K, V>::insert_inner" => "groupInsertInner",
+        "multimap_table::MultimapTable::<'txn, K, V>::remove_inner" => "groupRemoveInner",
+        "multimap_table::MultimapTable::<'_, K, V>::range_in_bounds" => "groupWriteBounds",
+        "multimap_table::ReadOnlyMultimapTable::<K, V>::get_inner" => "groupGetInner",
+        "multimap_table::ReadOnlyMultimapTable::<K, V>::get_owned" => "groupGetOwned",
+        "multimap_table::ReadOnlyMultimapTable::<K, V>::range_owned" => {
+            if name.contains("RangeFull") {
+                "groupRangeOwnedAll"
+            } else if name.contains("Bound<") {
+                "groupRangeOwnedPair"
+            } else {
+                "groupRangeOwned"
+            }
+        }
+        "multimap_table::MultimapRange::<'_, K, V>::new" => "makeGroupRange",
+        "multimap_table::OwnedMultimapRange::<K, V>::new" => "makeOwnedGroupRange",
+        "multimap_table::ReadOnlyMultimapTable::<K, V>::range_in_bounds" => "groupReadBounds",
+        "multimap_table::MultimapValue::<'a, V>::from_collection_free_on_drop" => "retireGroup",
+        "multimap_table::MultimapValue::<'a, V>::new_subtree_free_on_drop" => "retireTree",
+        "multimap_table::ReadableMultimapTable::iter" => {
+            if name.contains("ReadOnlyMultimapTable<") { "groupReadIter" } else { "groupWriteIter" }
+        }
+        "table::ReadableTableMetadata::is_empty" if name.contains("ReadOnlyMultimapTable<") => {
+            "groupReadEmpty"
+        }
+        "table::ReadableTableMetadata::is_empty" if name.contains("MultimapTable<") => {
+            "groupWriteEmpty"
+        }
         "table::ReadableTable::iter" => {
             if name.contains("ReadOnlyTable<") {
                 "readIter"
@@ -396,6 +501,25 @@ fn boundary(path: &str) -> bool {
     )
 }
 
+// An inner edit may run a loop. Check its trace separately from the
+// panic guard. Keep BtreeMut<K, &DynamicCollection<V>> and BtreeMut<V, ()>
+// calls as services. Neither has the ordinary K,V layout.
+fn multi_service(caller: &str, path: &str) -> Option<&'static str> {
+    if !caller.starts_with("group") {
+        return None;
+    }
+    Some(match path {
+        "multimap_table::MultimapTable::<'txn, K, V>::insert_inner" => "groupInsertInner",
+        "multimap_table::MultimapTable::<'txn, K, V>::remove_inner" => "groupRemoveInner",
+        "tree_store::btree::BtreeMut::<K, V>::get" => "groupGet",
+        "tree_store::btree::BtreeMut::<K, V>::insert" => "groupPut",
+        "tree_store::btree::BtreeMut::<K, V>::remove" => "groupErase",
+        "tree_store::btree::BtreeMut::<K, V>::get_root" => "memberRoot",
+        "tree_store::btree::BtreeMut::<K, V>::range_bounds" => "groupRange",
+        _ => return None,
+    })
+}
+
 fn service(path: &str) -> &'static str {
     match path {
         "<T as core::borrow::Borrow<T>>::borrow" => "borrow",
@@ -492,6 +616,41 @@ fn service(path: &str) -> &'static str {
         "<alloc::vec::Vec<T, A> as core::iter::IntoIterator>::into_iter" => "intoIter",
         "<core::iter::Rev<I> as core::iter::Iterator>::next" => "revNext",
         "<tree_store::btree_cursor::CursorState as core::default::Default>::default" => "initial",
+        "<() as types::Value>::as_bytes" => "unitBytes",
+        "<[T] as core::convert::AsRef<[T]>>::as_ref" => "arrayRef",
+        "<alloc::vec::Vec<T, A> as core::ops::DerefMut>::deref_mut" => "vecMut",
+        "<tree_store::btree_iters::AllPageNumbersBtreeIter as core::iter::Iterator>::next" => {
+            "allNext"
+        }
+        "<tree_store::page_store::base::PageMut<'_> as tree_store::page_store::base::Page>::get_page_number" => {
+            "mutNumber"
+        }
+        "alloc::vec::from_elem" => "zeros",
+        "core::convert::num::ptr_try_from_impls::<impl core::convert::TryFrom<usize> for u16>::try_from" => {
+            "shortCount"
+        }
+        "core::panicking::assert_failed" => "abort",
+        "core::result::Result::<T, E>::is_ok" => "isOk",
+        "core::slice::<impl [T]>::copy_from_slice" => "copyLeaf",
+        "core::slice::index::<impl core::ops::IndexMut<I> for [T]>::index_mut" => "sliceMut",
+        "tree_store::btree::BtreeMut::<K, V>::new" => "memberTree",
+        "tree_store::btree_base::BtreeHeader::new" => "memberHeader",
+        "tree_store::btree_iters::AllPageNumbersBtreeIter::new" => "allPages",
+        "tree_store::page_store::base::PageMut::<'_>::memory_mut" => "pageMut",
+        "tree_store::btree_base::RawLeafBuilder::<'a>::append" => "appendKey",
+        "tree_store::btree_base::RawLeafBuilder::<'a>::new" => "leafBuilder",
+        "tree_store::btree_base::RawLeafBuilder::<'a>::required_bytes" => "requiredBytes",
+        "tree_store::btree_base::LeafAccessor::<'a>::position" => "leafPosition",
+        "tree_store::btree_base::LeafAccessor::<'a>::find_key" => "findKey",
+        "tree_store::btree_base::LeafAccessor::<'a>::length_of_keys" => "keyLength",
+        "tree_store::btree_base::LeafAccessor::<'a>::total_length" => "leafLength",
+        "tree_store::multimap_btree::DynamicCollection::<V>::new" => "wrapGroup",
+        "tree_store::multimap_btree::DynamicCollection::<V>::as_inline" => "asInline",
+        "tree_store::multimap_btree::DynamicCollection::<V>::make_inline_data" => "makeInline",
+        "tree_store::multimap_btree::DynamicCollection::<V>::make_subtree_data" => "makeSubtree",
+        "tree_store::page_store::page_manager::PageAllocator::allocate" => "grantPage",
+        "tree_store::page_store::page_manager::PageAllocator::conditional_free" => "freeMember",
+        "tree_store::page_store::page_manager::PageAllocator::get_page_size" => "pageSize",
         _ => progress_mir::service(path),
     }
 }
@@ -516,6 +675,22 @@ fn check_layout<'tcx>(tcx: TyCtxt<'tcx>, ty: ty::Ty<'tcx>, checked: &mut BTreeSe
             ],
         ),
         "tree_store::btree_base::BtreeHeader" => (false, &["root", "checksum", "length"]),
+        "multimap_table::MultimapTable" => (
+            false,
+            &[
+                "name",
+                "num_values",
+                "transaction",
+                "freed_pages",
+                "allocated_pages",
+                "tree",
+                "page_allocator",
+                "_value_type",
+            ],
+        ),
+        "multimap_table::ReadOnlyMultimapTable" => {
+            (false, &["name", "tree", "num_values", "mem", "transaction_guard", "_value_type"])
+        }
         "table::Table" => (false, &["name", "transaction", "tree"]),
         "table::ReadOnlyTable" => (false, &["name", "tree", "transaction_guard"]),
         "table::OwnedAccessGuard" => (false, &["inner", "_transaction_guard"]),
@@ -711,6 +886,7 @@ fn literal(s: &str) -> String {
 
 fn place(p: mir::Place<'_>) -> String {
     let parts = list(p.projection.iter().map(|elem| match elem {
+        mir::ProjectionElem::Index(i) => format!(".index {}", i.as_u32()),
         mir::ProjectionElem::Deref => ".deref".into(),
         mir::ProjectionElem::Field(f, _) => format!(".field {}", f.as_u32()),
         mir::ProjectionElem::Downcast(_, v) => format!(".variant {}", v.as_u32()),
@@ -736,7 +912,9 @@ fn arg<'tcx>(tcx: TyCtxt<'tcx>, op: &mir::Operand<'tcx>) -> String {
                     n => panic!("unexpected signed literal {n}"),
                 }
             }
-            ty::Bool | ty::Uint(ty::UintTy::Usize | ty::UintTy::U64) => {
+            ty::Ref(_, t, _) if t.is_unit() => ".unit".into(),
+            ty::Bool
+            | ty::Uint(ty::UintTy::Usize | ty::UintTy::U64 | ty::UintTy::U8 | ty::UintTy::U128) => {
                 let n = c.const_.try_eval_scalar_int(tcx, env).unwrap();
                 format!(".bits {}", n.to_bits_unchecked())
             }
@@ -832,6 +1010,16 @@ fn expression<'tcx>(
             pending.push(ty::Instance::new_raw(id, ga));
             format!(".aggregate (some {tag}) []")
         }
+        // On the pinned target the pair count cast preserves all bits.
+        Cast(mir::CastKind::IntToInt, op, to)
+            if op.ty(&body.local_decls, tcx) == tcx.types.usize && *to == tcx.types.u64 =>
+        {
+            format!(".use ({}) false", arg(tcx, op))
+        }
+        UnaryOp(mir::UnOp::PtrMetadata, op) => {
+            assert!(op.ty(&body.local_decls, tcx).peel_refs().is_slice());
+            format!(".len ({})", arg(tcx, op))
+        }
         Discriminant(p) => format!(".discr {}", place(*p)),
         UnaryOp(mir::UnOp::Not, op) => {
             assert!(op.ty(&body.local_decls, tcx).is_bool());
@@ -839,6 +1027,12 @@ fn expression<'tcx>(
         }
         BinaryOp(op, pair) => {
             let name = match op {
+                mir::BinOp::Div => {
+                    assert_eq!(pair.0.ty(&body.local_decls, tcx), tcx.types.usize);
+                    assert_eq!(arg(tcx, &pair.1), ".bits 2");
+                    "div"
+                }
+                mir::BinOp::Ne => "ne",
                 mir::BinOp::Eq => "eq",
                 mir::BinOp::Gt => "gt",
                 mir::BinOp::Lt => "lt",
@@ -990,9 +1184,12 @@ fn blocks<'tcx>(
                     }
                     let path = tcx.def_path_str(inst.def_id());
                     let name = tcx.def_path_str_with_args(inst.def_id(), inst.args);
-                    let site = if let Some(role) = instance_role(tcx, inst, &path, &name)
-                        .filter(|m| !boundary(&path) && !progress_mir::separate(m))
-                    {
+                    let site = if let Some(role) =
+                        instance_role(tcx, inst, &path, &name).filter(|m| {
+                            multi_service(role, &path).is_none()
+                                && !boundary(&path)
+                                && !progress_mir::separate(m)
+                        }) {
                         pending.push(inst);
                         if tcx.def_path_str(id) == "core::ops::FnOnce::call_once" {
                             assert!(
@@ -1003,7 +1200,7 @@ fn blocks<'tcx>(
                             format!("(.invoke .{role})")
                         }
                     } else {
-                        let op = service(&path);
+                        let op = multi_service(role, &path).unwrap_or_else(|| service(&path));
                         if matches!(
                             op,
                             "mapBound" | "mapOption" | "mapResult" | "bindResult" | "mapOr"
@@ -1135,9 +1332,10 @@ impl Driver {
             ids.push(entry);
         }
 
-        assert_eq!(checked.len(), 54, "{checked:?}");
-        assert_eq!(ids.len(), 203);
-        assert_eq!(roles.len(), 203);
+        assert_eq!(checked.len(), 56, "{checked:?}");
+        assert_eq!(ids.len(), 233);
+        assert_eq!(roles.len(), 233);
+
         self.definitions
             .push_str(&format!("def {suffix} : List Instance := {}\n\n", list(ids.into_iter())));
     }
@@ -1172,7 +1370,8 @@ impl rustc_driver::Callbacks for Driver {
 fn main() {
     let mut driver = Driver::default();
     rustc_driver::run_compiler(&std::env::args().collect::<Vec<_>>(), &mut driver);
-    assert_eq!(driver.bodies.len(), 203);
+
+    assert_eq!(driver.bodies.len(), 233);
     println!("prelude\nimport TableCodeSpec\n\nnamespace TableApi.Mir\n");
     for (role, (_, code)) in &driver.bodies {
         println!("def {role}Code : List Block :=\n  {code}\n");

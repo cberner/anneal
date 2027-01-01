@@ -171,7 +171,7 @@ fn index(source: &str) -> Instances<'_> {
     let mut entries = BTreeMap::<_, BTreeMap<_, _>>::new();
     let mut lines = source.lines();
     for kind in ["words", "slices"] {
-        for i in 0..203 {
+        for i in 0..233 {
             let heading = format!("def {kind}{i} : Instance :=");
             let line = lines.find(|line| line.ends_with(" : Instance :="));
             assert_eq!(line, Some(heading.as_str()), "unexpected table instance");
@@ -186,14 +186,15 @@ fn index(source: &str) -> Instances<'_> {
             );
         }
     }
-    assert_eq!(entries.len(), 203, "unpaired table roles");
+    assert_eq!(entries.len(), 233, "unpaired table roles");
     assert!(!lines.any(|line| line.ends_with(" : Instance :=")));
     entries
 }
 
 // Whereas the native capture selects individual body ids, the supplementary
 // dispatch selects a role in each instance list. Keep both for is_empty:
-// ReadOnlyTable is in the native program; Table uses the projected call.
+// ReadOnlyTable is in the native program. Table and the two multimap
+// receivers have independent projections and contracts.
 type Coverage = (&'static str, &'static [&'static str], &'static str, &'static str);
 const METHODS: &[Coverage] = &[
     (
@@ -582,6 +583,138 @@ const METHODS: &[Coverage] = &[
         "TableProgress.Keep.Forward",
         "TableProgress.Keep.Law",
     ),
+    (
+        "multimap_table::ReadableMultimapTable::iter",
+        &["groupReadIter", "groupWriteIter"],
+        "TableProgress.Multi.Map.Reads",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "<multimap_table::ReadOnlyMultimapTable<K, V> as multimap_table::ReadableMultimapTable<K, V>>::range",
+        &["groupReadRangeAll", "groupReadRangePair", "groupReadRange"],
+        "TableProgress.Multi.Map.Reads",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "multimap_table::ReadOnlyMultimapTable::<K, V>::range_in_bounds",
+        &["groupReadBounds"],
+        "TableProgress.Multi.Map.Reads",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "multimap_table::MultimapRange::<'_, K, V>::new",
+        &["makeGroupRange"],
+        "TableProgress.Multi.Map.Reads",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "<multimap_table::MultimapTable<'_, K, V> as multimap_table::ReadableMultimapTable<K, V>>::range",
+        &["groupWriteRangeAll", "groupWriteRangePair", "groupWriteRange"],
+        "TableProgress.Multi.Map.Reads",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "multimap_table::MultimapTable::<'_, K, V>::range_in_bounds",
+        &["groupWriteBounds"],
+        "TableProgress.Multi.Map.Reads",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "table::ReadableTableMetadata::is_empty",
+        &["groupReadEmpty", "groupWriteEmpty"],
+        "TableProgress.Multi.Map.Reads",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "<multimap_table::ReadOnlyMultimapTable<K, V> as table::ReadableTableMetadata>::len",
+        &["groupReadLen"],
+        "TableProgress.Multi.Map.Reads",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "<multimap_table::MultimapTable<'_, K, V> as table::ReadableTableMetadata>::len",
+        &["groupWriteLen"],
+        "TableProgress.Multi.Map.Reads",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "multimap_table::ReadOnlyMultimapTable::<K, V>::range_owned",
+        &["groupRangeOwnedAll", "groupRangeOwnedPair", "groupRangeOwned"],
+        "TableProgress.Multi.Map.Reads",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "multimap_table::OwnedMultimapRange::<K, V>::new",
+        &["makeOwnedGroupRange"],
+        "TableProgress.Multi.Map.Reads",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "multimap_table::ReadOnlyMultimapTable::<K, V>::get_owned",
+        &["groupGetOwned"],
+        "TableProgress.Multi.Map.Reads",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "multimap_table::ReadOnlyMultimapTable::<K, V>::get_inner",
+        &["groupGetInner"],
+        "TableProgress.Multi.Map.Reads",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "multimap_table::MultimapTable::<'txn, K, V>::remove_inner",
+        &["groupRemoveInner"],
+        "TableProgress.Multi.Map.Edits",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "multimap_table::MultimapTable::<'txn, K, V>::insert_inner",
+        &["groupInsertInner"],
+        "TableProgress.Multi.Map.Edits",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "multimap_table::MultimapTable::<'txn, K, V>::remove_all",
+        &["groupRemoveAll"],
+        "TableProgress.Multi.Map.Clear",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "multimap_table::MultimapValue::<'a, V>::from_collection_free_on_drop",
+        &["retireGroup"],
+        "TableProgress.Multi.Map.Removals",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "multimap_table::MultimapValue::<'a, V>::new_subtree_free_on_drop",
+        &["retireTree"],
+        "TableProgress.Multi.Map.Removals",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "multimap_table::MultimapTable::<'txn, K, V>::remove",
+        &["groupRemove"],
+        "TableProgress.Multi.Map.Edits",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "multimap_table::MultimapTable::<'txn, K, V>::insert",
+        &["groupInsert"],
+        "TableProgress.Multi.Map.Edits",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "<multimap_table::ReadOnlyMultimapTable<K, V> as multimap_table::ReadableMultimapTable<K, V>>::get",
+        &["groupReadGet"],
+        "TableProgress.Multi.Map.Reads",
+        "TableProgress.Multi.Map.Law",
+    ),
+    (
+        "<multimap_table::MultimapTable<'_, K, V> as multimap_table::ReadableMultimapTable<K, V>>::get",
+        &["groupWriteGet"],
+        "TableProgress.Multi.Map.Reads",
+        "TableProgress.Multi.Map.Law",
+    ),
 ];
 
 fn definition(path: &str) -> String {
@@ -620,7 +753,7 @@ pub(super) fn progress_claims() -> BTreeMap<&'static str, Value> {
     ] {
         assert!(closure::required(true).any(|(_, n)| n == required), "missing {required}");
     }
-    assert_eq!(claims.len(), 74);
+    assert_eq!(claims.len(), 104);
     claims
 }
 
@@ -678,6 +811,11 @@ fn link(report: &mut Value, source: &str) {
         let previous = record["projection"].take();
         if !previous.is_null() {
             assert_eq!(path, "table::ReadableTableMetadata::is_empty");
+            if roles.contains(&"groupReadEmpty") {
+                record["projection"] = previous;
+                record["projection"]["multimap"] = claim;
+                continue;
+            }
             claim["read_only"] = previous;
         }
         record["projection"] = claim;
@@ -694,6 +832,7 @@ fn link(report: &mut Value, source: &str) {
         "chained_calls": "TableApi.SessionLaw",
         "progress": "Ordered.Calls",
         "validation": "TableProgress.Validation",
+        "multimap": "TableProgress.Multi.Map.Law",
         "cursor_steps": "WalkProgress.Law",
         "split_propagation": "TreeFlow.SpliceRun.Progress.Law",
         "relocation": "Reloc.Law",
@@ -1016,7 +1155,7 @@ fn table_contracts_match_reviewed_roles() {
     let digest = Sha256::digest(serde_json::to_vec(METHODS).unwrap());
     assert_eq!(
         format!("{digest:x}"),
-        "a5b81b3f0d3c8850e4a12432386ab1fb338449fefaef379f32347407d387f2fb",
+        "5a017c95bfbe4f9283a051bb0de7954970d69827b1d69a9f5963d61375c88834",
         "review the definition, roles, result and progress of every changed entry",
     );
 }
@@ -1073,6 +1212,10 @@ fn progress_roots_name_their_own_retained_contracts() {
             &["multiNext", "ownedMultiBack", "outerBack", "ownedOuterNext"],
             "TableProgress.Multi.Law",
         ),
+        (
+            &["groupInsert", "groupRemove", "groupRemoveAll", "groupReadGet", "groupRangeOwned"],
+            "TableProgress.Multi.Map.Law",
+        ),
         (&["multiDrop"], "TableProgress.Multi.FreeLaw"),
         (&["collection", "newLeafKeys", "newInline", "newSubtree"], "TableProgress.Multi.Opening"),
     ] {
@@ -1084,7 +1227,7 @@ fn progress_roots_name_their_own_retained_contracts() {
             );
         }
     }
-    assert_eq!(roots.len(), 74);
+    assert_eq!(roots.len(), 104);
 }
 
 // Positioned and CursorStep start with a live inner cursor. The public

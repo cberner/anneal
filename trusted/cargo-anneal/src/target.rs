@@ -27,6 +27,7 @@ use serde_json::json;
 use crate::{
     ModuleArtifacts,
     core::{
+        baseline::BASELINE_MODULE,
         checker_machine::{check_checker_machine, declared_machine},
         inspect::schema::{
             SpecEnvelopeSummary, SpecStubContract, SpecUserDecl, canonical_root_is_envelope,
@@ -884,7 +885,8 @@ fn validate_target_audit_report(
             ));
         }
     }
-    validate_replacements(&report.replacements)
+    let has_baseline = request.modules.iter().any(|m| m.module == BASELINE_MODULE);
+    validate_replacements(&report.replacements, has_baseline)
         .map_err(|msg| Failure::operational("target-audit", format!("target-audit: {msg}")))?;
     let is_envelope = canonical_root_is_envelope(&report.canonical_root);
     if is_envelope {

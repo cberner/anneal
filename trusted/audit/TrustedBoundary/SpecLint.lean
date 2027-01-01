@@ -2141,10 +2141,28 @@ def mirSpecShape? (env : Environment) (specTy : Expr)
   else
     none
 
+/-- The specification in the canonical claim: the declaration `specName`, or
+its application to the baseline program of a run that has one. -/
+def specTerm (specName : Name) (baselineName? : Option Name) : Expr :=
+  match baselineName? with
+  | none => mkConst specName
+  | some baseline => mkApp (mkConst specName) (mkConst baseline)
+
+/-- The type of `specTerm`, where `specTy` is the type of the declaration. -/
+def specTermType? (env : Environment) (specTy : Expr)
+    (baselineName? : Option Name) : Option Expr :=
+  match baselineName? with
+  | none => some specTy
+  | some baseline =>
+    match kernelWhnfSafe env {} specTy with
+    | .forallE _ _ body _ => some (body.instantiate1 (mkConst baseline))
+    | _ => none
+
 /-- Run advisory anti-vacuity specification linting over the replayed target
 environment, returning sorted deduplicated [`SpecLintWarning`]s. -/
 def inspectSpecVacuity (env : Environment) (allMatchers : NameSet)
     (authoredSpecDefs : Array Name) (subjectName specName : Name)
+    (baselineName? : Option Name := none)
     (inScope : Name → Bool := fun _ => true) :
     IO (Array SpecLintWarning) := do
   let mut warnings : Array SpecLintWarning := #[]
@@ -2166,13 +2184,15 @@ def inspectSpecVacuity (env : Environment) (allMatchers : NameSet)
                 s!"unused argument binding(s) in `{declStr}`: {listStr}"
             }
   -- 2. Semantic `Specs` / `SpecsV2` checks (skipping mock test shapes).
-  let specShape? := match findInScope? env inScope specName with
-    | some specInfo => mirSpecShape? env specInfo.type inScope
-    | none => none
+  let specShape? := do
+    let specInfo ← findInScope? env inScope specName
+    let specTy ← specTermType? env specInfo.type baselineName?
+    mirSpecShape? env specTy inScope
   if let some shape := specShape? then
     let specDeclStr := (privateToUserName specName).toString
-    let safetyFn := mkApp (mkConst shape.safetyField) (mkConst specName)
-    let propFn := mkApp (mkConst shape.propField) (mkConst specName)
+    let spec := specTerm specName baselineName?
+    let safetyFn := mkApp (mkConst shape.safetyField) spec
+    let propFn := mkApp (mkConst shape.propField) spec
     -- 2a. Global `safety` satisfiability check with opaque `(id, query)`.
     let idFVar : FVarId := { name := `_anneal_lint_safety_id }
     let queryFVar : FVarId := { name := `_anneal_lint_safety_args }
@@ -3206,8 +3226,8 @@ Every conjunct, `∧` and `let` is a part. -/
 def maxPropertyParts : Nat := 8192
 
 /-- The `Trusted.MirSemantics.ReplacesV2` claims that the property of the
-`SpecsV2` specification `specName` makes about the captured program, in the
-order in which it makes them.
+`SpecsV2` specification `specName` makes about the captured program and the
+baseline program `baselineName?`, in the order in which it makes them.
 
 The property holds for the captured program, so each conjunct of it does, and
 only conjuncts are listed. A claim below any other connective may be
@@ -3216,18 +3236,22 @@ captured. Both are left out, without a message, rather than reported as proved.
 So is a claim that `unfoldNonTrustedHead` does not reach, because it is behind
 too many definitions. -/
 def extractReplacements (env : Environment) (specName : Name)
+    (baselineName? : Option Name := none)
     (inScope : Name → Bool := fun _ => true) : IO (Array Json) := do
   let claim := `Trusted.MirSemantics.ReplacesV2
   unless inScope claim do
     return #[]
-  let spec := kernelWhnfSafe env {} (mkConst specName)
+  let spec := kernelWhnfSafe env {} (specTerm specName baselineName?)
   let #[_, property] := spec.getAppArgs
     | return #[]
   unless spec.isAppOf `Trusted.MirSemantics.SpecsV2.mk do
     return #[]
   let captured : FVarId := { name := `_anneal_property_program }
   let program? (e : Expr) : Option String :=
-    if peelMData e == .fvar captured then some "captured" else none
+    match peelMData e with
+    | .fvar fv => if fv == captured then some "captured" else none
+    | .const n _ => if some n == baselineName? then some "baseline" else none
+    | _ => none
   let function (program : String) (name : Expr) : IO Json := do
     let name ← reqSpecString env "a function name of ReplacesV2" name
     return Json.mkObj [("program", program), ("function", name)]

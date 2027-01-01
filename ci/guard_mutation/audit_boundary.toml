@@ -481,6 +481,19 @@ replacement = "  unless true do"
 fixture_id = "target_replacement_parts"
 
 [[guards]]
+guard_id = "target_audit_reject_baseline_root"
+target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
+mode = "target-audit"
+description = "targetAudit supports a baseline only for the Profile v2 roots"
+anchor = """
+  if baselineName?.isSome then
+    unless canonicalRoot"""
+replacement = """
+  if false then
+    unless canonicalRoot"""
+fixture_id = "target_baseline_root"
+
+[[guards]]
 guard_id = "target_audit_reject_spec_alias_forbidden"
 target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"

@@ -107,9 +107,9 @@ slow-timeout = { period = "150s", terminate-after = 4 }
 
 # These tests compare two functions, and the soundness proof of that checker
 # takes longer to replay. On a busy machine with 4 cores, one of them took
-# 493s.
+# 521s.
 [[profile.default.overrides]]
-filter = 'test(/init_replace_states_a_claim_about_two_functions|verifies_profile_v2_optimized_functions_without_user_input/)'
+filter = 'test(/init_replace_states_a_claim_about_two_functions|init_compares_a_function_with_another_revision|verifies_profile_v2_optimized_functions_without_user_input/)'
 threads-required = 2
 slow-timeout = { period = "150s", terminate-after = 6 }
 

@@ -63,6 +63,8 @@ pub struct VerifySuccessReceipt {
     #[serde(default)]
     pub unpinned_lean: Option<Value>,
     #[serde(default)]
+    pub baseline: Option<Value>,
+    #[serde(default)]
     pub spec_warnings: Vec<Value>,
     #[serde(default)]
     pub sorry_declarations: Option<Vec<Value>>,

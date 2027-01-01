@@ -699,10 +699,24 @@ def targetAuditObligation (sess : SessionState) (j : Json)
   let subjectName := (← field (α := String) target "subjectDeclaration").toName
   let specName :=
     (← field (α := String) target "specificationDeclaration").toName
+  -- A run with a baseline captures the program of another revision in the
+  -- module `Captured.Baseline`, and the specification takes it as an argument.
+  -- Only the runner can supply this module, because authored modules never have
+  -- the capture role.
+  let baselineName? : Option Name :=
+    if roles.get? `Captured.Baseline == some (.source .capture) then
+      some `Captured.Baseline.program
+    else
+      none
+  if baselineName?.isSome then
+    unless canonicalRoot == `Trusted.MirSemantics.UnitTheoremV2 ||
+        canonicalRoot == `Trusted.MirSemantics.CrateTheoremV2 do
+      fail s!"canonical root {canonicalRoot} does not support a baseline"
   for (n, requiredRole) in [(canonicalRoot, TargetRole.model),
       (crateCtor, TargetRole.model),
       (subjectName, TargetRole.capture),
-      (specName, TargetRole.specification)] do
+      (specName, TargetRole.specification)] ++
+      baselineName?.toList.map (·, TargetRole.capture) do
     let (_, role) ← provenance n
     match role with
     | .source actual =>
@@ -716,8 +730,9 @@ def targetAuditObligation (sess : SessionState) (j : Json)
   -- Build the proposition directly from authenticated kernel names. Imported
   -- syntax, namespaces and elaborators may change the compiled Expected body;
   -- that convenience definition is therefore checked against this expression.
+  let spec := specTerm specName baselineName?
   let canonical := mkApp (mkConst canonicalRoot)
-    (mkApp2 (mkConst crateCtor) (mkConst subjectName) (mkConst specName))
+    (mkApp2 (mkConst crateCtor) (mkConst subjectName) spec)
   -- The request cannot widen the logical foundation by listing more axioms.
   -- Checked libraries contribute replayed declarations, not new assumptions.
   let axiomPolicy ← match j.getObjVal? "axioms", defaultAxioms? with
@@ -828,7 +843,8 @@ def targetAuditObligation (sess : SessionState) (j : Json)
   -- Phase 1: Claim and whole-specification closure (strict 3-axiom ceiling,
   -- zero `sorryAx`, non-opaque specs, no direct `Lean.Syntax` edges).
   let claimRoots := [
-    expectedName, canonicalRoot, crateCtor, subjectName, specName]
+    expectedName, canonicalRoot, crateCtor, subjectName, specName] ++
+    baselineName?.toList
   let phase1State ← runTargetClosurePhase lookup provenance axiomPolicy
     libraryInventories libraryExports true allowSorryInProof {}
     (claimRoots ++ specAllConsts ++ specAltDeps) {}
@@ -1268,11 +1284,12 @@ def targetAuditObligation (sess : SessionState) (j : Json)
   -- Subject helpers can determine captured program data without appearing in
   -- the model or specification. Report their own logical closure as well, so
   -- those installed artifacts receive identities without including proof-only
-  -- helpers or every imported module. `logicalEdges` follows stored values:
+  -- helpers or every imported module. A baseline is a captured program too.
+  -- `logicalEdges` follows stored values:
   -- Lean's value? "Returns the value of a definition."
   -- https://github.com/leanprover/lean4/blob/5045d0056413266e57c625dcd7c365b10e377c52/src/Lean/Declaration.lean#L479-L488
-  let (_, subjectClosure) ← closure lookup provenance axiomPolicy [subjectName]
-    (edgesOf := logicalEdges)
+  let (_, subjectClosure) ← closure lookup provenance axiomPolicy
+    (subjectName :: baselineName?.toList) (edgesOf := logicalEdges)
   let (_, modelClosure) ← closure lookup provenance axiomPolicy modelRoots
     (edgesOf := logicalEdges)
   let (_, specClosure) ← closure lookup provenance axiomPolicy specRoots
@@ -1312,8 +1329,9 @@ def targetAuditObligation (sess : SessionState) (j : Json)
     expectedIsMod specAllConsts expectedReached specName inScope
   let specWarnings :=
     (← inspectSpecVacuity checkedEnv allMatchers authoredSpecDefs subjectName
-      specName inScope).map SpecLintWarning.toJson
-  let replacements ← extractReplacements checkedEnv specName inScope
+      specName baselineName? inScope).map SpecLintWarning.toJson
+  let replacements ←
+    extractReplacements checkedEnv specName baselineName? inScope
   -- A proof with `sorry` proves none of them.
   let replacementFields :=
     if replacements.isEmpty || !sorryDecls.isEmpty then []

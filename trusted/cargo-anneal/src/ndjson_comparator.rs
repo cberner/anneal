@@ -1213,6 +1213,8 @@ pub struct ExportedEnv {
 /// JSON, unsupported format versions, duplicate table bindings, dangling
 /// back-references, unknown object tags, duplicate constant names, or names
 /// exceeding [`MAX_NAME_DEPTH`] or [`MAX_NAME_BYTES`].
+/// Exhausting an export budget is an operational failure. A negative proof
+/// test must not count an incomplete check as a proof rejection.
 pub fn parse_ndjson_reader<R: BufRead>(
     reader: R,
     arena: &mut CanonicalArena,
@@ -1238,7 +1240,7 @@ pub fn parse_ndjson_reader<R: BufRead>(
     for raw in lines {
         line_no += 1;
         if line_no > MAX_NDJSON_LINES {
-            return Err(Failure::policy(
+            return Err(Failure::operational(
                 label,
                 format!("{label}: NDJSON export exceeds maximum line count ({MAX_NDJSON_LINES})"),
             ));
@@ -1312,7 +1314,7 @@ fn read_bounded_export(
         ));
     }
     if meta.len() > max_bytes {
-        return Err(Failure::policy(
+        return Err(Failure::operational(
             label,
             format!(
                 "{label}: {} exceeds maximum NDJSON size ({} > {max_bytes} bytes)",
@@ -1329,7 +1331,7 @@ fn read_bounded_export(
             Failure::operational(label, format!("{label}: cannot read {}: {e}", path.display()))
         })?;
     if (bytes.len() as u64) > max_bytes {
-        return Err(Failure::policy(
+        return Err(Failure::operational(
             label,
             format!("{label}: {} grew past maximum NDJSON size", path.display()),
         ));
@@ -1346,18 +1348,27 @@ pub(crate) fn parse_clean_exports(
     arena: &mut CanonicalArena,
     label: &str,
     count: usize,
+    export: impl FnMut(usize, ProofExportLimit) -> Result<(PathBuf, String), Failure>,
+) -> Result<(ExportedEnv, String), Failure> {
+    parse_clean_batches(arena, label, count, 2 * MAX_NDJSON_BYTES, export)
+}
+
+fn parse_clean_batches(
+    arena: &mut CanonicalArena,
+    label: &str,
+    count: usize,
+    mut remaining: u64,
     mut export: impl FnMut(usize, ProofExportLimit) -> Result<(PathBuf, String), Failure>,
 ) -> Result<(ExportedEnv, String), Failure> {
     if !(1..=MAX_CLEAN_BATCHES).contains(&count) {
         return Err(Failure::operational(label, "invalid clean export batch count"));
     }
-    let mut remaining = 2 * MAX_NDJSON_BYTES;
     let mut lines = MAX_NDJSON_LINES;
     let mut merged: Option<ExportedEnv> = None;
     let mut manifest = b"anneal-clean-export-v1\0".to_vec();
     for i in 0..count {
         if remaining == 0 {
-            return Err(Failure::policy(label, "clean export exhausted the byte budget"));
+            return Err(Failure::operational(label, "clean export exhausted the byte budget"));
         }
         let limit = ProofExportLimit(remaining.min(MAX_NDJSON_BYTES));
         let (path, exported_sha) = export(i, limit)?;
@@ -1373,7 +1384,7 @@ pub(crate) fn parse_clean_exports(
             remaining -= bytes.len() as u64;
             let records = bytes.split_inclusive(|&b| b == b'\n').count();
             lines = lines.checked_sub(records).ok_or_else(|| {
-                Failure::policy(label, "clean exports exceed the shared line budget")
+                Failure::operational(label, "clean exports exceed the shared line budget")
             })?;
         }
         // Restart all file-local indices. Only canonical IDs are shared.
@@ -1398,6 +1409,10 @@ impl ExportedEnv {
     /// Both arguments are individually closed and well ordered. Appending
     /// only new constants in export order therefore preserves dependency
     /// order. The comparator checks the whole union again before using it.
+    ///
+    /// Every batch imports the same modules. A disagreement between
+    /// batches is an exporter failure. Only the subsequent comparison
+    /// can attribute a mismatch with these declarations to the proof.
     fn merge_clean_batch(&mut self, batch: Self, label: &str) -> Result<(), Failure> {
         if self.meta != batch.meta {
             return Err(Failure::operational(label, "export metadata differs across batches"));
@@ -1417,7 +1432,10 @@ impl ExportedEnv {
                 .any(|name| self.constants.contains_key(name))
             {
                 if existing.get(&block.types.first().copied()).copied() != Some(&block) {
-                    return Err(Failure::policy(label, "inductive record differs across batches"));
+                    return Err(Failure::operational(
+                        label,
+                        "inductive record differs across batches",
+                    ));
                 }
             } else {
                 new_blocks.push(block);
@@ -1429,7 +1447,7 @@ impl ExportedEnv {
         for (id, info) in batch.constants {
             match self.constants.entry(id) {
                 Entry::Occupied(e) if e.get() != &info => {
-                    return Err(Failure::policy(label, "declaration differs across batches"));
+                    return Err(Failure::operational(label, "declaration differs across batches"));
                 }
                 Entry::Occupied(_) => {}
                 Entry::Vacant(e) => {
@@ -4526,8 +4544,10 @@ mod tests {
             // Test the size limit before allocating or parsing a sparse file.
             fs::File::create(&path).unwrap().set_len(limit.bytes() + 1).unwrap();
             let error = parse(limit).err().unwrap();
+            assert_eq!(error.code, 2, "{error:?}");
             assert!(error.message.contains("exceeds maximum NDJSON size"), "{error:?}");
             let error = parse_ndjson_file(&path, &mut CanonicalArena::new(), "aux").err().unwrap();
+            assert_eq!(error.code, 2, "{error:?}");
             assert!(error.message.contains("268435456 bytes"), "{error:?}");
         }
 
@@ -4731,14 +4751,17 @@ mod tests {
             check_export_well_formed(&arena, &env, "batch", false).unwrap();
             env
         };
-        let mut merged = parse(&good);
-        merged.merge_clean_batch(parse(&good), "batch").unwrap();
-        assert_eq!(merged.inductive_blocks.len(), 1);
         // The same type with a different recursor is a different block,
         // even when the type and constructor themselves are identical.
         let renamed = good.replace(r#""str":"rec""#, r#""str":"otherRec""#);
-        let err = merged.merge_clean_batch(parse(&renamed), "batch").unwrap_err();
-        assert!(err.message.contains("inductive record differs"), "{err}");
+        for label in ["sysroot_pins", "expected_cone"] {
+            let mut merged = parse(&good);
+            merged.merge_clean_batch(parse(&good), label).unwrap();
+            assert_eq!(merged.inductive_blocks.len(), 1);
+            let err = merged.merge_clean_batch(parse(&renamed), label).unwrap_err();
+            assert_eq!(err.code, 2, "{err}");
+            assert!(err.message.contains("inductive record differs"), "{err}");
+        }
         let cases = [
             // A constructor its type does not list (an orphan).
             (
@@ -6407,7 +6430,35 @@ mod tests {
             Ok((path.clone(), sha256_bytes(bytes)))
         })
         .unwrap_err();
+        assert_eq!(err.code, 2, "{err:?}");
         assert!(err.message.contains("shared line budget"), "{err}");
+    }
+
+    #[test]
+    fn clean_batches_charge_repeated_bytes_before_starting_the_next_export() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("clean.ndjson");
+        let (_, stream, _) = synthetic_ndjson_fixture();
+        let n = stream.len() as u64;
+        fs::write(&path, &stream).unwrap();
+        let run = |budget, expected: &[u64]| {
+            let mut arena = CanonicalArena::new();
+            let mut limits = Vec::new();
+            let result = parse_clean_batches(&mut arena, "expected_cone", 3, budget, |_, limit| {
+                limits.push(limit.bytes());
+                Ok((path.clone(), sha256_bytes(stream.as_bytes())))
+            });
+            assert_eq!(limits, expected);
+            result
+        };
+        // The declarations coincide, but every exported byte counts.
+        run(3 * n, &[3 * n, 2 * n, n]).unwrap();
+        let over = run(3 * n - 1, &[3 * n - 1, 2 * n - 1, n - 1]).unwrap_err();
+        assert_eq!(over.code, 2, "{over:?}");
+        assert!(over.message.contains("exceeds maximum NDJSON size"), "{over}");
+        let exhausted = run(2 * n, &[2 * n, n]).unwrap_err();
+        assert_eq!(exhausted.code, 2, "{exhausted:?}");
+        assert!(exhausted.message.contains("exhausted the byte budget"), "{exhausted}");
     }
 
     #[test]
@@ -6416,8 +6467,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let mut arena = CanonicalArena::new();
         let reference = parse_ndjson_reader(proof.as_bytes(), &mut arena, "full").unwrap();
-        let mut load = |parts: &[&str], stale: bool| {
-            parse_clean_exports(&mut arena, "expected_cone", parts.len(), |i, limit| {
+        let mut load = |label: &str, parts: &[&str], stale: bool| {
+            parse_clean_exports(&mut arena, label, parts.len(), |i, limit| {
                 assert_eq!(limit, ProofExportLimit::default());
                 let path = temp.path().join(i.to_string());
                 fs::write(&path, parts[i]).unwrap();
@@ -6425,10 +6476,11 @@ mod tests {
                 Ok((path, sha256_bytes(signed.as_bytes())))
             })
         };
-        assert_eq!(load(&[&proof], false).unwrap().1, sha256_bytes(proof.as_bytes()));
+        let cone = "expected_cone";
+        assert_eq!(load(cone, &[&proof], false).unwrap().1, sha256_bytes(proof.as_bytes()));
         // Both fragments contain the same declarations at different file
         // indices. The second also contributes one new declaration.
-        let (merged, digest) = load(&[&expected, &proof], false).unwrap();
+        let (merged, digest) = load(cone, &[&expected, &proof], false).unwrap();
         assert_eq!(merged.constants, reference.constants);
         assert_eq!(merged.const_order, reference.const_order);
         let manifest = format!(
@@ -6437,24 +6489,30 @@ mod tests {
             sha256_bytes(proof.as_bytes())
         );
         assert_eq!(digest, sha256_bytes(manifest.as_bytes()));
-        assert_ne!(load(&[&proof, &expected], false).unwrap().1, digest);
-        assert_ne!(load(&[&expected, &proof, &proof], false).unwrap().1, digest);
-        let err = load(&[&expected, &proof], true).unwrap_err();
+        assert_ne!(load(cone, &[&proof, &expected], false).unwrap().1, digest);
+        assert_ne!(load(cone, &[&expected, &proof, &proof], false).unwrap().1, digest);
+        let err = load(cone, &[&expected, &proof], true).unwrap_err();
+        assert_eq!(err.code, 2, "{err}");
         assert!(err.message.contains("changed before verification"), "{err}");
-        // An earlier batch cannot close a later one.
         let open = expected
             .lines()
             .filter(|line| !line.contains(r#""all":[18]"#))
             .collect::<Vec<_>>()
             .join("\n");
-        let err = load(&[&proof, &open], false).unwrap_err();
-        assert!(err.message.contains("not closed"), "{err}");
         let different = proof.replace("4.35.0", "4.35.1");
-        let err = load(&[&expected, &different], false).unwrap_err();
-        assert!(err.message.contains("metadata"), "{err}");
         let changed = expected.replace(r#""safety":"safe""#, r#""safety":"unsafe""#);
-        let err = load(&[&proof, &changed], false).unwrap_err();
-        assert!(err.message.contains("differs across"), "{err}");
+        for (label, open_code) in [("sysroot_pins", 2), (cone, 1)] {
+            // An earlier batch cannot close a later one.
+            let err = load(label, &[&proof, &open], false).unwrap_err();
+            assert_eq!(err.code, open_code, "{err}");
+            assert!(err.message.contains("not closed"), "{err}");
+            let err = load(label, &[&expected, &different], false).unwrap_err();
+            assert_eq!(err.code, 2, "{err}");
+            assert!(err.message.contains("metadata"), "{err}");
+            let err = load(label, &[&proof, &changed], false).unwrap_err();
+            assert_eq!(err.code, 2, "{err}");
+            assert!(err.message.contains("declaration differs across batches"), "{err}");
+        }
     }
 
     #[test]

@@ -105,6 +105,14 @@ filter = 'test(/init_profile_v2_proves_safe_code_without_edits|refuses_automatic
 threads-required = 2
 slow-timeout = { period = "150s", terminate-after = 4 }
 
+# These tests compare two functions, and the soundness proof of that checker
+# takes longer to replay. On a busy machine with 4 cores, one of them took
+# 493s.
+[[profile.default.overrides]]
+filter = 'test(/init_replace_states_a_claim_about_two_functions|verifies_profile_v2_optimized_functions_without_user_input/)'
+threads-required = 2
+slow-timeout = { period = "150s", terminate-after = 6 }
+
 # The redb leaf edit proof checks four extra captures and a 483-slot
 # insertion frame. With a cold proof cache, compilation and replay have
 # exceeded 1200s. Allow 30 minutes here and in ws-test.

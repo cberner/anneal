@@ -67,6 +67,10 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 /// theory. Each one is a `casesOn` over a large inductive that the kernel
 /// unfolds whenever it reduces the enclosing match.
 ///
+/// Only this test gives the number. The modules of an installed toolchain have
+/// fewer helpers, because they are compiled with `-DElab.async=false`: proofs
+/// that are elaborated in parallel do not share their helpers.
+///
 /// - `270 -> 271`: `Anneal.MirSymExec.mirTyEqExact._sparseCasesOn_N` from the
 ///   diagonal `MirTy.str` arm on the `MirTy` inductive.
 /// - `271 -> 275`: `mirTyEqExact`'s diagonal `MirTy.vec`/`MirTy.box` arms (+2)
@@ -220,7 +224,12 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 /// - `962 -> 1346`: bundling the automatic safety proofs (`Anneal.AutoV2` and
 ///   its 66 submodules) adds 384 splitters, for matches with a default case.
 ///   No module has more than 32 (`Entry`).
-const MAX_SPARSE_CASES_ON: usize = 1346;
+/// - `1346 -> 1739`: bundling the equivalence proofs (`Anneal.EquivV2` and its
+///   78 submodules) adds 333 splitters, for matches with a default case. No
+///   module has more than 20 (`Value`). `Beq` compares code by numbered forms,
+///   which needs none. The other 60 were added before, without a change of this
+///   constant: 57 of them in `Anneal.AutoV2`, for the types of redb's cursors.
+const MAX_SPARSE_CASES_ON: usize = 1739;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

@@ -590,7 +590,7 @@ private theorem front_edit {c : Config} {cmp : Compare}
       exact lookup_miss (fun v hv => irrefl ord k (small (k, v) hv))
     · exact (ite_eq_right eq).symm
 
-private theorem ordered_edit {c : Config} {cmp : Compare}
+theorem ordered_edit {c : Config} {cmp : Compare}
     (ord : KeyOrder c cmp) {xs : List Entry} (sorted : ordered c xs)
     (k : Bytes) (value : Option Bytes) :
     ordered c (edit cmp k value xs) ∧

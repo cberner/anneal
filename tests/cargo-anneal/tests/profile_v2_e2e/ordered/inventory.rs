@@ -127,6 +127,8 @@ impl Inventory {
                     "subjects": "TableApi.Subjects",
                     "progress": "Ordered.Calls",
                     "progress_claims": super::table_api::progress_claims(),
+                    "multimap_extractor": "ordered/multi_mir.rs",
+                    "multimap_claims": super::table_api::multimap_claims(),
                     "progress_extractor": "ordered/progress_mir.rs",
                     "api_reference": "9203dbccaaf0021baab2898820f32888c4120197",
                     "scope": "Read-only len, is_empty and OwnedAccessGuard::new overlap. \

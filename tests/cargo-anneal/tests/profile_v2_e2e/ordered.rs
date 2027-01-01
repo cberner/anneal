@@ -245,7 +245,7 @@ pub(crate) fn disclose(root: &str, source: &str, notes: &mut BTreeSet<String>) -
             include(include_str!("update/UpdateCheckSpec.lean"), 64, Some(&EDITS));
             include(include_str!("cursor/ScanSpec.lean"), 13, Some(&RANGE));
             include(include_str!("relocate/RelocSpec.lean"), 22, Some(&RELOCATE));
-            include(source, 46, Some(&TABLE_READS));
+            include(source, 53, Some(&TABLE_READS));
             for &(_, path) in INSERT_RUN.calls {
                 notes.insert(format!("the insert run contract for {path}"));
             }
@@ -894,6 +894,7 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MultiWalkSpec,
         MultiOpenSpec,
         MultiGroupSpec,
+        MultiPublicSpec,
         BufferProgressSpec,
         FlushFrameSpec,
         FlushSeekSpec,
@@ -975,6 +976,16 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
     modules!(add, "proof", "ordered", ModeProof, ModeClient);
     modules!(add, "proof", "ordered", MapEditRows, MapEditResult, MapEditSteps);
     modules!(add, "proof", "ordered", MapEditProgress, MapEdits);
+    modules!(
+        add,
+        "proof",
+        "ordered",
+        MultiControl,
+        MultiEffects,
+        MultiSets,
+        MultiPublic,
+        MultiExamples
+    );
     modules!(add, "proof", "ordered", OrderedClient, OrderedLaws, OrderedKeys, OrderedVerify);
 }
 
@@ -2208,6 +2219,7 @@ pub(crate) fn ordered() {
         let (table, api) = table_scan(tb);
         let methods = api["methods"].as_object().unwrap();
         assert_eq!(methods.len(), 212);
+        assert_eq!(methods.values().filter(|m| !m["multimap_projection"].is_null()).count(), 19);
         assert_eq!(methods.values().filter(|m| !m["projection"].is_null()).count(), 74);
         assert_eq!(methods.values().filter(|m| !m["cursor_projection"].is_null()).count(), 16);
         let insert = &methods["table::Table::<'txn, K, V>::insert"]["projection"];
@@ -2501,6 +2513,24 @@ impl Scope {
         The path iterator consumes each parent once in reverse; successful edits \
         require the local reservations in the update contract. An error is not a \
         rollback guarantee. This is not an additional safety judgment.";
+        const MULTIMAP: &str = "Ordered.Multimap.Law relates the projected public calls \
+        to ordered sets of encoded values. The projection follows MIR branches, \
+        calls, count writes and results under the service contracts. Search gives \
+        the ordered cut, tags and thresholds reflect the supplied layout, inline \
+        copies preserve rows and each successful publication supplies actual \
+        bytes decoding to the surviving set. Range calls pass both bounds \
+        unchanged and the returned cursor starts the traversal. The \
+        same comparator orders keys and members. Structural changes use the \
+        actual before and after rows at each level. The pair count fits u64. \
+        Successful arithmetic, index checks, loans and finite storage services \
+        are assumed. The loop inputs enumerate slots or retired pages once. \
+        An inline view shares a retained or Arc-backed page. Writable and \
+        owned guards copy the collection to offset zero. The original guard \
+        stays live until drop. Page guards and queued releases follow the \
+        traversal contract. A failure keeps the exact prefix before the \
+        residual without promising rollback. \
+        Arc-backed handles use supplementary MIR, outside the primary \
+        safety judgment.";
         const PROGRESS: &str = "Ordered.Calls includes the three TableRead laws \
         and TableApi.Law with their read, wrapper and endpoint runs. \
         TableProgress.Law adds finite progress for the remaining \
@@ -2771,7 +2801,7 @@ impl Scope {
             "Ordered.verify" => (
                 "ordered",
                 ORDERED_CAPTURES,
-                &[POINT, TABLE, PROGRESS, GAP, CURSOR, MUTATOR, EDIT, SCAN, MOVE],
+                &[POINT, TABLE, MULTIMAP, PROGRESS, GAP, CURSOR, MUTATOR, EDIT, SCAN, MOVE],
             ),
             _ => panic!("unrecognized redb theorem {theorem}"),
         };
@@ -3038,6 +3068,13 @@ fn ordered_disclosures_cover_each_specification() {
     // The CLI reads the specification header, independently of the
     // supplementary contract summary checked below.
     for assumption in [
+        "-- anneal-assumes multimap search yields the ordered slot and membership.",
+        "-- anneal-assumes tags, counts, root pages and inline size tests are faithful.",
+        "-- anneal-assumes storage delivers a faithful encoding on each publication.",
+        "-- anneal-assumes arc_view shares live pages and copies writable spans.",
+        "-- anneal-assumes member and directory services refine their structural edits.",
+        "-- anneal-assumes index and page loops visit each input once in order.",
+        "-- anneal-assumes scalar assertions succeed and live loans survive each step.",
         "-- anneal-assumes pending edit tokens resolve in the held private version.",
         "-- anneal-assumes enabled steps for edit progress until the public return.",
         "-- anneal-assumes passive calls and nested worker helpers finish for progress.",
@@ -3552,6 +3589,15 @@ fn retained_progress_rejects_inner_seek_as_public_result() {
         let call = &mut inputs["TableApiMir"]["progress_claims"]["makeCursor"];
         assert_eq!(call["result"], "TableApi.BoundLaw");
         call["result"] = json!("TableApi.Positioned");
+    });
+}
+
+#[test]
+#[should_panic(expected = "retained disclosures changed")]
+fn retained_pair_requires_owned_multimap_read() {
+    revise_pair(true, |_, inputs| {
+        let calls = inputs["TableApiMir"]["multimap_claims"].as_object_mut().unwrap();
+        assert_eq!(calls.remove("getOwned").unwrap()["result"], "Ordered.Multimap.PointReads");
     });
 }
 
@@ -4506,6 +4552,104 @@ receipt_rejections! {
         "missing FaultRouteSpec declaration TableProgress.Fault.Law";
     retained_pair_requires_progress_fault_mutations("TableProgress.Mutations") =>
         "missing ProgressSpec declaration TableProgress.Mutations";
+    retained_pair_requires_multimap_members_at("Ordered.Multimap.membersAt") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.membersAt";
+    retained_pair_requires_multimap_pairs("Ordered.Multimap.pairs") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.pairs";
+    retained_pair_requires_multimap_valid("Ordered.Multimap.Valid") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Valid";
+    retained_pair_requires_multimap_input("Ordered.Multimap.input") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.input";
+    retained_pair_requires_multimap_test("Ordered.Multimap.test") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.test";
+    retained_pair_requires_multimap_run("Ordered.Multimap.run") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.run";
+    retained_pair_requires_multimap_trace("Ordered.Multimap.trace") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.trace";
+    retained_pair_requires_multimap_returns("Ordered.Multimap.Returns") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Returns";
+    retained_pair_requires_multimap_finishes("Ordered.Multimap.Finishes") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Finishes";
+    retained_pair_requires_multimap_executes("Ordered.Multimap.Executes") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Executes";
+    retained_pair_requires_multimap_insert_calls("Ordered.Multimap.insertCalls") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.insertCalls";
+    retained_pair_requires_multimap_delete_calls("Ordered.Multimap.deleteCalls") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.deleteCalls";
+    retained_pair_requires_multimap_event("Ordered.Multimap.applyEvent") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.applyEvent";
+    retained_pair_requires_multimap_application("Ordered.Multimap.Applied") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Applied";
+    retained_pair_requires_multimap_published("Ordered.Multimap.Published") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Published";
+    retained_pair_requires_multimap_mutation("Ordered.Multimap.Mutation") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Mutation";
+    retained_pair_requires_multimap_edits("Ordered.Multimap.Edits") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Edits";
+    retained_pair_requires_multimap_decodes("Ordered.Multimap.Decodes") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Decodes";
+    retained_pair_requires_multimap_stream("Ordered.Multimap.stream") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.stream";
+    retained_pair_requires_multimap_gets("Ordered.Multimap.Gets") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Gets";
+    retained_pair_requires_multimap_point_calls("Ordered.Multimap.PointCalls") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.PointCalls";
+    retained_pair_requires_multimap_backing("Ordered.Multimap.Backing") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Backing";
+    retained_pair_requires_multimap_original("Ordered.Multimap.original") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.original";
+    retained_pair_requires_multimap_arc_span("Ordered.Multimap.arcSpan") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.arcSpan";
+    retained_pair_requires_multimap_arc_bytes("Ordered.Multimap.arcBytes") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.arcBytes";
+    retained_pair_requires_multimap_removed_leaf("Ordered.Multimap.removedLeaf") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.removedLeaf";
+    retained_pair_requires_multimap_delivered("Ordered.Multimap.Delivered") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Delivered";
+    retained_pair_requires_multimap_delivery("Ordered.Multimap.Delivery") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Delivery";
+    retained_pair_requires_multimap_point_reads("Ordered.Multimap.PointReads") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.PointReads";
+    retained_pair_requires_multimap_removal("Ordered.Multimap.Removal") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Removal";
+    retained_pair_requires_multimap_remove_all("Ordered.Multimap.RemoveAll") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.RemoveAll";
+    retained_pair_requires_multimap_metadata("Ordered.Multimap.Metadata") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Metadata";
+    retained_pair_requires_multimap_ranges("Ordered.Multimap.Ranges") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Ranges";
+    retained_pair_requires_multimap_decoded("Ordered.Multimap.decoded") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.decoded";
+    retained_pair_requires_multimap_observed("Ordered.Multimap.observed") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.observed";
+    retained_pair_requires_multimap_opened("Ordered.Multimap.Opened") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Opened";
+    retained_pair_requires_multimap_openings("Ordered.Multimap.Openings") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Openings";
+    retained_pair_requires_multimap_traversal("Ordered.Multimap.Traversal") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Traversal";
+    retained_pair_requires_multimap_browse("Ordered.Multimap.Browse") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Browse";
+    retained_pair_requires_multimap_nested_changes("Ordered.Multimap.NestedChanges") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.NestedChanges";
+    retained_pair_requires_multimap_law("Ordered.Multimap.Law") =>
+        "missing MultiPublicSpec declaration Ordered.Multimap.Law";
+    retained_pair_requires_multimap_flow("TableApi.Flow") =>
+        "missing MultiCodeSpec declaration TableApi.Flow";
+    retained_pair_requires_multimap_controller("TableApi.Controller") =>
+        "missing MultiCodeSpec declaration TableApi.Controller";
+    retained_pair_requires_multimap_words_put_pair("TableApi.Mir.words_putPair") =>
+        "missing TableApiMir declaration TableApi.Mir.words_putPair";
+    retained_pair_requires_multimap_words_cut_pair("TableApi.Mir.words_cutPair") =>
+        "missing TableApiMir declaration TableApi.Mir.words_cutPair";
+    retained_pair_requires_multimap_words_remove_all("TableApi.Mir.words_removeAll") =>
+        "missing TableApiMir declaration TableApi.Mir.words_removeAll";
+    retained_pair_requires_multimap_slices_put_pair("TableApi.Mir.slices_putPair") =>
+        "missing TableApiMir declaration TableApi.Mir.slices_putPair";
+    retained_pair_requires_multimap_slices_cut_pair("TableApi.Mir.slices_cutPair") =>
+        "missing TableApiMir declaration TableApi.Mir.slices_cutPair";
+    retained_pair_requires_multimap_slices_remove_all("TableApi.Mir.slices_removeAll") =>
+        "missing TableApiMir declaration TableApi.Mir.slices_removeAll";
     retained_pair_requires_edit_conserved("Ordered.Edit.Conserved") =>
         "missing MapEditSpec declaration Ordered.Edit.Conserved";
     retained_pair_requires_edit_length("Ordered.Edit.Length") =>

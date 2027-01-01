@@ -584,6 +584,137 @@ const METHODS: &[Coverage] = &[
     ),
 ];
 
+// Check the generic definition independently of the projected control
+// flow. The default methods share a path across receiver types.
+const MULTIMAP: &[(&str, &[&str])] = &[
+    ("multimap_table::MultimapTable::<'txn, K, V>::insert", &["insertPair"]),
+    ("multimap_table::MultimapTable::<'txn, K, V>::remove", &["removePair"]),
+    ("multimap_table::MultimapTable::<'txn, K, V>::insert_inner", &["putPair"]),
+    ("multimap_table::MultimapTable::<'txn, K, V>::remove_inner", &["cutPair"]),
+    ("multimap_table::MultimapTable::<'txn, K, V>::remove_all", &["removeAll"]),
+    ("multimap_table::MultimapValue::<'a, V>::from_collection_free_on_drop", &["retire"]),
+    ("multimap_table::MultimapTable::<'_, K, V>::range_in_bounds", &["mutBounds"]),
+    ("multimap_table::ReadOnlyMultimapTable::<K, V>::range_in_bounds", &["readBounds"]),
+    ("multimap_table::ReadOnlyMultimapTable::<K, V>::get_inner", &["getInner"]),
+    ("multimap_table::ReadOnlyMultimapTable::<K, V>::get_owned", &["getOwned"]),
+    (
+        "multimap_table::ReadOnlyMultimapTable::<K, V>::range_owned",
+        &["rangeOwned", "ownedFull", "ownedPair"],
+    ),
+    (
+        "<multimap_table::MultimapTable<'_, K, V> as table::ReadableTableMetadata>::len",
+        &["mutCount"],
+    ),
+    (
+        "<multimap_table::ReadOnlyMultimapTable<K, V> as table::ReadableTableMetadata>::len",
+        &["readCount"],
+    ),
+    (
+        "<multimap_table::MultimapTable<'_, K, V> as multimap_table::ReadableMultimapTable<K, V>>::get",
+        &["mutValues"],
+    ),
+    (
+        "<multimap_table::ReadOnlyMultimapTable<K, V> as multimap_table::ReadableMultimapTable<K, V>>::get",
+        &["readValues"],
+    ),
+    (
+        "<multimap_table::MultimapTable<'_, K, V> as multimap_table::ReadableMultimapTable<K, V>>::range",
+        &["mutGroups", "mutFull", "mutPair"],
+    ),
+    (
+        "<multimap_table::ReadOnlyMultimapTable<K, V> as multimap_table::ReadableMultimapTable<K, V>>::range",
+        &["readGroups", "readFull", "readPair"],
+    ),
+    ("table::ReadableTableMetadata::is_empty", &["mutEmpty", "readEmpty"]),
+    ("multimap_table::ReadableMultimapTable::iter", &["mutIter", "readIter"]),
+];
+
+fn multi_symbol(path: &str, role: &str, key: &str) -> String {
+    let receiver = match role {
+        "readIter" | "readEmpty" => format!("ReadOnlyMultimapTable<{key}, {key}>"),
+        "mutIter" | "mutEmpty" => format!("MultimapTable<'_, {key}, {key}>"),
+        _ => String::new(),
+    };
+    let owner = format!("multimap_table::{receiver}");
+    let name = path
+        .replace("'txn", "'_")
+        .replace("'a", "'_")
+        .replace("K, V", &format!("{key}, {key}"))
+        .replace(", V>", &format!(", {key}>"));
+    match role {
+        "readIter" | "mutIter" => {
+            format!("<{owner} as multimap_table::ReadableMultimapTable<{key}, {key}>>::iter")
+        }
+        "readEmpty" | "mutEmpty" => format!("<{owner} as table::ReadableTableMetadata>::is_empty"),
+        "putPair" | "cutPair" | "insertPair" | "removePair" => {
+            format!("{name}::<'_, '_, {key}, {key}>")
+        }
+        "removeAll" | "getInner" | "getOwned" | "mutValues" | "readValues" => {
+            format!("{name}::<'_, {key}>")
+        }
+        "rangeOwned" | "readGroups" | "mutGroups" => format!("{name}::<core::ops::Range<{key}>>"),
+        "mutFull" | "readFull" | "ownedFull" => format!("{name}::<core::ops::RangeFull>"),
+        "mutPair" | "readPair" | "ownedPair" => {
+            format!("{name}::<(core::ops::Bound<{key}>, core::ops::Bound<{key}>)>")
+        }
+        "retire" | "mutBounds" | "readBounds" | "mutCount" | "readCount" => name,
+        _ => panic!("unknown multimap specialization {role}"),
+    }
+}
+
+pub(super) fn multimap_claims() -> BTreeMap<&'static str, Value> {
+    let mut calls = BTreeMap::new();
+    for &(path, roles) in MULTIMAP {
+        for &role in roles {
+            let result = match role {
+                "insertPair" | "removePair" | "putPair" | "cutPair" => "Ordered.Multimap.Edits",
+                "removeAll" | "retire" => "Ordered.Multimap.RemoveAll",
+                "mutValues" | "readValues" | "getOwned" | "getInner" => {
+                    "Ordered.Multimap.PointReads"
+                }
+                "mutCount" | "readCount" | "mutEmpty" | "readEmpty" => "Ordered.Multimap.Metadata",
+                _ => "Ordered.Multimap.Browse",
+            };
+            assert!(closure::required(true).any(|(_, n)| n == result));
+            let claim = json!({
+                "definition": path, "result": result, "progress": "Ordered.Multimap.Executes",
+                "words": multi_symbol(path, role, "u64"),
+                "slices": multi_symbol(path, role, "&[u8]"),
+            });
+            assert!(calls.insert(role, claim).is_none(), "duplicate {role}");
+        }
+    }
+    assert_eq!(calls.len(), 27);
+    calls
+}
+
+fn check_multimap(source: &str) {
+    let calls = multimap_claims();
+    let mut remaining = std::collections::BTreeSet::new();
+    let mut lines = source.lines();
+    for title in ["words", "slices"] {
+        for role in calls.keys() {
+            remaining.insert((title, *role));
+        }
+    }
+    while let Some(line) = lines.find(|l| l.ends_with(" : Controller :=")) {
+        let (layout, role) = line
+            .strip_prefix("def ")
+            .unwrap()
+            .strip_suffix(" : Controller :=")
+            .unwrap()
+            .split_once('_')
+            .unwrap();
+        assert!(remaining.remove(&(layout, role)), "unexpected {line}");
+        let fields = lines.next().unwrap().strip_prefix("  ⟨\"").unwrap();
+        let (path, fields) = fields.split_once("\", \"").unwrap();
+        let (symbol, _) = fields.split_once("\", [").unwrap();
+        assert_eq!(calls[role]["definition"], path, "{line}");
+        assert_eq!(calls[role][layout], symbol, "{line}");
+    }
+    assert!(remaining.is_empty(), "missing multimap controllers {remaining:?}");
+}
+
 fn definition(path: &str) -> String {
     // The supplementary capture prints the re-export. The main census
     // includes the private module in each trait's definition path.
@@ -629,6 +760,7 @@ pub(super) fn check_projection(source: &str) {
 }
 
 fn checked(source: &str) -> Instances<'_> {
+    check_multimap(source);
     let entries = index(source);
     let used = progress_claims();
     for (role, call) in &used {
@@ -682,7 +814,18 @@ fn link(report: &mut Value, source: &str) {
         }
         record["projection"] = claim;
     }
+    let calls = multimap_claims();
+    for &(path, roles) in MULTIMAP {
+        let record = &mut report["methods"][path];
+        assert!(record.is_object(), "missing multimap method {path}");
+        assert_ne!(record["surface"], "trait declaration");
+        for &role in roles {
+            record["multimap_projection"][role] = calls[role].clone();
+        }
+    }
     report["supplementary"] = json!({
+        "multimap_extractor": "ordered/multi_mir.rs",
+        "multimap_theorem": "Ordered.Multimap.Law",
         "redb_revision": super::REVISION,
         "api_reference": "9203dbccaaf0021baab2898820f32888c4120197",
         "extractor": "ordered/table_mir.rs",
@@ -750,6 +893,8 @@ fn describe(
             contracts of Ordered.verify. The projection field covers table claims. \
             The cursor_projection field records the additional MutMir claims for \
             mutable cursor methods, including helpers in their enclosing calls. \
+            The multimap_projection field links each public multimap controller \
+            and helper to its result and finite execution in Ordered.Multimap.Law. \
             Both profiles share these projections. Progress covers finite calls. \
             Cursor reversal may prevent exhaustion. See #266 (entry), #267 (mutable \
             cursor), #268 (predicates) and #269 (multimap) for the individual scopes.",
@@ -1187,8 +1332,22 @@ fn table_projection_tracks_definitions() {
     for &(path, ..) in METHODS {
         report["methods"][path] = json!({ "surface": "inherent" });
     }
+    for &(path, _) in MULTIMAP {
+        report["methods"][path] = json!({ "surface": "inherent" });
+    }
     let check = |text: &str| link(&mut report.clone(), text);
     check(&source);
+    for changed in [
+        source.replace("def words_putPair ", "def words_cutPair "),
+        source.replace("def slices_removeAll ", "def words_removeAll "),
+        source.replace("def words_ownedFull : Controller", "def words_ownedFull : Missing"),
+        source.replace(
+            multimap_claims()["getOwned"]["words"].as_str().unwrap(),
+            multimap_claims()["getOwned"]["slices"].as_str().unwrap(),
+        ),
+    ] {
+        assert!(std::panic::catch_unwind(|| check(&changed)).is_err());
+    }
     let entries = index(&source);
     for role in [
         "collection",

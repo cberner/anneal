@@ -255,8 +255,8 @@ impl Project<'_, '_> {
                             let a = self.path(targets.target_for_value(0), s.clone(), seen.clone());
                             let b = self.path(targets.target_for_value(1), s, seen);
                             if self.branches.contains(&x) {
-                                // Both arms must terminate. A Break has to forward
-                                // this residual through cleanup without a write.
+                                // Both arms must terminate. Break forwards
+                                // the residual through cleanup with no writes.
                                 let src = &x[4..x.len() - 1];
                                 assert_eq!(b, format!("error({src}#1.0)"));
                                 break format!(".attempt ({a})");

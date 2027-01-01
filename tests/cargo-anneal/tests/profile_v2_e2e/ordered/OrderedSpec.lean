@@ -52,11 +52,19 @@
 -- anneal-assumes pending edit tokens resolve in the held private version.
 -- anneal-assumes enabled steps for edit progress until the public return.
 -- anneal-assumes passive calls and nested worker helpers finish for progress.
+-- anneal-assumes multimap search yields the ordered slot and membership.
+-- anneal-assumes tags, counts, root pages and inline size tests are faithful.
+-- anneal-assumes storage delivers a faithful encoding on each publication.
+-- anneal-assumes arc_view shares live pages and copies writable spans.
+-- anneal-assumes member and directory services refine their structural edits.
+-- anneal-assumes index and page loops visit each input once in order.
+-- anneal-assumes scalar assertions succeed and live loans survive each step.
 
 prelude
 import ModeSpec
 import UpdateCheckSpec
 import MapEditSpec
+import MultiPublicSpec
 import ScanSpec
 import TypedRangeSpec
 import TableReadSpec
@@ -329,6 +337,7 @@ structure Calls : Prop where
   resume : InsertRun.Resume.Law
   edits : MutCursor.Law
   updates : Edit.Law
+  multimap : Multimap.Law
 
 open Trusted.MirSemantics
 noncomputable def specs : SpecsV2 :=

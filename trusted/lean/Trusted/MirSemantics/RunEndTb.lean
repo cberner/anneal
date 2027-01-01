@@ -530,7 +530,11 @@ mutual
   /-- What the caller of a run still has of an argument of type `ty`, as a type:
   `()` in place of data that owns heap buffers. That data moved into the run,
   which may have freed the buffers. It contains no references, but in a tuple it
-  can be next to one. -/
+  can be next to one.
+
+  An owner that contains references stays as it is. So if the run has freed its
+  buffer, the check refuses the run, although the caller has nothing left of the
+  owner. -/
   noncomputable def tbKeptTy : MirTy → MirTy
     | .tuple tys => .tuple (tbKeptTyList tys)
     | ty => if tyHasHeapHandleV2 ty && isOwnedDataTyV2 ty then .unit else ty
@@ -567,10 +571,16 @@ noncomputable def tbCallerRefsValid (vtables : List VTableDesc) (run : TbRun)
 
 /-- Whether the caller of a run, which gets the memory `after`, can use the
 references that it passed. They must be valid, together with the references
-behind them, by the rules for the start of a run. A run can break them without
-undefined behavior of its own. Through a raw pointer it can write any byte, or
-get a reference with any lifetime, for example to a local, and store that behind
-an argument.
+behind them, by the rules for references at the start of a run
+(`entryRefsValidTb`). A run can break them without undefined behavior of its
+own. Through a raw pointer it can write any byte, or get a reference with any
+lifetime, for example to a local, and store that behind an argument.
+
+The start also asks that each heap buffer has one owner
+(`ownedTreeOkWithVTablesV2`). This does not ask it again. A run needs a raw
+pointer to give a buffer to two owners, and no body with one runs while a body
+with a `Vec` or `Box` is on the stack (`bodyMixesHeapHandleAndRawPtrTb`,
+`evalCallTb`).
 
 The memory without the constants is tried first, which saves a proof about other
 references from looking for constants.

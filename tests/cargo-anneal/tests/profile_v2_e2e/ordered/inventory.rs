@@ -132,6 +132,14 @@ impl Inventory {
                     "scope": "Read-only len, is_empty and OwnedAccessGuard::new overlap. \
                         Other methods use the supplementary value projection.",
                 }),
+                "MultiMir" => json!({
+                    "extractor": "ordered/multi_mir.rs",
+                    "driver": "redb_transactions/projection.rs",
+                    "redb_revision": super::REVISION,
+                    "projection": "Ordered.Multimap.Law",
+                    "scope": "Generic PostCleanup control and value origins on successful paths. \
+                        No typed capture, alias, drop-glue or memory-safety claim for these bodies.",
+                }),
                 "MutMir" => json!({
                     "extractor": "cursor/edit_mir.rs",
                     "driver": "cursor/project.rs",

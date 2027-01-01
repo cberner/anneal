@@ -245,7 +245,7 @@ pub(crate) fn disclose(root: &str, source: &str, notes: &mut BTreeSet<String>) -
             include(include_str!("update/UpdateCheckSpec.lean"), 64, Some(&EDITS));
             include(include_str!("cursor/ScanSpec.lean"), 13, Some(&RANGE));
             include(include_str!("relocate/RelocSpec.lean"), 22, Some(&RELOCATE));
-            include(source, 46, Some(&TABLE_READS));
+            include(source, 56, Some(&TABLE_READS));
             for &(_, path) in INSERT_RUN.calls {
                 notes.insert(format!("the insert run contract for {path}"));
             }
@@ -720,6 +720,9 @@ pub(crate) fn update_inputs(
     let mut add = |role: &str, module: &str, source: &str| supply(module, role, source.to_owned());
     LOOKUP.programs(inventory, &mut add);
     TABLE_READS.programs(inventory, &mut add);
+    let multi = projection(dir, include_str!("ordered/multi_mir.rs"), MULTI_MIR);
+    inventory.source("MultiMir", &multi);
+    add("specification", "MultiMir", &multi);
     let table = projection(dir, include_str!("ordered/table_mir.rs"), TABLE_MIR);
     table_api::check_projection(&table);
     inventory.source(TABLE_MODULE, &table);
@@ -738,6 +741,14 @@ pub(crate) fn update_inputs(
 // inventory for live verification, retained receipts and namespace
 // checks. Inventory binds the generated programs separately.
 fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str)) {
+    // Joint verification also imports Controller. Keep the same observer
+    // but give it a disjoint module and namespace in the ordered inputs.
+    static FLOW: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        include_str!("../../../rustc-capture/examples/redb_transactions/Controller.lean")
+            .replace("namespace Flow", "namespace MultiFlow")
+            .replace("end Flow", "end MultiFlow")
+    });
+    add("specification", "MultiFlow", &FLOW);
     point_modules(&mut add);
     modules!(add, "proof", "point", PointExamples);
     edit_modules(&mut add);
@@ -893,6 +904,11 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MultiWalkSpec,
         MultiOpenSpec,
         MultiGroupSpec,
+        MultiCallSpec,
+        MultiInsertSpec,
+        MultiRemoveSpec,
+        MultiEditSpec,
+        MultiReadSpec,
         BufferProgressSpec,
         FlushFrameSpec,
         FlushSeekSpec,
@@ -947,6 +963,11 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MultiWalk,
         MultiOpen,
         MultiGroupLaws,
+        MultiCalls,
+        MultiPublish,
+        MultiEdits,
+        MultiReads,
+        MultiExamples,
         BufferProgress,
         FlushFrame,
         FlushSeek,
@@ -1435,7 +1456,9 @@ const RELOC_INPUT: &str = "c8e6a8f794b2527f518e3cce1fe1dbdfff469f631e841605ee472
 
 const TABLE_MODULE: &str = "TableApiMir";
 const TABLE_MIR: &str = "de79e9967df3a2960b059efed6e6a08412eace1a530dfc709e6a5806fba479d1";
-const PROJECTIONS: [(&str, &str); 4] = [
+const MULTI_MIR: &str = "bf4f384cc12e9b5ca215a27de75a7c390b73343c4c0fb884fab6b8320adb705f";
+const PROJECTIONS: [(&str, &str); 5] = [
+    ("MultiMir", MULTI_MIR),
     ("ScanMir", SCAN_MIR),
     ("MutMir", MUT_MIR),
     ("RelocInput", RELOC_INPUT),
@@ -1455,6 +1478,13 @@ fn projection(dir: &tempfile::TempDir, driver: &str, digest: &str) -> String {
     let mapper = build.path().join("project");
     fs::write(build.path().join("project.rs"), include_str!("cursor/project.rs")).unwrap();
     fs::write(build.path().join("main.rs"), driver).unwrap();
+    if driver == include_str!("ordered/multi_mir.rs") {
+        fs::write(
+            build.path().join("projection.rs"),
+            include_str!("../../../rustc-capture/examples/redb_transactions/projection.rs"),
+        )
+        .unwrap();
+    }
     if driver == include_str!("ordered/table_mir.rs") {
         fs::write(build.path().join("progress_mir.rs"), include_str!("ordered/progress_mir.rs"))
             .unwrap();
@@ -2513,6 +2543,16 @@ impl Scope {
         levels in the update and splice contracts. Descent consumes height; ascent \
         and sibling repair consume path frames. Higher roots consume live groups. \
         The collection constructor and decoder share the same value guard. \
+        Ordered.Multimap.Law relates ordered member edits and range results to \
+        supplementary generic MIR traces on successful paths. The observer checks \
+        value origins, not aliasing, monomorphization or memory safety. It assumes \
+        faithful promoted constants and tags, bounded arithmetic, terminating \
+        ordered-map services, correct collection encodings, and a stable frame \
+        for untouched keys. The inline proof composes the projected loop turns \
+        at the search index. The builder service stores those appends in order. \
+        The actual returned collection must supply the declared decode grants. \
+        For remove_all the old subtree enumeration supplies the release vector. \
+        Physical readback requires valid page images. \
         From its page, span and bytes the decoder supplies the inline count \
         and key spans or a valid member subtree. The proof assumes this decoding \
         matches the storage format. The first seek in a lazy subtree can fail. \
@@ -3036,6 +3076,13 @@ fn ordered_disclosures_cover_each_specification() {
     // The CLI reads the specification header, independently of the
     // supplementary contract summary checked below.
     for assumption in [
+        "-- anneal-assumes the builder publishes the checked append stream in order.",
+        "-- anneal-assumes each returned member iterator has the stated decode grants.",
+        "-- anneal-assumes remove_all queues exactly the enumerated old subtree pages.",
+        "-- anneal-assumes multimap PostCleanup origins, promoted constants and tags.",
+        "-- anneal-assumes collection codecs decode counts, headers and inline slots.",
+        "-- anneal-assumes member keys have unit payloads and pin or copy their bytes.",
+        "-- anneal-assumes map services implement ordered lookup, edit and range.",
         "-- anneal-assumes pending edit tokens resolve in the held private version.",
         "-- anneal-assumes enabled steps for edit progress until the public return.",
         "-- anneal-assumes passive calls and nested worker helpers finish for progress.",
@@ -3615,6 +3662,18 @@ fn ordered_inputs_leave_transaction_controllers_free() {
         check(name);
     }
     update_modules(|_, name, _| check(name));
+}
+
+#[test]
+#[should_panic(expected = "missing generated input MultiMir")]
+fn retained_ordered_pair_requires_multimap_projection() {
+    omit_program("MultiMir");
+}
+
+#[test]
+#[should_panic(expected = "changed projection MultiMir")]
+fn retained_ordered_pair_checks_multimap_origins() {
+    replace_generated("MultiMir", true);
 }
 
 #[test]

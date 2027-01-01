@@ -79,7 +79,7 @@ private theorem row (p n d e g page) : subRow p n d e g page := by
     exact ⟨count _ _ _, ⟨rfl, .more 11 rfl (.no 20 rfl (Nat.not_lt_of_ge (Nat.succ_pos n))
       (.done 5 rfl rfl))⟩, ⟨rfl, .done 6 rfl rfl⟩⟩
 
-private theorem validMembers (p) : Total (members p) := by
+theorem validMembers (p) : Total (members p) := by
   refine ⟨finished _ _, ?_, row _, ?_⟩
   · intro d
     rcases p with ⟨pages, list, tracker, allocator⟩

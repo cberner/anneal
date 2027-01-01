@@ -38,7 +38,7 @@ private theorem row {f} (d e g bs ds) (group : Group f) :
   · cases d <;> exact ⟨rfl, rfl⟩
   · intro err; cases d <;> exact ⟨rfl, rfl⟩
 
-private theorem total {f} (decode : Point.Guard → Bytes → Group f) (plan) :
+theorem totalGroups {f} (decode : Point.Guard → Bytes → Group f) (plan) :
     Total (groups decode plan) := by
   refine ⟨fun _ => trivial, ?_, fun n d e g bs => row _ _ _ _ _ _, ?_⟩
   · intro d; cases d <;> exact ⟨rfl, rfl⟩
@@ -46,6 +46,6 @@ private theorem total {f} (decode : Point.Guard → Bytes → Group f) (plan) :
 
 theorem law : Law :=
   ⟨linked, opening, inlineLaw, valuesLaw,
-    fun _ i _ _ lo hi decode plan ds => walk i (total decode plan) lo hi ds, freeLaw⟩
+    fun _ i _ _ lo hi decode plan ds => walk i (totalGroups decode plan) lo hi ds, freeLaw⟩
 
 end TableProgress.Multi

@@ -176,9 +176,14 @@ private theorem leafData {c : Config} {n : Nat} {ks vs : List Bytes}
   rw [k]
   exact congrArg (fun t : List Bytes × Bytes => Node.leaf (ks.zip t.1)) v
 
-theorem leaf {c : Config} {s : Store} {p : Page} {xs : List Entry}
-    (h : Spec.leaf c s p xs) : readPage c s p = some (.leaf xs) := by
-  let ⟨_, count, _, hk, hv, pad, _, _, tail, data, _⟩ := h
+-- Reading a complete image needs no allocation-size premise. In
+-- particular, the unused suffix may disappear in an inline collection.
+theorem leafCopy {c : Config} {s : Store} {p : Page} {xs : List Entry}
+    (count : xs.length < 65536)
+    (hk : fitsColumn c.keyWidth (keyStart c xs.length) (xs.map Prod.fst))
+    (hv : fitsColumn c.valueWidth (keyStart c xs.length + (xs.map Prod.fst).flatten.length)
+      (xs.map Prod.snd)) {pad tail} (data : s p = some (image c pad xs ++ tail)) :
+    readPage c s p = some (.leaf xs) := by
   let head := [1, pad] ++ little 2 xs.length
   have size : head.length = 4 := rfl
   have r := leafData (c := c) (List.length_map Prod.fst)
@@ -194,6 +199,11 @@ theorem leaf {c : Config} {s : Store} {p : Page} {xs : List Entry}
   dsimp only
   rw [n]
   exact congrArg some r
+
+theorem leaf {c : Config} {s : Store} {p : Page} {xs : List Entry}
+    (h : Spec.leaf c s p xs) : readPage c s p = some (.leaf xs) := by
+  let ⟨_, count, _, hk, hv, pad, _, _, tail, data, _⟩ := h
+  exact leafCopy count hk hv data
 
 private theorem branchData {c : Config} {ps : List Page} {ks : List Bytes}
     (np : ps.length = ks.length + 1) (ok : ∀ p, p ∈ ps → p.valid)

@@ -53,6 +53,17 @@
 -- anneal-assumes enabled steps for edit progress until the public return.
 -- anneal-assumes passive calls and nested worker helpers finish for progress.
 
+-- anneal-assumes multimap PostCleanup origins, promoted constants and tags.
+-- anneal-assumes valid moves, lifetimes, no hidden alias or drop effects.
+-- anneal-assumes successful checked arithmetic, allocations and page calls.
+-- anneal-assumes collection codecs decode counts, headers and inline slots.
+-- anneal-assumes member keys have unit payloads and pin or copy their bytes.
+-- anneal-assumes map services implement ordered lookup, edit and range.
+-- anneal-assumes page enumeration and index loops visit each slot once.
+-- anneal-assumes the builder publishes the checked append stream in order.
+-- anneal-assumes each returned member iterator has the stated decode grants.
+-- anneal-assumes remove_all queues exactly the enumerated old subtree pages.
+
 prelude
 import ModeSpec
 import UpdateCheckSpec
@@ -67,6 +78,7 @@ import MutSpec
 import RelocSpec
 import TableApiSpec
 import ProgressSpec
+import MultiReadSpec
 
 namespace Ordered
 open Spec TreeFlow
@@ -329,6 +341,7 @@ structure Calls : Prop where
   resume : InsertRun.Resume.Law
   edits : MutCursor.Law
   updates : Edit.Law
+  multimap : Multimap.Law
 
 open Trusted.MirSemantics
 noncomputable def specs : SpecsV2 :=

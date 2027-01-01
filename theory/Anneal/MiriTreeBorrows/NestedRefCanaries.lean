@@ -66,7 +66,7 @@ namespace Anneal.MiriTreeBorrows.NestedRef
 open Trusted.MirAst Trusted.MirSemantics
 
 /-- What a run that is not watched keeps. -/
-private noncomputable def unwatched : TbRun := { mayBreakRefs := false }
+private noncomputable def unwatched : TbRun := { fnPtrs := true }
 
 @[expose] def u64Ty : MirTy := .int .i64 false
 

@@ -1721,6 +1721,12 @@ pub(crate) fn validate_local_tb_fragment(local_tys: &[Ty]) -> Result<(), String>
         {
             return Err(format!("local _{idx}: Arc<[u8]> requires a shared reference"));
         }
+        if lty.packs_pointer_tb() {
+            return Err(format!(
+                "local _{idx} of type {lty:?} reaches a pointer in a packed struct, which Profile \
+                 v3 Tree Borrows refuses because an access to it can split another pointer"
+            ));
+        }
         if !lty.is_supported_tb_local() {
             return Err(format!(
                 "local _{idx} of type {lty:?} is outside the Profile v3 Tree Borrows type fragment"

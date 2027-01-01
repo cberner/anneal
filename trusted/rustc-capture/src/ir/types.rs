@@ -4609,6 +4609,9 @@ impl Ty {
     /// apart from those whose stored references only the sequential model
     /// follows ([`Self::needs_ref_holder_v2`]), and places of its own.
     pub fn is_supported_tb_local(&self) -> bool {
+        if self.packs_pointer_tb() {
+            return false;
+        }
         if !self.opaque_error_storage_ok(false) {
             return self.is_status_ref()
                 || matches!(self,
@@ -4700,6 +4703,25 @@ impl Ty {
             }
             _ => false,
         }
+    }
+
+    /// Whether this type is or reaches a packed struct with a pointer that need
+    /// not be at a multiple of the size of a pointer (matching
+    /// `Trusted.MirSemantics.tyPacksPointerTb`). The payload of an enum variant
+    /// is not visited here, but Lean tests it too. It is never packed, because
+    /// `#[repr(packed)]` cannot apply to an enum, so its alignment is at least
+    /// that of its fields.
+    pub fn packs_pointer_tb(&self) -> bool {
+        let is_pointer = |ty: &Self| ty.has_ref_v2() || ty.has_raw_ptr_v2() || ty.has_fn_ptr_v2();
+        let pointer_align = TargetLayout::current().pointer_align_log2;
+        let mut found = false;
+        self.for_each_nested(&mut |ty| {
+            if let Self::Struct(sty) = ty {
+                found |= sty.layout().align_log2() < pointer_align
+                    && sty.fields().iter().any(is_pointer);
+            }
+        });
+        found
     }
 
     /// Whether a value of this type has drop glue, mirroring

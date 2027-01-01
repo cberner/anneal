@@ -258,6 +258,33 @@ theorem refute_boundary_v2_transmute_to_fn_ptr_is_prov_source :
       transmuteToFnRawBodyV2 (fun _ => False) :=
   fun hVer => Bool.noConfusion hVer.2.1
 
+/-- Profile v2 body of a function that returns its `usize` argument as a
+function pointer, which it reads through a raw pointer. -/
+noncomputable def returnedFnRawBodyV2 : Body := {
+  argumentCount := 1
+  locals := [.fnPtr 0, .int .isize false, .rawPtr .shared (.int .isize false),
+    .rawPtr .shared (.fnPtr 0)]
+  basicBlocks := [{
+    statements := [
+      .assign ⟨2, []⟩ (.addressOf .shared ⟨1, []⟩),
+      .assign ⟨3, []⟩
+        (.cast .ptrToPtr (.copy ⟨2, []⟩) (.rawPtr .shared (.fnPtr 0))),
+      .assign ⟨0, []⟩ (.use (.copy ⟨3, [.deref]⟩))
+    ]
+    terminator := .return_
+  }]
+  isUnsafe := false
+  identity := "guard_mutation::returned_fn_raw_v2"
+}
+
+/-- Guard `boundary_v2_rejects_returned_fn_ptr_and_raw_ptrs`: safe code could
+call the function pointer, which need not point to a function. So the body must
+refute `BodyVerifiedV2`. -/
+theorem refute_boundary_v2_rejects_returned_fn_ptr_and_raw_ptrs :
+    ¬ BodyVerifiedV2 (singleBodyProgV2 returnedFnRawBodyV2) 0
+      returnedFnRawBodyV2 (fun _ => False) :=
+  fun hVer => Bool.noConfusion hVer.2.1
+
 /-- Anti-overreach canary: a raw-pointer body whose function pointers can only
 come from integer bits (an integer parameter, a raw pointer to a function
 pointer, and a function-pointer local, with no reification, function-pointer

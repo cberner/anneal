@@ -1048,7 +1048,9 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     checked of a run whose arguments lead to the same byte through a mutable \
     reference and in another way, which no safe caller has; a law that a \
     specification states with the relations of the machine itself, such as \
-    WellFormedTbWith, is about runs of which none of this is checked; \
+    WellFormedTbWith, is about runs of which none of this is checked; a claim \
+    does not cover the signature of a function pointer that a function returns \
+    or stores; \
     field views of frozen owners assume valid Rust inputs. Unread \
     referents and unread ADT fields retain their size and alignment, \
     with no interpretation of their contents. The owner may only \
@@ -1087,6 +1089,8 @@ const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     to point to memory that the caller can still use after the call; \
     its lifetime is not checked, nor is that of a reference that a \
     function returns; \
+    a claim does not cover the signature of a function pointer that a \
+    function returns or stores; \
     raw-pointer arguments are assumed to carry provenance that \
     permits the accesses made through them, and Vec/Box heap \
     allocation is assumed never to fail (out-of-memory is not \
@@ -12402,6 +12406,15 @@ mod tests {
             "is about runs of which none of this is checked",
         ] {
             assert!(PROFILE_V3_TB_SEMANTICS_ASSUMPTION.contains(requirement), "{requirement}");
+        }
+    }
+
+    #[test]
+    fn receipts_disclose_that_function_pointers_keep_any_signature() {
+        let limit = "a claim does not cover the signature of a function pointer that a function \
+                     returns or stores";
+        for assumption in [PROFILE_V2_SEMANTICS_ASSUMPTION, PROFILE_V3_TB_SEMANTICS_ASSUMPTION] {
+            assert!(assumption.contains(limit), "{assumption}");
         }
     }
 

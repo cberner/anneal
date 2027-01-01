@@ -133,8 +133,15 @@ fn transmute_casts_admit_plain_data_raw_ptrs_and_same_extent_shared_refs_and_ref
     let u8_slice = Ty::Slice { elem: Box::new(u8_ty.clone()) };
     let u16_slice = Ty::Slice { elem: Box::new(u16_ty.clone()) };
 
+    let fn_ptr = Ty::FnPtr { id: 1 };
+    let fn_ptrs = Ty::Slice { elem: Box::new(fn_ptr.clone()) };
+    let words = Ty::Slice { elem: Box::new(usize_ty.clone()) };
+
     // Admitted plain-data transmutes of equal byte size.
     for (src, dst) in [
+        (&fn_ptr, &fn_ptr),
+        (&fn_ptr, &Ty::FnPtr { id: 2 }),
+        (&fn_ptr, &usize_ty),
         (&u32_ty, &i32_ty),
         (&u32_ty, &f32_ty),
         (&usize_ty, &f64_ty),
@@ -167,14 +174,15 @@ fn transmute_casts_admit_plain_data_raw_ptrs_and_same_extent_shared_refs_and_ref
         (sref(Mutability::Shared, &u32_ty), sref(Mutability::Shared, &arr4_u8)),
         (sref(Mutability::Shared, &u8_slice), sref(Mutability::Shared, &Ty::Str)),
         (sref(Mutability::Shared, &Ty::Str), sref(Mutability::Shared, &u8_slice)),
+        (sref(Mutability::Shared, &fn_ptrs), sref(Mutability::Shared, &fn_ptrs)),
     ] {
         check_cast_types(CastKind::Transmute, &src, &dst, &dst)
             .unwrap_or_else(|e| panic!("expected {src:?} -> {dst:?} admitted: {e}"));
     }
 
     // Refused transmutes: size mismatch, ptr<->int, `*const -> *mut`,
-    // wide<->thin, `&mut`, mismatched ref extent, heap handles, and
-    // `OverflowPair`.
+    // wide<->thin, `&mut`, mismatched ref extent, heap handles,
+    // `OverflowPair`, and function pointers made from something else.
     let ov_u8 = Ty::OverflowPair(IntTy { width: IntWidth::I8, signed: false });
     for (src, dst) in [
         (u8_ty.clone(), u16_ty.clone()),
@@ -188,8 +196,11 @@ fn transmute_casts_admit_plain_data_raw_ptrs_and_same_extent_shared_refs_and_ref
         (sref(Mutability::Shared, &u8_slice), sref(Mutability::Shared, &u16_slice)),
         (sref(Mutability::Shared, &box_u8), sref(Mutability::Shared, &usize_ty)),
         (vec_u8, arr24_u8),
-        (box_u8, usize_ty),
+        (box_u8, usize_ty.clone()),
         (ov_u8, u16_ty),
+        (usize_ty.clone(), fn_ptr.clone()),
+        (sref(Mutability::Shared, &usize_ty), sref(Mutability::Shared, &fn_ptr)),
+        (sref(Mutability::Shared, &words), sref(Mutability::Shared, &fn_ptrs)),
     ] {
         assert!(
             check_cast_types(CastKind::Transmute, &src, &dst, &dst).is_err(),

@@ -207,6 +207,12 @@ pub(super) fn body_has_fn_ptr_source_v2(body: &Body) -> bool {
         })
 }
 
+/// Whether the return type of `body` holds a function pointer
+/// (`Trusted.MirSemantics.bodyReturnsFnPtrV2`).
+pub(super) fn body_returns_fn_ptr_v2(body: &Body) -> bool {
+    body.local_tys.first().is_some_and(has_fn_ptr_v2)
+}
+
 // ---------------------------------------------------------------------------
 // Slice iterator state
 // ---------------------------------------------------------------------------

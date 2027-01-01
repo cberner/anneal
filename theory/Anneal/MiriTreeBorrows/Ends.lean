@@ -30,16 +30,20 @@ open Anneal.MiriTreeBorrows.Steps
 
 /-- The caller of a run can go on if its references are still valid
 (`args_valid`), if it can use what it got together with what it has
-(`places_kept`), and if the run used each pointer of the caller only for what
-its type permits. `Runs.onlyOwn` leads to the last hypothesis. -/
+(`places_kept`), if the run used each pointer of the caller only for what its
+type permits, and if each function pointer that the caller finds points to a
+function. `Runs.onlyOwn` leads to the third hypothesis. `rfl` proves the last if
+there is no function pointer in the types of the arguments and of the
+result. -/
 theorem caller_safe {vtables : List VTableDesc} {st : StateTb}
     {ret : Option (MirTy × Val × TbTagVal)} {after : CallerMemory}
     (hargs : tbArgsValidAfter vtables st ret after = true)
     (hplaces : tbPlacesKept vtables st ret after = true)
-    (hpointers : tbPointersKept vtables st = true) :
+    (hpointers : tbPointersKept vtables st = true)
+    (hpromises : tbPromisesKept vtables st ret after = true) :
     tbCallerSafe vtables st ret after = true := by
   unfold tbCallerSafe tbUsesKept
-  rw [hargs, hplaces, hpointers]
+  rw [hargs, hplaces, hpointers, hpromises]
   cases st.run.mayBreakRefs <;> rfl
 
 /-- A run without raw pointers that makes no reference with `transmute` passes

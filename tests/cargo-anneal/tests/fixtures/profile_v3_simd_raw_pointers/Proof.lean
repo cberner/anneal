@@ -429,6 +429,7 @@ theorem block7 (h : Runs e.spans root e.names tb frames (script.drop 18))
     refine caller_safe (args_valid rfl rfl (refs_of_list ?_ rfl))
       (places_kept rfl rfl) ((bool_and_iff _ _).mpr
         ⟨(bool_and_iff _ _).mpr ⟨ha', (bool_and_iff _ _).mpr ⟨hb', rfl⟩⟩, rfl⟩)
+      rfl
     -- Each array reference passes the additional cursor-loan check
     -- by its type. The two memory checks still have to succeed.
     show (((match refValidInMem (entryMemoryWithCaller (e.after m)) .shared array

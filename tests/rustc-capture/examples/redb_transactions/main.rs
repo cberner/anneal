@@ -47,8 +47,8 @@
 //! export the inputs of Ordered.verify. The next request imports the
 //! actual specification and proof modules. It repeats capture, kernel
 //! replay and the independent checker on the composite theorem. The
-//! joint proof export takes about 558 MiB, so that command opts into
-//! a 576 MiB limit.
+//! joint proof export takes about 558 MiB. The example sets a 576 MiB
+//! export limit and allows 9 GiB of RAM for Lean and the verifier.
 //!
 //! ```text
 //! export ANNEAL_TEST_REDB="$REDB_ROOT" ANNEAL_SYSROOT="$sysroot"
@@ -65,7 +65,7 @@
 //! cargo --config ci/test-profile.toml run --locked --offline \
 //!   -p anneal-rustc-capture-tests --example redb_transactions -- \
 //!   --join "$out/art" "$out/pair" "$out/ordered" "$out/combined"
-//! ci/anneal-lean-run --memory-max-mb 7400 --timeout 10800 -- \
+//! ci/anneal-lean-run --memory-max-mb 9216 --timeout 10800 -- \
 //!   cargo anneal verify --capture "$ANNEAL_CAPTURE" --sysroot "$sysroot" \
 //!   --lean "$ANNEAL_LEAN" --lean-memory-mb 6600 --child-timeout-secs 3600 \
 //!   --request "$out/combined/request.json" --artifacts "$out/joint" \

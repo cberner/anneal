@@ -1209,6 +1209,47 @@ theorem refute_step_v2_transmute_shared_ref_same_size :
         (.ref .mut (.array (.int .i8 false) 4)) = false :=
   ⟨rfl, rfl⟩
 
+/-- Guard `step_v2_transmute_makes_bad_str`: safe code may assume that a
+`&str` is UTF-8, so a `&[u8]` with the byte 0xFF cannot become one. A `&str`
+that has it already can stay one. -/
+theorem refute_step_v2_transmute_makes_bad_str :
+    let transmute (pointee : MirTy) :=
+      evalTransmuteV2 (rvMem [rvBuf [rvB 0xff]]) (.ref .shared pointee)
+        (.slicePtr rvBufPtr 1) (.ref .shared .str)
+    transmute (.slice rvU8Ty) = .error .unsupported ∧
+      transmute .str = .ok (.slicePtr rvBufPtr 1) :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_transmute_bad_str_value`: a value that is no pointer with a
+length shows no UTF-8. -/
+theorem refute_step_v2_transmute_bad_str_value :
+    transmuteMakesBadStrV2 (rvMem [rvBuf [rvB 65]]) (.ref .shared rvU8Ty)
+        (.ptr rvBufPtr) (.ref .shared .str) = true ∧
+      transmuteMakesBadStrV2 (rvMem [rvBuf [rvB 65]])
+        (.ref .shared (.slice rvU8Ty)) (.slicePtr rvBufPtr 1)
+        (.ref .shared .str) = false :=
+  ⟨rfl, rfl⟩
+
+/-- `transmuteMakesBadStrV2` looks only at a target that is a reference to a
+`str`. It must look at more once a `transmute` can make one of these out of
+bytes, here of "A". -/
+theorem refute_step_v2_transmute_makes_str_in_value :
+    let word (n : Nat) : Val := .scalar ⟨.isize, false, BitVec.ofNat 128 n⟩
+    let wrapper (ty : MirTy) : MirTy := .struct_
+      { id := 1, size := 16, alignLog2 := 3, fieldOffsets := [0] } [ty]
+    let bytes : Val := .slicePtr rvBufPtr 1
+    let makes (ty : MirTy → MirTy) (v : Val) :=
+      evalTransmuteV2 (rvMem [rvBuf [rvB 65]])
+        (ty (.ref .shared (.slice rvU8Ty))) v (ty (.ref .shared .str))
+    evalTransmuteV2 (rvMem [rvBuf [rvB 65]]) (.array (.int .isize false) 2)
+        (.array [word 1, word 1]) (.ref .shared .str) = .error .unsupported ∧
+      makes (.ref .shared ·) (.ptr rvBufPtr) = .error .unsupported ∧
+      makes (.array · 1) (.array [bytes]) = .error .unsupported ∧
+      makes .option (.optionVal (some bytes)) = .error .unsupported ∧
+      makes (.tuple [·]) (.tuple [bytes]) = .error .unsupported ∧
+      makes wrapper (.tuple [bytes]) = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Guard `step_v2_transmute_shared_ref_valid_in_mem`: `evalTransmuteV2`
 re-validates the target shared reference with `refValidInMem`, faulting
 `.undefined` when `&u8` pointing at `2` is transmuted to `&bool`. -/

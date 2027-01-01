@@ -1315,11 +1315,55 @@ fn logical_lib_symlinks_stay_within(logical_lib: &Path, canon_lib: &Path) -> boo
 /// `zerocopy` proof exports.
 const NANODA_STACK_RLIMIT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
-/// Whether a failed `nanoda_bin` run died from a thread overflowing its stack,
-/// as reported by the Rust runtime's stack-overflow handler. This only selects
-/// a single-threaded rerun; it never decides a verdict.
-fn nanoda_stack_overflowed(output: &Output) -> bool {
+/// Whether the Rust runtime reported a stack overflow. This selects a
+/// single-threaded rerun for Nanoda and disqualifies a failed final run
+/// from counting as a proof rejection.
+fn kernel_stack_overflowed(output: &Output) -> bool {
     String::from_utf8_lossy(&output.stderr).contains("has overflowed its stack")
+}
+
+/// Classify the final attempt after any Nanoda stack retry. Require a
+/// known rejection from the kernel. Bubblewrap can exit 1 before starting
+/// it, and several kernels also exit 1 on input errors. Signals, declines
+/// and unknown diagnostics give no evidence against the proof.
+pub(crate) fn check_ndjson_kernel_exit(
+    phase: &str,
+    kernel: &str,
+    output: &Output,
+) -> Result<(), Failure> {
+    if output.status.success() {
+        return Ok(());
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = stdout.trim();
+    let stderr = stderr.trim();
+    // The pinned checkers identify the verdict and mode on stderr.
+    // Nanoda instead panics on a failed definitional equality check.
+    // The ill-typed export integration test checks these diagnostics
+    // against the actual tools on each toolchain update.
+    let verified = |prefix: &str| {
+        stderr.starts_with(prefix) && stderr.contains(" (--verified)") && !stderr.contains('\n')
+    };
+    let code = output.status.code();
+    let rejection = match (kernel, code) {
+        ("con-ron", Some(1)) => verified("con-ron: rejected: "),
+        ("con-leche", Some(1)) => verified("con-leche: invalid: "),
+        ("nanoda_bin", Some(101)) => {
+            stderr.lines().any(|line| line == "assertion failed: self.def_eq(u, v)")
+        }
+        _ => false,
+    };
+    if !rejection || kernel_stack_overflowed(output) {
+        return Err(Failure::operational(
+            phase,
+            format!("{kernel} failed to check proof export ({}): {stdout} {stderr}", output.status),
+        ));
+    }
+    Err(Failure::policy(
+        phase,
+        format!("{kernel} rejected proof export (exit {code:?}): {stdout} {stderr}"),
+    ))
 }
 
 /// Express absolute `target` relative to absolute directory `base` (for
@@ -5745,7 +5789,7 @@ impl Checker {
         let initial_stack = (workers == 1).then_some(NANODA_STACK_RLIMIT_BYTES);
         let mut output =
             self.run_ndjson_nanoda_once(input, allow_sorry_in_proof, workers, initial_stack)?;
-        if workers > 1 && !output.status.success() && nanoda_stack_overflowed(&output) {
+        if workers > 1 && !output.status.success() && kernel_stack_overflowed(&output) {
             output = self.run_ndjson_nanoda_once(
                 input,
                 allow_sorry_in_proof,
@@ -5754,20 +5798,7 @@ impl Checker {
             )?;
         }
         check_lean_stderr_panic(phase, &output)?;
-        if !output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Failure::policy(
-                phase,
-                format!(
-                    "nanoda_bin rejected proof export (exit {:?}): {} {}",
-                    output.status.code(),
-                    stdout.trim(),
-                    stderr.trim()
-                ),
-            ));
-        }
-        Ok(())
+        check_ndjson_kernel_exit(phase, "nanoda_bin", &output)
     }
 
     /// Run `nanoda_bin` once with `num_threads` workers and, if `stack_bytes`
@@ -5942,20 +5973,7 @@ impl Checker {
                 format!("unexpected output files from {kernel_label}"),
             ));
         }
-        if !output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Failure::policy(
-                phase,
-                format!(
-                    "{kernel_label} rejected proof export (exit {:?}): {} {}",
-                    output.status.code(),
-                    stdout.trim(),
-                    stderr.trim()
-                ),
-            ));
-        }
-        Ok(())
+        check_ndjson_kernel_exit(phase, kernel_label, &output)
     }
 
     /// Run `con-ron --verified` (the formally verified independent Rust arena
@@ -8012,11 +8030,11 @@ exit 1
             stdout: Vec::new(),
             stderr: stderr.as_bytes().to_vec(),
         };
-        assert!(nanoda_stack_overflowed(&output(
+        assert!(kernel_stack_overflowed(&output(
             "\nthread '<unnamed>' has overflowed its stack\nfatal runtime error: stack overflow, aborting\n"
         )));
-        assert!(!nanoda_stack_overflowed(&output("unpermitted axiom sorryAx\n")));
-        assert!(!nanoda_stack_overflowed(&output("")));
+        assert!(!kernel_stack_overflowed(&output("unpermitted axiom sorryAx\n")));
+        assert!(!kernel_stack_overflowed(&output("")));
     }
 
     #[cfg(unix)]

@@ -721,27 +721,48 @@ fn synthetic_ndjson_comparator_runs_full_target_audit_pipeline_without_v435_inst
     assert!(calls[1]["stats"]["decl_count"].as_u64().is_some_and(|n| n >= 6));
 }
 
-/// The comparator route fails closed whenever either required kernel
-/// rejects the export, by a nonzero exit or by a Lean panic marker on
-/// stderr despite exit code 0, without a `v4.35.0` install.
+/// Exercise both kernel paths without a `v4.35.0` install. Progress
+/// messages, I/O errors, interruptions and Lean panics cannot establish
+/// that either kernel completed its check.
 #[test]
-fn synthetic_ndjson_comparator_fails_closed_when_a_stub_kernel_rejects() {
-    let rejecting = StubBehavior::Fail { exit_code: 1, diagnostic: "type mismatch" };
+fn synthetic_ndjson_comparator_reports_kernel_execution_errors_as_tool_failures() {
+    let killed = StubBehavior::Fail { exit_code: 137, diagnostic: "killed" };
     let panicking = StubBehavior::PanicAtExitZero { diagnostic: "PANIC at Lean.Kernel" };
     for (label, nanoda_bin, con_ron, code, needle) in [
         (
-            "nanoda_bin exit 1",
-            rejecting,
+            "nanoda_bin input error",
+            StubBehavior::Fail { exit_code: 1, diagnostic: "Error: Failed to open export file" },
             StubBehavior::Accept,
-            1,
-            "nanoda_bin rejected proof export",
+            2,
+            "nanoda_bin failed to check proof export",
         ),
         (
-            "con-ron exit 1",
+            "con-ron stopped after progress",
             StubBehavior::Accept,
-            rejecting,
-            1,
-            "con-ron rejected proof export",
+            StubBehavior::Fail { exit_code: 1, diagnostic: "con-ron: parse done: 42 fold records" },
+            2,
+            "con-ron failed to check proof export",
+        ),
+        (
+            "nanoda_bin interrupted",
+            killed,
+            StubBehavior::Accept,
+            2,
+            "nanoda_bin failed to check proof export",
+        ),
+        (
+            "con-ron interrupted",
+            StubBehavior::Accept,
+            killed,
+            2,
+            "con-ron failed to check proof export",
+        ),
+        (
+            "sandbox failed to start con-ron",
+            StubBehavior::Accept,
+            StubBehavior::Fail { exit_code: 1, diagnostic: "bwrap: execvp con-ron failed" },
+            2,
+            "bwrap: execvp con-ron failed",
         ),
         ("nanoda_bin panic", panicking, StubBehavior::Accept, 2, "Lean runtime panic marker"),
         ("con-ron panic", StubBehavior::Accept, panicking, 2, "Lean runtime panic marker"),
@@ -766,15 +787,16 @@ fn synthetic_ndjson_comparator_fails_closed_when_a_stub_kernel_rejects() {
 fn synthetic_ndjson_comparator_rejects_nanoda_nonzero_exit() {
     let (harness, res) = run_synthetic_ndjson_pipeline(
         StubBehavior::Fail {
-            exit_code: 1,
-            diagnostic: "injected nanoda_bin kernel rejection",
+            exit_code: 101,
+            diagnostic: "thread 'main' panicked\nassertion failed: self.def_eq(u, v)",
         },
         StubBehavior::Accept,
     );
     let err = res.unwrap_err();
     assert_eq!(err.code, 1, "nanoda_bin failure must fail with policy code 1: {err}");
     assert_eq!(err.phase, "ndjson-nanoda", "{err}");
-    assert!(err.message.contains("injected nanoda_bin kernel rejection"), "{err}");
+    assert!(err.message.contains("nanoda_bin rejected proof export"), "{err}");
+    assert!(err.message.contains("self.def_eq(u, v)"), "{err}");
 
     // Must fail closed before invoking `con-ron`.
     let calls = harness.invocations();
@@ -786,12 +808,16 @@ fn synthetic_ndjson_comparator_rejects_nanoda_nonzero_exit() {
 fn synthetic_ndjson_comparator_rejects_con_ron_nonzero_exit() {
     let (harness, res) = run_synthetic_ndjson_pipeline(
         StubBehavior::Accept,
-        StubBehavior::Fail { exit_code: 1, diagnostic: "injected con-ron kernel rejection" },
+        StubBehavior::Fail {
+            exit_code: 1,
+            diagnostic: "con-ron: rejected: type mismatch in theorem (--verified) t=0.1s",
+        },
     );
     let err = res.unwrap_err();
     assert_eq!(err.code, 1, "con-ron failure must fail with policy code 1: {err}");
     assert_eq!(err.phase, "ndjson-con-ron", "{err}");
-    assert!(err.message.contains("injected con-ron kernel rejection"), "{err}");
+    assert!(err.message.contains("con-ron rejected proof export"), "{err}");
+    assert!(err.message.contains("type mismatch in theorem"), "{err}");
 
     let calls = harness.invocations();
     let tools: Vec<&str> = calls.iter().map(|c| c["tool"].as_str().unwrap()).collect();

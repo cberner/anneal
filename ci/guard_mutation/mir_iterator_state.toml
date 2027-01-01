@@ -271,9 +271,11 @@ target_module = "Trusted/MirSemantics/State"
 description = "bodyMixesRefsAndRawPtrsV2 counts the state of an iterator as a reference"
 anchor = '''
   (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body ||
+      bodyReturnsFnPtrV2 body ||
       tyListHasStructV2 isLibraryIteratorV2 body.locals) &&'''
 replacement = '''
-  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body) &&'''
+  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body ||
+      bodyReturnsFnPtrV2 body) &&'''
 fixture_module = "IteratorOpacityRefutations"
 theorem_name = "refute_iterator_raw_pointer"
 needs_wf_helper = false

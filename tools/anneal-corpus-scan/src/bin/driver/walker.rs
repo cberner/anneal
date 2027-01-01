@@ -467,13 +467,21 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
         if peel_non_null_pointee(self.tcx, dst).is_some() {
             return false;
         }
+        // Mirrors `refuse_made_fn_ptr` in capture.
+        let erased = |t| self.tcx.erase_and_anonymize_regions(t);
+        let makes_fn_ptr = |data| {
+            !(src.is_fn_ptr() && dst.is_fn_ptr())
+                && has_fn_ptr(self.tcx, data)
+                && erased(src) != erased(dst)
+        };
         if transmute_data_ty_ok(self.tcx, self.tenv, src, &mut Vec::new(), 0)
             && transmute_data_ty_ok(self.tcx, self.tenv, dst, &mut Vec::new(), 0)
         {
-            return matches!(
-                (self.layout(src), self.layout(dst)),
-                (Some(sl), Some(dl)) if sl.size == dl.size
-            );
+            return !makes_fn_ptr(dst)
+                && matches!(
+                    (self.layout(src), self.layout(dst)),
+                    (Some(sl), Some(dl)) if sl.size == dl.size
+                );
         }
         let src_raw = match *src.kind() {
             ty::RawPtr(pt, m) => Some((pt, m)),
@@ -505,6 +513,9 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
         if let (ty::Ref(_, s, Mutability::Not), ty::Ref(_, d, Mutability::Not)) =
             (*src.kind(), *dst.kind())
         {
+            if makes_fn_ptr(if let ty::Slice(elem) = *d.kind() { elem } else { d }) {
+                return false;
+            }
             return match (self.shared_wide_ref_elem_size(s), self.shared_wide_ref_elem_size(d)) {
                 (Some(ss), Some(ds)) => ss == ds,
                 (None, None)
@@ -1732,6 +1743,22 @@ fn peel_non_null_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx
         args[0].as_type()
     } else {
         None
+    }
+}
+
+/// Whether a value of `t` holds a function pointer. Mirrors
+/// `ir::Ty::has_fn_ptr_v2`.
+fn has_fn_ptr<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    match *t.kind() {
+        ty::FnPtr(..) => true,
+        ty::Array(elem, _) => has_fn_ptr(tcx, elem),
+        ty::Tuple(ts) => ts.iter().any(|t| has_fn_ptr(tcx, t)),
+        ty::Adt(adt, args) => adt.all_fields().any(|f| {
+            let mono = TypingEnv::fully_monomorphized();
+            tcx.try_normalize_erasing_regions(mono, f.ty(tcx, args))
+                .is_ok_and(|t| has_fn_ptr(tcx, t))
+        }),
+        _ => false,
     }
 }
 

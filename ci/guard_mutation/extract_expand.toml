@@ -483,13 +483,10 @@ negative_source = """
 type Short = fn(&u32) -> &u32;
 type Long = fn(&u32) -> &'static u32;
 fn same(x: &u32) -> &u32 { x }
-fn long() -> Long {
-    let f = same as Short;
-    unsafe { *(&raw const f as *const Long) }
-}
 pub fn selected() -> bool {
     let mut x = 1u32;
-    let s = long()(&x);
+    let f = unsafe { core::mem::transmute::<Short, Long>(same) };
+    let s = f(&x);
     let (a, b) = Some(&mut x).zip(Some(s)).unwrap();
     *a = 2;
     *b == 2

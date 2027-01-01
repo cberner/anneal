@@ -20,6 +20,10 @@
 //!    integer address (`8usize as *const u8`), or reconstituting a pointer
 //!    after the exposed stack local's storage has ended (use-after-free),
 //!    faults with `.undefined` in Lean matching live Miri UB.
+//! 4. Casts in a callee: `addr as *const u8` finds what the caller has exposed,
+//!    and `null().wrapping_add(addr)` does not. At the entry of an execution,
+//!    where nothing is exposed, both return the same (#221), so
+//!    `Trusted.MirSemantics.ReplacesV2` refuses programs with such a cast.
 
 #![forbid(unsafe_code)]
 
@@ -98,6 +102,25 @@ pub fn expose_narrow_u8_offset_diff() -> u8 {
     lo1.wrapping_sub(lo0)
 }
 
+fn addr_as_ptr(addr: usize) -> *const u8 {
+    addr as *const u8
+}
+
+fn null_plus_addr(addr: usize) -> *const u8 {
+    core::ptr::null::<u8>().wrapping_add(addr)
+}
+
+pub fn expose_callee_cast_read(x: u8) -> u8 {
+    let p = addr_as_ptr((&raw const x) as usize);
+    unsafe { *p }
+}
+
+pub fn ub_exposed_callee_null_add() -> u8 {
+    let x = 7u8;
+    let p = null_plus_addr((&raw const x) as usize);
+    unsafe { *p }
+}
+
 pub fn ub_unexposed_int_deref() -> u8 {
     let q: *const u8 = 8usize as *const u8;
     unsafe { *q }
@@ -138,6 +161,8 @@ fn ptr_expose_provenance_differential_probes_pass_live() {
         "expose_addr_nonzero_and_aligned",
         "expose_dangling_int_roundtrip",
         "expose_narrow_u8_offset_diff",
+        "expose_callee_cast_read",
+        "ub_exposed_callee_null_add",
         "ub_unexposed_int_deref",
         "ub_exposed_stack_uaf",
     ];
@@ -231,6 +256,15 @@ fn ptr_expose_provenance_differential_probes_pass_live() {
             ret_rust: "u8",
             expected: 4,
         },
+        PassProbe {
+            id: "callee_cast",
+            func: "expose_callee_cast_read",
+            args: vec![(LeanIntWidth::I8, 7, "u8")],
+            ret_w: LeanIntWidth::I8,
+            ret_kind: IntKind::U8,
+            ret_rust: "u8",
+            expected: 7,
+        },
     ];
 
     struct UbProbe {
@@ -240,6 +274,7 @@ fn ptr_expose_provenance_differential_probes_pass_live() {
     }
 
     let ub_probes = [
+        UbProbe { id: "ub_callee_null_add", func: "ub_exposed_callee_null_add", ret_rust: "u8" },
         UbProbe { id: "ub_unexposed", func: "ub_unexposed_int_deref", ret_rust: "u8" },
         UbProbe { id: "ub_uaf", func: "ub_exposed_stack_uaf", ret_rust: "u32" },
     ];

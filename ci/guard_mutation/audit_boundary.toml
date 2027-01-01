@@ -461,6 +461,26 @@ replacement = "          pure ()"
 fixture_id = "target_spec_default_machine"
 
 [[guards]]
+guard_id = "target_audit_reject_replacement_name"
+target_file = "trusted/audit/TrustedBoundary/SpecLint.lean"
+mode = "target-audit"
+description = "extractReplacements rejects a function name that is not a literal"
+anchor = """
+    let name ← reqSpecString env "a function name of ReplacesV2" name"""
+replacement = """
+    let name := toString name"""
+fixture_id = "target_replacement_name"
+
+[[guards]]
+guard_id = "target_audit_reject_replacement_parts"
+target_file = "trusted/audit/TrustedBoundary/SpecLint.lean"
+mode = "target-audit"
+description = "extractReplacements rejects a property that it did not visit completely"
+anchor = "  unless parts.isEmpty do"
+replacement = "  unless true do"
+fixture_id = "target_replacement_parts"
+
+[[guards]]
 guard_id = "target_audit_reject_spec_alias_forbidden"
 target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"

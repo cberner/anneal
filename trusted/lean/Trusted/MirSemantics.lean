@@ -35,6 +35,7 @@ public import Trusted.MirSemantics.X86Dispatch
 public import Trusted.MirSemantics.Boundary
 public import Trusted.MirSemantics.CanaryFixtures
 public import Trusted.MirSemantics.Contract
+public import Trusted.MirSemantics.Equivalence
 
 @[expose] public section
 

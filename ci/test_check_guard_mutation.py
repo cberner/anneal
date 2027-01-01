@@ -1610,6 +1610,52 @@ class GuardMutationUnitTests(unittest.TestCase):
             errors,
         )
 
+    def _boundary_target_requests(self) -> dict[str, dict]:
+        """The `target` of each target-audit fixture, built without a Lean."""
+
+        def fake_lean(cmd, **_):
+            if "-o" in cmd:
+                Path(cmd[cmd.index("-o") + 1]).write_bytes(b"fake-olean")
+            elif cmd[-1].endswith(".json"):
+                Path(cmd[-1]).write_text('{"ok": true, "result": {"graph": {}}}')
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with tempfile.TemporaryDirectory(prefix="anneal-gmut-unit-") as tmp:
+            with mock.patch.object(check_guard_mutation.subprocess, "run", fake_lean):
+                _, requests, _ = check_guard_mutation._build_boundary_fixtures(
+                    anneal_root=ANNEAL_ROOT,
+                    lean_bin=Path("lean"),
+                    tb_olean_dir=Path(tmp),
+                    sysroot="sysroot",
+                    fixtures_root=Path(tmp),
+                    timeout_sec=60,
+                )
+        return {name: request["target"] for name, request in requests.items()}
+
+    def test_registers_the_replacement_module_and_its_audit_fixtures(self):
+        module = "Trusted/MirSemantics/Equivalence"
+        guards = [
+            g for g in check_guard_mutation.MIR_SEMANTICS_GUARDS
+            if g.target_module == module
+        ]
+        self.assertTrue(guards)
+        self.assertIn(module, check_guard_mutation.SEMANTICS_MODULES)
+        self.assertIn(module, check_guard_mutation.BASELINE_SEMANTICS_MODULES)
+        self.assertEqual(
+            check_guard_mutation.SEMANTICS_DOWNSTREAM[module], (module,)
+        )
+        # The auditor lists `ReplacesV2` claims only under a root of Profile v2.
+        # The fixtures of all other guards keep their root.
+        targets = self._boundary_target_requests()
+        for name, root in (
+            ("target_replacement_name", "UnitTheoremV2"),
+            ("target_replacement_parts", "UnitTheoremV2"),
+            ("target_sanity", "UnitTheorem"),
+        ):
+            self.assertEqual(
+                targets[name]["canonicalRoot"], f"Trusted.MirSemantics.{root}"
+            )
+
     def test_run_extract_capture_passes_exclude_traits_and_cfg(self):
         # `--exclude-trait` and `--cfg` guards hand their arguments to the
         # mutated capture binary, after the scope-independent flags.

@@ -60,8 +60,10 @@ declares `variable [tp : TargetLayoutProfile]`. A definition there that depends
 on the target's layout therefore takes the profile as a parameter, and one that
 omits it does not compile, because no instance is in scope in those modules.
 The last line of `Trusted.MirSemantics.Boundary` declares the default instance,
-`lp64Layout`. The root claims of Profile v2 (`CrateTheoremV2`, `UnitTheoremV2`)
-do not depend on it. They take the layout from the target of the program.
+`lp64Layout`. It is in scope in each module that imports `Boundary`, such as
+`Contract` and `Equivalence`. The root claims of Profile v2 (`CrateTheoremV2`,
+`UnitTheoremV2`) do not depend on it. They take the layout from the target of
+the program.
 -/
 
 /-- Pointer width (and `usize`/`isize` width) of a modeled target:

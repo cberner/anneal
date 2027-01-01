@@ -964,7 +964,9 @@ pub(super) fn ty_has_ptr_or_ref_leaf<'tcx>(
 /// Mirror `ir::Ty::is_supported_tb_struct` and
 /// `Trusted.MirSemantics.isSupportedTbStructTy`: a struct whose direct fields
 /// are either heap-handle-free owned data or raw pointers to supported
-/// heap-handle-free v2 pointees (`*[E]` requires `is_sized_no_ref(E)`).
+/// heap-handle-free v2 pointees (`*[E]` requires `is_sized_no_ref(E)`). Callers
+/// ask only about structs with raw pointers, which may not be packed
+/// (`tyPacksPointerTb`).
 fn is_supported_tb_struct_ty<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: Ty<'tcx>,
@@ -978,6 +980,7 @@ fn is_supported_tb_struct_ty<'tcx>(
     let r = adt.repr();
     if r.simd()
         || r.scalable()
+        || r.pack.is_some_and(|pack| pack < tcx.data_layout.pointer_align().abi)
         || t.has_unsafe_fields()
         || !t.is_unpin(tcx, mono)
         || !tcx

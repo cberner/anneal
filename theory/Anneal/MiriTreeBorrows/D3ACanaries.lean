@@ -71,7 +71,7 @@ namespace Anneal.MiriTreeBorrows.D3A
 open Trusted.MirAst Trusted.MirSemantics Trusted.Framework Anneal.MirWp
 
 /-- What a run that is not watched keeps. -/
-private noncomputable def unwatched : TbRun := { mayBreakRefs := false }
+private noncomputable def unwatched : TbRun := { fnPtrs := true }
 
 /-- Little-endian 8-byte initialized allocation for a `u64` value `n`. -/
 @[expose] def u64LeBytes (n : Nat) : List AllocByte :=

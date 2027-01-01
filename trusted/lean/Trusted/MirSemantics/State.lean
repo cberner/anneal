@@ -2090,8 +2090,10 @@ of the pointers that were in memory at its start (`memTags`), the type metadata
 of its first body, whether that is an `unsafe fn`, and whether it has entered a
 body that can break references (`bodyMayBreakRefsTb`). `tracked` are the tags
 that the run gave to pointers of its caller, each with its allocation
-(`tbTrackPointers`). The end of the run needs all this (`tbCallerSafe`). In a
-run that is not watched, this stays as it is by default. -/
+(`tbTrackPointers`). The end of the run needs all this (`tbCallerSafe`).
+`fnPtrs` says whether the program can read a function pointer
+(`programHasFnPtrTb`). In a run that is not watched, this stays as it is by
+default in `StateTb`. -/
 structure TbRun where
   argTys : List MirTy := []
   args : List Val := []
@@ -2101,6 +2103,7 @@ structure TbRun where
   isUnsafe : Bool := false
   mayBreakRefs : Bool := false
   tracked : List (AllocId × Nat) := []
+  fnPtrs : Bool := false
 
 /-- Whole-machine state under Tree Borrows execution (`MirProfileV3Tb`). -/
 structure StateTb where
@@ -2113,7 +2116,9 @@ structure StateTb where
   callerMem : CallerMemory := ⟨[]⟩
   mem : MemoryState
   exposedTags : List (AllocId × Nat) := []
-  run : TbRun := { mayBreakRefs := false }
+  /-- A run that is not watched does not know which types the program has. So
+  the model assumes that it can read a function pointer. -/
+  run : TbRun := { fnPtrs := true }
 
 /-- Initialize local tag slots from explicit pre-reborrowed `argTags`. -/
 noncomputable def tbInitCallLocalTags (argCount : Nat)
@@ -2560,6 +2565,25 @@ noncomputable def isCursorLoanRefTb : MirTy → Bool
   | .ref .shared t => isFetchEnv t
   | _ => false
 
+/-- Whether `ty` is a struct with a pointer that need not be at a multiple of
+the size of a pointer, because the struct is `#[repr(packed)]`.
+
+An access through such a field can write halves of two other pointers, and so
+can put one together from parts of others. The result is no pointer
+(`compiler/rustc_middle/src/mir/interpret/allocation/provenance_map.rs:204`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`): "Scan all
+fragments, and ensure their indices, provenance, and bytes match." For pointers
+to data, the tags of Tree Borrows show that. The address of a function has no
+tag, and its bytes do not say which function they belong to
+(`Rvalue.reifyFnPtr`), so that parts of two addresses can look like a whole one.
+Pointers of all kinds count, because a raw pointer can access the address of a
+function as one to data. -/
+noncomputable def tyPacksPointerTb : MirTy → Bool
+  | .struct_ l ts =>
+    Nat.blt l.alignLog2 tp.ptrAlignLog2 &&
+      (tyListHasRefV2 ts || ts.any tyHasRawPtrV2 || tyListHasFnPtrV2 ts)
+  | _ => false
+
 /-- Profile v3 Tree Borrows local type admission: extends
 `isSupportedV2LocalTy`, apart from the places that only the sequential
 Profile v2 model follows (`tyNeedsRefHolderV2`), with
@@ -2573,9 +2597,11 @@ The vector uses the existing handle layout. Borrowed payloads without
 an enum layout remain immediate values.
 Raw pointers still require heap-handle-free pointees, except to read the length
 of a slice (`tyHasHandleSlicePtrV2`), preserving Profile v2's `Vec`/`Box` handle
-encapsulation invariant. -/
+encapsulation invariant.
+No such type may reach a packed struct with a pointer (`tyPacksPointerTb`). -/
 noncomputable def isSupportedTbLocalTy (ty : MirTy) : Bool :=
-  isStatusRef ty || isFailureRef ty || opaqueErrorStorageOkV2 false ty &&
+  !tyReachesTb tyPacksPointerTb ty &&
+  (isStatusRef ty || isFailureRef ty || opaqueErrorStorageOkV2 false ty &&
   (isSupportedV2LocalTy ty && !tyNeedsRefHolderV2 ty ||
      isBufferOwnerTb ty || isBufferCursorTb ty || isTxnLocal ty ||
     isRecordCursorLocal ty || isQueryRef ty || isSeekEnv ty || isCursorLoanRefTb ty ||
@@ -2598,7 +2624,7 @@ noncomputable def isSupportedTbLocalTy (ty : MirTy) : Bool :=
         (Mutability.beq m .shared && isCursorOption pt)
     | .rawPtr .shared (.slice (.range (.int .isize false))) => true
     | .rawPtr _ pt => isSupportedTbPointeeTy pt && !tyHasHeapHandleV2 pt
-    | _ => false)
+    | _ => false))
 
 /-- A pointee admitted only under Tree Borrows (`isSupportedTbPointeeTy`)
 behind a reference that Profile v2 does not already admit as a local, or that
@@ -3779,6 +3805,16 @@ noncomputable def tbEnterBody (body : Body) (st : StateTb) : StateTb :=
   if !bodyMayBreakRefsTb body then st
   else { st with run := { st.run with mayBreakRefs := true } }
 
+/-- Whether `ty` is the type of a function pointer. -/
+noncomputable def tyIsFnPtrTb : MirTy → Bool
+  | .fnPtr _ => true
+  | _ => false
+
+/-- Whether a body of the program `p` has a local whose type is or reaches that
+of a function pointer. If none has, no place can be read as one. -/
+noncomputable def programHasFnPtrTb (p : Program) : Bool :=
+  p.bodies.any (fun b => b.locals.any (tyReachesTb tyIsFnPtrTb))
+
 /-- Entry state initialization under Tree Borrows (`mirProfileVersion = 3`):
 registers root borrow trees for caller allocations, seeds `memTags` for
 raw-pointer-bearing entry struct pointees, opens root `FnEntry` frame
@@ -3853,7 +3889,8 @@ noncomputable def initStateTbWith [runs : RunWatch] (p : Program) (progMeta : Tb
                   let st : StateTb := { stRetagged with run := {
                     argTys := paramTys, args := q.args, argTags := argTags'
                     memTags := stRetagged.memTags, tmeta := entryMeta
-                    isUnsafe := body.isUnsafe } }
+                    isUnsafe := body.isUnsafe
+                    fnPtrs := programHasFnPtrTb p } }
                   let st := if tbNeedsTracking body entryMeta paramTys then
                     tbTrackPointers st else st
                   let lTags := tbInitCallLocalTags body.argumentCount

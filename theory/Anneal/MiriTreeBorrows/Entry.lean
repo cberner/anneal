@@ -597,7 +597,8 @@ theorem init [runs : RunWatch] {p : Program} {progMeta : TbProgramMeta}
           memTags := st.memTags
           tmeta := lookupBodyTbMeta p.entryDefId body.tbMeta
             progMeta.bodyMeta
-          isUnsafe := body.isUnsafe } } with frames := frames } := by
+          isUnsafe := body.isUnsafe
+          fnPtrs := programHasFnPtrTb p } } with frames := frames } := by
   let ⟨h1, h2, h3, h4, h5⟩ := hp
   let ⟨hmem, hargs, hrefs, hdisjoint, howned⟩ := hq
   rw [h5] at hrefs hdisjoint howned

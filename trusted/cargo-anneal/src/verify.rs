@@ -15412,51 +15412,110 @@ mod tests {
             .expect("clean sibling workspace must pass");
     }
 
-    #[test]
-    fn emit_failure_threads_reason_only_for_proof_failed_audit() {
+    fn emit_test_failure(failure: Error, expected_code: u8) -> Value {
         use crate::output::{ProgressMode, StreamStyle};
 
         let plain = StreamStyle { is_tty: false, ansi_color: false, width: 80 };
-        let run_emit = |status: &str, phase: &str, reason: Option<&str>, code: u8| -> Value {
-            let mut out = Vec::new();
-            let mut err = Vec::new();
-            let mut session = OutputSession::with_writers(
-                &mut out,
-                &mut err,
-                plain,
-                plain,
-                true,
-                false,
-                ProgressMode::Silent,
-                false,
-            );
-            let exit = emit_failure(
-                &mut session,
-                ResolvedVerifyFormat::Json,
-                None,
-                &[],
-                Some("linux_bwrap"),
-                status,
-                phase,
-                reason,
-                "limit exceeded",
-                Some(None),
-                code,
-            );
-            assert_eq!(exit, ExitCode::from(code));
-            serde_json::from_slice(&out).unwrap()
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut session = OutputSession::with_writers(
+            &mut out,
+            &mut err,
+            plain,
+            plain,
+            true,
+            false,
+            ProgressMode::Silent,
+            false,
+        );
+        let exit = emit_failure(
+            &mut session,
+            ResolvedVerifyFormat::Json,
+            None,
+            &[],
+            failure.elaboration_sandbox,
+            failure.status,
+            failure.phase,
+            failure.reason.as_deref(),
+            &failure.detail,
+            Some(None),
+            failure_exit_code(failure.status),
+        );
+        assert_eq!(exit, ExitCode::from(expected_code), "{failure:?}");
+        serde_json::from_slice(&out).unwrap()
+    }
+
+    #[test]
+    fn emit_failure_threads_reason_only_for_proof_failed_audit() {
+        let limit = |status, phase| {
+            error(status, phase, "limit exceeded")
+                .with_reason(Some("heartbeat_limit_exceeded".to_owned()))
+                .with_sandbox(Some("linux_bwrap"))
         };
 
-        let pf = run_emit("proof_failed", "audit", Some("heartbeat_limit_exceeded"), 1);
+        let pf = emit_test_failure(limit("proof_failed", "audit"), 1);
         assert_eq!(pf["status"], "proof_failed");
         assert_eq!(pf["reason"], "heartbeat_limit_exceeded");
 
-        let tf = run_emit("tool_failed", "audit", Some("heartbeat_limit_exceeded"), 2);
+        let tf = emit_test_failure(limit("tool_failed", "audit"), 2);
         assert_eq!(tf["status"], "tool_failed");
         assert!(tf.get("reason").is_none(), "{tf}");
 
-        let wrong_phase = run_emit("proof_failed", "capture", Some("heartbeat_limit_exceeded"), 1);
+        let wrong_phase = emit_test_failure(limit("proof_failed", "capture"), 1);
         assert!(wrong_phase.get("reason").is_none(), "{wrong_phase}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interrupted_ndjson_kernels_are_tool_failures() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let work = tempfile::tempdir().unwrap();
+        let checker = Checker::new(work.path(), Some(Path::new("/nonexistent/lean"))).unwrap();
+        let def_eq = "assertion failed: self.def_eq(u, v)";
+        let overflow = format!("{def_eq}\nthread 'main' has overflowed its stack");
+        let ron = "con-ron: rejected: type mismatch in theorem (--verified) t=0.1s";
+        let leche = "con-leche: invalid: type mismatch in theorem (--verified) t=0.1s";
+        let io = "uncaught exception: no such file or directory (error code: 2)";
+        for (kernel, raw, diagnostic, code) in [
+            ("con-ron", libc::SIGKILL, ron, 2),
+            ("nanoda_bin", (128 + libc::SIGKILL) << 8, def_eq, 2),
+            ("con-ron", 1 << 8, "bwrap: execvp con-ron failed", 2),
+            ("con-ron", 1 << 8, "", 2),
+            ("con-ron", 1 << 8, "con-ron: parse done: 42 fold records", 2),
+            ("con-ron", 1 << 8, "con-ron: rejected: type mismatch", 2),
+            ("con-ron", 1 << 8, leche, 2),
+            ("con-ron", 2 << 8, ron, 2),
+            ("con-ron", 101 << 8, def_eq, 2),
+            ("con-leche", 1 << 8, io, 2),
+            ("lean4lean", 1 << 8, io, 2),
+            ("nanoda_bin", 1 << 8, "Error: Failed to open export file", 2),
+            ("nanoda_bin", 101 << 8, overflow.as_str(), 2),
+            ("nanoda_bin", 101 << 8, "thread 'main' panicked", 2),
+            ("nanoda_bin", 101 << 8, def_eq, 1),
+            ("con-ron", 1 << 8, ron, 1),
+            ("con-leche", 1 << 8, leche, 1),
+        ] {
+            let output = std::process::Output {
+                status: std::process::ExitStatus::from_raw(raw),
+                stdout: Vec::new(),
+                stderr: diagnostic.as_bytes().to_vec(),
+            };
+            let failure = crate::stage::check_ndjson_kernel_exit("ndjson-kernel", kernel, &output)
+                .unwrap_err();
+            let failure = handle_failed_target_audit(
+                &checker,
+                work.path(),
+                false,
+                Some("linux_bwrap"),
+                failure,
+            );
+            let receipt = emit_test_failure(failure, code);
+            let status = if code == 1 { "proof_failed" } else { "tool_failed" };
+            assert_eq!(receipt["status"], status, "{receipt}");
+            assert_eq!(receipt["phase"], "audit", "{receipt}");
+            assert!(receipt.get("reason").is_none(), "{receipt}");
+        }
     }
 
     /// `--receipt-out` and `--overwrite-artifacts` must protect the lexically

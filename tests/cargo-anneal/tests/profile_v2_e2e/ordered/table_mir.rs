@@ -32,6 +32,7 @@ use rustc_middle::{
     ty::{self, TyCtxt, TypeVisitableExt, TypingEnv},
 };
 
+mod multi_mir;
 mod progress_mir;
 
 // redb requires one shared late-bound lifetime for both predicate arguments.
@@ -130,6 +131,25 @@ fn methods<'tcx>(tcx: TyCtxt<'tcx>, key: ty::Ty<'tcx>) -> Vec<ty::Instance<'tcx>
         }
     }
     assert_eq!(pending.len(), 43 + progress_mir::ROOTS.len());
+    for &(path, role) in multi_mir::ROOTS {
+        let id = named(path);
+        let owner = match role {
+            "mutIter" | "mutEmpty" => get_ty(named("multimap_table::MultimapTable")),
+            "readIter" | "readEmpty" => get_ty(named("multimap_table::ReadOnlyMultimapTable")),
+            _ => key,
+        };
+        let bounds = match role {
+            "mutFull" | "readFull" | "ownedFull" => full,
+            "mutPair" | "readPair" | "ownedPair" => pair,
+            _ => range,
+        };
+        let args = args_for(id, owner, bounds);
+        let inst = ty::Instance::try_resolve(tcx, TypingEnv::fully_monomorphized(), id, args)
+            .unwrap()
+            .unwrap();
+        assert_eq!(inst.def_id(), id);
+        pending.push(inst);
+    }
     pending
 }
 fn is_root(path: &str) -> bool {
@@ -1086,6 +1106,7 @@ impl Driver {
 
         let mut checked = BTreeSet::new();
         let mut ids = Vec::new();
+        let mut multi = multi_mir::ROOTS.iter().rev();
         while let Some(inst) = pending.pop() {
             let id = inst.def_id();
             let name = tcx.def_path_str_with_args(id, inst.args);
@@ -1095,9 +1116,6 @@ impl Driver {
             }
             assert!(matches!(inst.def, ty::InstanceKind::Item(_)));
             let path = tcx.def_path_str(id);
-            let role =
-                instance_role(tcx, inst, &path, &name).unwrap_or_else(|| panic!("unmapped {path}"));
-            roles.insert(role);
             let mir = tcx.mir_drops_elaborated_and_const_checked(id.expect_local()).borrow();
             assert!(mir.phase == mir::MirPhase::Runtime(mir::RuntimePhase::PostCleanup));
             assert!(mir.injection_phase.is_none() && mir.tainted_by_errors.is_none());
@@ -1110,6 +1128,19 @@ impl Driver {
                     ty::EarlyBinder::bind(mir.clone()),
                 )
                 .unwrap();
+            if let Some(&(expected, role)) = multi.next() {
+                assert_eq!(expected, path);
+                let (code, calls) = multi_mir::project(tcx, &body, role);
+                self.definitions.push_str(&format!(
+                    "def {suffix}_{role} : Controller :=\n  ⟨{}, {}, {calls}, {code}⟩\n\n",
+                    literal(&path),
+                    literal(&name)
+                ));
+                continue;
+            }
+            let role =
+                instance_role(tcx, inst, &path, &name).unwrap_or_else(|| panic!("unmapped {path}"));
+            roles.insert(role);
             let types = list(body.local_decls.iter().map(|t| {
                 let ty = t.ty;
                 assert!(!ty.has_non_region_param() && !ty.has_non_region_infer());
@@ -1135,6 +1166,7 @@ impl Driver {
             ids.push(entry);
         }
 
+        assert!(multi.next().is_none());
         assert_eq!(checked.len(), 54, "{checked:?}");
         assert_eq!(ids.len(), 203);
         assert_eq!(roles.len(), 203);
@@ -1173,7 +1205,7 @@ fn main() {
     let mut driver = Driver::default();
     rustc_driver::run_compiler(&std::env::args().collect::<Vec<_>>(), &mut driver);
     assert_eq!(driver.bodies.len(), 203);
-    println!("prelude\nimport TableCodeSpec\n\nnamespace TableApi.Mir\n");
+    println!("prelude\nimport TableCodeSpec\nimport MultiCodeSpec\n\nnamespace TableApi.Mir\n");
     for (role, (_, code)) in &driver.bodies {
         println!("def {role}Code : List Block :=\n  {code}\n");
     }

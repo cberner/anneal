@@ -870,6 +870,7 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         "specification",
         "ordered",
         TableCodeSpec,
+        MultiCodeSpec,
         TableApiRunSpec,
         TableApiReadSpec,
         TableApiRangeSpec,
@@ -1434,7 +1435,7 @@ const MUT_MIR: &str = "db44ddb440dc2d6eedeb82a39a76774ddd1226eb9d753d718ed06f95f
 const RELOC_INPUT: &str = "c8e6a8f794b2527f518e3cce1fe1dbdfff469f631e841605ee472d9f8263257a";
 
 const TABLE_MODULE: &str = "TableApiMir";
-const TABLE_MIR: &str = "de79e9967df3a2960b059efed6e6a08412eace1a530dfc709e6a5806fba479d1";
+const TABLE_MIR: &str = "1b6cfb4200eac69a7452407b2a390b7cc314b8ea2b2c42b7059b2f4da14d7b92";
 const PROJECTIONS: [(&str, &str); 4] = [
     ("ScanMir", SCAN_MIR),
     ("MutMir", MUT_MIR),
@@ -1456,6 +1457,7 @@ fn projection(dir: &tempfile::TempDir, driver: &str, digest: &str) -> String {
     fs::write(build.path().join("project.rs"), include_str!("cursor/project.rs")).unwrap();
     fs::write(build.path().join("main.rs"), driver).unwrap();
     if driver == include_str!("ordered/table_mir.rs") {
+        fs::write(build.path().join("multi_mir.rs"), include_str!("ordered/multi_mir.rs")).unwrap();
         fs::write(build.path().join("progress_mir.rs"), include_str!("ordered/progress_mir.rs"))
             .unwrap();
     }

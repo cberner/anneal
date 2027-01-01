@@ -5661,8 +5661,9 @@ impl Checker {
         self.export_clean_batches("ndjson-sysroot-pins", None, plan, "sysroot_pins", arena)
     }
 
-    /// Each batch gets fresh sandbox directories and a separate output
-    /// file. No clean child can read another child's output or the proof.
+    /// Each batch gets fresh directories and a separate output file.
+    /// With sandboxing enabled, clean children cannot read the proof
+    /// or another child's output.
     fn export_clean_batches(
         &self,
         phase: &str,

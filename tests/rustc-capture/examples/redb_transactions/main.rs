@@ -46,7 +46,9 @@
 //! ignored tests verify the M3 pair, retain their checked contracts and
 //! export the inputs of Ordered.verify. The next request imports the
 //! actual specification and proof modules. It repeats capture, kernel
-//! replay and the independent checker on the composite theorem.
+//! replay and the independent checker on the composite theorem. The
+//! joint proof export takes about 558 MiB, so that command opts into
+//! a 576 MiB limit.
 //!
 //! ```text
 //! export ANNEAL_TEST_REDB="$REDB_ROOT" ANNEAL_SYSROOT="$sysroot"
@@ -68,7 +70,7 @@
 //!   --lean "$ANNEAL_LEAN" --lean-memory-mb 6600 --child-timeout-secs 3600 \
 //!   --request "$out/combined/request.json" --artifacts "$out/joint" \
 //!   --receipt-out "$out/joint.json" --max-inspector-output-bytes 268435456 \
-//!   --max-proof-export-bytes 570425344 --export-lean-lib
+//!   --max-proof-export-bytes 603979776 --export-lean-lib
 //! cargo anneal inspect "$out/joint.json" --verify-artifacts "$out/joint" \
 //!   --require-exact-artifacts --allow-anneal-unstable=capture_alpha \
 //!   --allow-anneal-unstable=mir_ast --allow-anneal-unstable=mir_semantics \

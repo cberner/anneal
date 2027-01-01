@@ -6,9 +6,8 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! The inspector output bound and the Lean child timeout, both run
-//! against a fake unpinned toolchain, and the NDJSON comparator's bounds
-//! on exported-name depth and length.
+//! Proof export limits, inspector output bounds, Lean child timeouts and
+//! the NDJSON comparator's bounds on exported-name depth and length.
 
 use super::*;
 
@@ -122,26 +121,22 @@ fn proof_export_limit_is_an_explicit_operator_choice() {
     let project = tempfile::tempdir().unwrap();
     for route in [Route::Direct, Route::Cargo] {
         for verb in [&["verify"][..], &["verify", "rustc"][..]] {
-            let output = command(route, project.path()).args(verb).arg("--help").output().unwrap();
-            assert_eq!(output.status.code(), Some(0), "{route:?} {verb:?}: {output:?}");
-            assert!(String::from_utf8_lossy(&output.stdout).contains("--max-proof-export-bytes"));
-            for good in ["536870913", "570425344"] {
-                let flag = format!("--max-proof-export-bytes={good}");
-                let output = command(route, project.path())
+            // Parse the limit before asking for help so neither command
+            // needs a request or a crate to verify.
+            let parse_limit = |bytes: &str| {
+                command(route, project.path())
                     .args(verb)
-                    .args([&flag, "--help"])
+                    .arg(format!("--max-proof-export-bytes={bytes}"))
+                    .arg("--help")
                     .output()
-                    .unwrap();
-                assert_eq!(output.status.code(), Some(0), "{route:?} {verb:?}: {output:?}");
+                    .unwrap()
+            };
+            for good in ["536870913", "570425344", "570425345", "603979776"] {
+                assert_result(&parse_limit(good), 0, "--max-proof-export-bytes", "");
             }
-            for bad in ["0", "-1", "570425345", "not-a-number"] {
-                let flag = format!("--max-proof-export-bytes={bad}");
-                let mut cmd = command(route, project.path());
-                cmd.args(verb).args([&flag, "--request", "request.json"]);
-                let output = cmd.output().unwrap();
-                assert_result(&output, 2, "", "");
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                assert!(stderr.contains("max-proof-export-bytes"), "{route:?} {bad}: {stderr}");
+            let range = "expected a byte count from 1 through 603979776";
+            for bad in ["0", "-1", "603979777", "not-a-number"] {
+                assert_result(&parse_limit(bad), 2, "", range);
             }
         }
     }

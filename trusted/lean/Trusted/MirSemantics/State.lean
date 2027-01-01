@@ -1527,7 +1527,9 @@ end
 it can use, that is, one outside of a byte `Arc`. A transaction (`isTxnLocal`)
 is not such a local, although the `Arc` in it has a raw pointer. The model
 refuses every other raw pointer in a body with a transaction, and on the stack
-together with one (`canary_run_end_transaction`). -/
+together with one (`canary_run_end_transaction`). An operand of `ptr::read` can
+be the pointer in that `Arc` itself, which needs no local. Only capture refuses
+this, because it is a place that leads into an `Arc`. -/
 noncomputable def bodyUsesRawPtrTb (body : Body) : Bool :=
   bodyHasRawPtrLocalTb body && body.locals.any tyHasRawPtrOutsideArcTb
 

@@ -1516,6 +1516,30 @@ pub unsafe fn selected(x: u32) -> u32 { unsafe { feature(x) } }
     }
 }
 
+/// The compiler refuses `#[target_feature]` on `Drop::drop`, so a drop contract
+/// cannot hide that a destructor needs a CPU feature.
+#[test]
+fn a_destructor_needs_no_cpu_feature() {
+    let source = br#"
+        pub struct Lease(u8);
+        impl Drop for Lease {
+            #[target_feature(enable = "avx2")]
+            fn drop(&mut self) {}
+        }
+        pub fn read(lease: Lease) -> u8 { lease.0 }
+    "#;
+    let fixture = Capture::new(source);
+    let out = fixture
+        .command()
+        .args(["--select=read", "--panic=abort", "--assume-stub=drop-glue::<Lease>"])
+        .output()
+        .unwrap();
+    assert_eq!(status(&out)["status"], "compiler_failed", "{out:?}");
+    let reason = "`#[target_feature(..)]` cannot be applied to safe trait method";
+    assert!(stderr(&out).contains(reason), "{out:?}");
+    fixture.assert_no_capture_artifacts();
+}
+
 #[test]
 fn feature_stub_requires_every_incoming_edge_to_be_dead() {
     for scope in ["--select=selected", "--scope=crate"] {

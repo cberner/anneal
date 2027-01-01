@@ -17,7 +17,8 @@ use std::fs;
 
 use anneal_differential_tests::{
     lean_v2_kernel::{
-        LeanAllocByte, LeanAllocation, LeanIntWidth, LeanMutability, LeanQuery, LeanVal, LegOutcome,
+        LeanAllocByte, LeanAllocation, LeanIntWidth, LeanMutability, LeanPtrVal, LeanQuery,
+        LeanVal, LegOutcome,
     },
     verdict::{Expectation, IntKind, MirValue},
 };
@@ -373,6 +374,17 @@ pub unsafe fn from_pointer<'a>(p: *mut u8) -> &'a mut u8 {
 /// There is a byte after `*header` that the caller may read.
 pub unsafe fn after_header(header: &u8) -> u8 {
     unsafe { *(&raw const *header).add(1) }
+}
+
+pub struct Text<'a> {
+    name: &'a [u8],
+    data: Vec<u8>,
+}
+
+/// This frees `text.data`. The caller has nothing left of `text`.
+pub fn text_len(text: Text<'_>, x: &u8) -> u8 {
+    let x = unsafe { transmute::<Holder<'_>, Holder<'_>>(Holder(x)) };
+    (text.name.len() + text.data.len()) as u8 + *x.0
 }
 
 // A type like `Vec` that is written by hand. Its module can guarantee more
@@ -872,6 +884,11 @@ pub fn miri_after_header() -> u8 {
     let pair = [1, black_box(2)];
     unsafe { after_header(&pair[0]) }
 }
+pub fn miri_text_len() -> u8 {
+    let name = [black_box(2)];
+    let text = Text { name: &name, data: black_box(vec![3]) };
+    text_len(text, &black_box(1)) + name[0]
+}
 pub fn miri_outlives_ub() -> u8 {
     let mut byte = 1;
     let mut lease = Lease(&mut byte);
@@ -1000,10 +1017,13 @@ pub fn miri_write_between_ub() -> u8 {
     write_between(&mut first[0], &last[0]);
     second[0]
 }
+// Both addresses are multiples of 4, so `last` is not two bytes after `first`.
+#[repr(align(4))]
+struct Aligned(u8);
 pub fn miri_write_between_apart() -> u8 {
-    let (mut first, last) = (1, black_box(1));
-    write_between(&mut first, &last);
-    first
+    let (mut first, last) = (Aligned(1), Aligned(black_box(1)));
+    write_between(&mut first.0, &last.0);
+    first.0
 }
 pub fn miri_write_inside() -> u8 {
     let mut pair = [1, black_box(1)];
@@ -1190,7 +1210,9 @@ fn config(verbose: u64, offset: u8) -> LeanAllocation {
 /// The allocations that the pointers in `arg` point to.
 fn targets(arg: &LeanVal) -> Vec<u64> {
     match arg {
-        LeanVal::Ptr(ptr) | LeanVal::SlicePtr { ptr, .. } => ptr.alloc_id.into_iter().collect(),
+        LeanVal::Ptr(ptr) | LeanVal::SlicePtr { ptr, .. } | LeanVal::Vec { ptr, .. } => {
+            ptr.alloc_id.into_iter().collect()
+        }
         LeanVal::OptionVal(Some(arg)) | LeanVal::AdtVal { payload: arg, .. } => targets(arg),
         LeanVal::Tuple(args) => args.iter().flat_map(targets).collect(),
         _ => vec![],
@@ -1287,6 +1309,21 @@ fn run_end_tb_differential_probes_pass_live() {
     };
     let mut through = pair(3);
     through.args.insert(0, ptr_arg(Some(2), 1));
+    // `Text { name, data }`, whose bytes are in the allocations 3 and 4, and a
+    // reference to allocation 2.
+    let data = LeanVal::Vec {
+        ptr: LeanPtrVal { alloc_id: Some(4), offset_bytes: 0, width: LeanIntWidth::Isize },
+        cap: 1,
+        len: 1,
+    };
+    let moved = LeanQuery {
+        args: vec![LeanVal::Tuple(vec![slice_arg(Some(3), 0, 1), data]), first()],
+        caller_mem: vec![
+            allocation(2, 0, &[1], None),
+            allocation(3, 0, &[2], None),
+            allocation(4, 0, &[3], None),
+        ],
+    };
     // `List { start, len: 2 }` in allocation 6, with `start` pointing to
     // allocation 2.
     let list = |allocations: &[LeanAllocation]| {
@@ -1352,6 +1389,8 @@ fn run_end_tb_differential_probes_pass_live() {
         ("signed", "signed", with(&[2], None), Reads(1), Refused),
         ("from_pointer", "from_pointer", with(&[2], None), Reads(2), Refused),
         ("after_header", "after_header", pair(2), Reads(2), Refused),
+        // Or that the caller has nothing left of an argument.
+        ("text_len", "text_len", moved, Reads(5), Refused),
         // The entry domain has a caller whose `done` and `count` are the same
         // byte, where the 5 is not a `bool`.
         ("count", "count", with(&[2, 4], None), Reads(5), Returns),

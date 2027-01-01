@@ -52,6 +52,11 @@
 -- anneal-assumes pending edit tokens resolve in the held private version.
 -- anneal-assumes enabled steps for edit progress until the public return.
 -- anneal-assumes passive calls and nested worker helpers finish for progress.
+-- anneal-assumes multimap searches split ordered keys and members at the query.
+-- anneal-assumes builders encode appended pairs and report exact sizes.
+-- anneal-assumes tree edits realize their ordered splits behind live handles.
+-- anneal-assumes each retired subtree page is enumerated exactly once.
+-- anneal-assumes successful multimap edits fit validated sizes and counts.
 
 prelude
 import ModeSpec
@@ -67,6 +72,7 @@ import MutSpec
 import RelocSpec
 import TableApiSpec
 import ProgressSpec
+import MultiSetSpec
 
 namespace Ordered
 open Spec TreeFlow
@@ -329,6 +335,7 @@ structure Calls : Prop where
   resume : InsertRun.Resume.Law
   edits : MutCursor.Law
   updates : Edit.Law
+  multimap : TableProgress.Multi.Map.Law
 
 open Trusted.MirSemantics
 noncomputable def specs : SpecsV2 :=

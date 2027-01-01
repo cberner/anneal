@@ -58,7 +58,15 @@ def methods : List Method :=
     .multiNext, .inlineBack, .inlineNext, .extendLeaf, .buffered,
     .intoState, .taint, .cursorPoisoned, .editPoisoned, .rangePoisoned,
     .sound, .endRef, .endMut, .parkBound,
-    .collection, .newSubtree, .openMembers, .encodeFull, .fullKey, .newInline, .newLeafKeys]
+    .collection, .newSubtree, .openMembers, .encodeFull, .fullKey, .newInline, .newLeafKeys,
+    .groupReadIter, .groupReadRangeAll, .groupReadBounds, .makeGroupRange,
+    .groupWriteIter, .groupWriteRangeAll, .groupWriteBounds, .groupReadEmpty,
+    .groupReadLen, .groupWriteEmpty, .groupWriteLen, .groupRangeOwnedAll,
+    .makeOwnedGroupRange, .groupRangeOwnedPair, .groupRangeOwned, .groupGetOwned,
+    .groupGetInner, .groupRemoveInner, .groupInsertInner, .groupRemoveAll,
+    .retireGroup, .retireTree, .groupRemove, .groupInsert, .groupReadRangePair,
+    .groupReadRange, .groupReadGet, .groupWriteRangePair, .groupWriteRange,
+    .groupWriteGet]
 
 def Shared (xs : List Instance) :=
   xs.map Instance.method = methods ∧

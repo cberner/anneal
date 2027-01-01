@@ -36,6 +36,7 @@ def binary : Binary → Trusted.MirAst.BinOp
   | .lt => .lt
   | .gt => .gt
   | .ge => .ge
+  | .div => .div
 
 def expr : Expr → Native.Expr
   | .use x _ => .use (arg x)

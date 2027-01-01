@@ -2255,18 +2255,20 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, request: Value, unit: PackingU
         packing_request(dir, request, unit);
     let theorem = request["proof"]["theorem"].as_str().unwrap();
     let spec_name = request["proof"]["specification"].as_str().unwrap();
-    let mut args =
-        vec!["--child-timeout-secs", "3600", "--lean-memory-mb", "4800", "--export-lean-lib"];
     // Ordered.verify includes the controller and every supplementary
-    // operation. The inspector needs more than 128 MiB. With the mutable
-    // cursor laws, the export takes about 435 MiB. Allow 440 MiB for
-    // this fixture and keep other units on the defaults.
-    if matches!(unit, PackingUnit::Update(_)) {
+    // operation. Its inspector needs more than 128 MiB. With the public
+    // multimap laws, the audit can exceed 4800 MB and the checked export
+    // exceeds 440 MiB. Reserve extra space only for this fixture.
+    let ordered = matches!(unit, PackingUnit::Update(_));
+    let memory = if ordered { "5400" } else { "4800" };
+    let mut args =
+        vec!["--child-timeout-secs", "3600", "--lean-memory-mb", memory, "--export-lean-lib"];
+    if ordered {
         args.extend([
             "--max-inspector-output-bytes",
             "268435456",
             "--max-proof-export-bytes",
-            "461373440",
+            "503316480",
         ]);
     }
     eprintln!(

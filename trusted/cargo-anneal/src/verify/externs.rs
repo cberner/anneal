@@ -25,7 +25,7 @@ pub(super) const SCOPE_ERROR: &str =
     "--extern requires a selected library unit (--crate-type lib and --select or --instantiate)";
 
 /// Preserve the artifact format but keep host paths out of request identity.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ExternPin {
     pub(super) path: String,

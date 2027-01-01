@@ -1656,6 +1656,21 @@ class GuardMutationUnitTests(unittest.TestCase):
                 targets[name]["canonicalRoot"], f"Trusted.MirSemantics.{root}"
             )
 
+    def test_registers_the_audit_fixture_with_a_captured_baseline(self):
+        baseline = {
+            "module": "Captured.Baseline",
+            "role": "capture",
+            "isModule": False,
+        }
+        targets = self._boundary_target_requests()
+        self.assertIn(baseline, targets["target_baseline_root"]["modules"])
+        self.assertNotIn(baseline, targets["target_sanity"]["modules"])
+        # The auditor has to refuse this root for a run with a baseline.
+        self.assertEqual(
+            targets["target_baseline_root"]["canonicalRoot"],
+            "Trusted.MirSemantics.UnitTheorem",
+        )
+
     def test_run_extract_capture_passes_exclude_traits_and_cfg(self):
         # `--exclude-trait` and `--cfg` guards hand their arguments to the
         # mutated capture binary, after the scope-independent flags.

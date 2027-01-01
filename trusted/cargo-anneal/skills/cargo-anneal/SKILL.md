@@ -123,6 +123,15 @@ Output and diagnostic flags:
 
 Other entrypoints:
 - Cargo packages: `cargo anneal verify --manifest-path path/to/Cargo.toml --proof-dir path/to/proofs [--exclude-trait <trait> ...] [--no-default-features] [--features <list>] [--all-features]`
+- Two revisions of a package: add `--baseline-manifest-path
+  <other>/Cargo.toml`, for example of a `git worktree` at an older commit, or
+  `"baseline": {"compilation": {...}}` in a request. The runner captures both
+  with the same selection, target, CPU features, panic strategy, overflow
+  checks and `externs`. Each revision keeps its own `cfg`, `env`, edition and
+  crate type, and the result says which of them differ. `Spec.specs` takes the
+  program of the baseline as an argument, so it can state that a function takes
+  the place of the same function in the other revision (`ReplacesV2`, Profile v2
+  only). The receipt records the source digests of the baseline in `baseline`.
 - Build systems with explicit inputs: `cargo anneal verify rustc <crate_root> --crate-name <name> [--exclude-trait <trait> ...] [--env KEY=VALUE ...] --spec-file <Mod>=<path> --proof-file <Mod>=<path> ...`
 - Multi-unit batch runs: `cargo anneal verify --batch path/to/manifest.json`
   (with optional `--batch-jobs <k>`) verifies multiple request units in one
@@ -153,8 +162,12 @@ complete runnable `v1` or `v2` example). On `init`, pass `--profile v2`
 emits MIR Profile v2. That starter first tries the automatic safety checker
 `Anneal.AutoV2`, so it passes as it is if the checker supports every captured
 body. Pass `--replace <original> <replacement>` instead for a specification that
-one function can take the place of another (`ReplacesV2`). Its proof passes as
-it is if `Anneal.EquivV2` can match the two functions. Both checkers support
+one function can take the place of another (`ReplacesV2`), or
+`--baseline-manifest-path <other>/Cargo.toml --select <function>` for one that
+compares the function with another revision of the package. The proof passes as
+it is if `Anneal.EquivV2` can match the two functions. For an instance of a
+generic function, select its full path here, such as `m::S::<m::T>::f`, and pass
+`--instantiate` instead of `--select` to `verify`. Both checkers support
 only little-endian targets with the data layout of `x86_64`, and `verify`
 refuses them for any other target. Save standalone
 files in a temporary directory to test your environment; it proves termination

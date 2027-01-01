@@ -74,13 +74,26 @@ identity keys. It covers every valid input and caller memory. Where the original
 panics or runs forever, it only requires that the replacement is safe: no
 undefined behavior, and no dangling reference for the caller. If the claim also
 holds in the other direction, then the replacement does not return there, but it
-can still run forever or panic in another way. The signature must not contain
-trait objects, function pointers, function items, cells, atomics, a `Formatter`
-or a struct that a stub contract keeps opaque. No function of the programs may
-cast an integer to a pointer. Rust's aliasing rules are not part of the claim.
-`cargo anneal init --replace <original> <replacement>` writes this
+can still run forever or panic in another way. Both functions need the same
+parameter types, return type and calling convention. Each of these types must be
+one that the model admits for any local (`isSupportedV2LocalTy`). It must not
+contain trait objects, function pointers, function items, cells, atomics, a
+`Formatter` or a struct that a stub contract keeps opaque. No function of the
+programs may cast an integer to a pointer. Rust's aliasing rules are not part of
+the claim. `cargo anneal init --replace <original> <replacement>` writes this
 specification. The receipt lists in `audit.replacements` each conjunct of the
 property that is a claim about the captured programs.
+
+To compare a function with an older revision of the crate, declare
+`def specs (baseline : Program) : SpecsV2` and state
+`ReplacesV2 baseline "<function>" p "<function>"`. The run needs the other
+revision (`--baseline-manifest-path`). It captures both for the same target and
+CPU features, with the same overflow checks and panic strategy, because the
+claim holds only for such programs. The receipt binds the sources of both.
+`cargo anneal init --baseline-manifest-path <other>/Cargo.toml --select
+<function>` writes this specification. The claim compares the types of the
+signature without the names of fields and variants, so review the change if a
+revision defines one of these types differently.
 
 Check **client sufficiency** before freezing the spec:
 - Identify real caller expectations (tests, callers, or downstream invariants).

@@ -15,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod baseline;
 pub mod cartridges;
 pub mod checker_machine;
 pub mod digest;

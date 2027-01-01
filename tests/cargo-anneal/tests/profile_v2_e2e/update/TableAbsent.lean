@@ -34,7 +34,7 @@ theorem absentKey (feed : Feed.Absent fixed c cmp del (Output fixed c cmp))
     (law : Machine.Miss fixed c cmp del (Output fixed c cmp))
     (contract : db.Contract c) (ok : Ready db c ⟨x, d, h, some t, sum⟩)
     (typed : Point.typed fixed k) (gone : lookup k t.rows = none) :
-    Executes fixed c cmp pick ins del db ⟨x, d, h, some t, sum⟩ f k none := by
+    Planned fixed c cmp pick ins del db ⟨x, d, h, some t, sum⟩ f k none := by
   obtain ⟨p, q, ret, _, noWrites, calls, launch⟩ :=
     law τ db x d contract ok.live h t f k sum (ok.start rfl).1 typed gone
   obtain ⟨path, trace, _, seen⟩ :=

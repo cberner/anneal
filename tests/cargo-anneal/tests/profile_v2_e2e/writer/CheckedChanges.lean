@@ -24,7 +24,7 @@ open WriterPage (page)
 example : Covers true c compareWords TableExample.start Miss.key none
     Miss.schedule Miss.test (Hit.history Hit.held) Hit.supply 3600 := by
   obtain ⟨gone, out, n, invoked, _, seen, _⟩ := Miss.fromService
-  refine covered ⟨Miss.schedule, none⟩ (EmptyEdit.tables.1 base)
+  refine covered ⟨Miss.schedule, none⟩ (laws.1 base)
     (Direct.Example.Pages.validBackend true) TableExample.ready
     ⟨fun _ => rfl, fun found => False.elim (found gone)⟩
     (fun _ h => Or.inl ⟨⟨rfl, Nat.le_refl 3⟩, h⟩)
@@ -55,7 +55,7 @@ private theorem fits : Table.Space true c compareWords Hit.pick backend
 
 example : Covers true c compareWords TableExample.start Hit.key (some Replace.value)
     Replace.plan.q Replace.test Replace.history Hit.supply 6040 := by
-  refine covered Replace.plan (EmptyEdit.tables.1 base)
+  refine covered Replace.plan (laws.1 base)
     (Direct.Example.Pages.validBackend true) TableExample.ready fits
     (fun _ h => Replace.submit _ h) Replace.valid rfl ?_
     ⟨6040, _, Replace.exercise.1, Replace.exercisePlan.2.2.1.2.2.2⟩
@@ -69,7 +69,7 @@ example : Covers true c compareWords TableExample.start Hit.key (some Replace.va
 example : Covers true c compareWords Last.initial (FirstInsert.key true) none
     Last.schedule Last.test Last.history Hit.supply 3600 := by
   obtain ⟨_, _, ⟨n, run⟩, _, _, _, _, _, due, _⟩ := Last.verified
-  refine covered ⟨Last.schedule, some .empty⟩ (EmptyEdit.tables.1 base)
+  refine covered ⟨Last.schedule, some .empty⟩ (laws.1 base)
     (Direct.Example.Pages.validBackend true) Last.ready Last.room
     (fun _ h => Or.inr (Last.submit _ ⟨⟨_, some .empty⟩, rfl, h⟩))
     ⟨.ordinary, rfl, rfl, rfl, Last.prepared.physical⟩ rfl ?_

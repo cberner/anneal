@@ -70,15 +70,15 @@ theorem statementAt {n} (rules : Statements e) (pos : Position e id pc i n x)
       exact False.elim (Nat.lt_irrefl _ lt)
 
 theorem haveBlock (rules : Statements e)
-    (run : Run e h (.done (.returned out)) x)
+    (move : (∀ o, e.tick x ≠ .done (.returned o)) → ∃ y, Next e h x y)
     (here : Here e id pc 0 x) : ∃ n, Position e id pc 0 n x := by
   cases rules.found _ _ _ here with
   | inl yes => exact yes
   | inr fault =>
-    cases run with
-    | stop terminal => rw [fault] at terminal; cases terminal
-    | more edge _ => rw [fault] at edge; cases edge
-    | leaf call _ _ =>
+    obtain ⟨y, edge⟩ := move (by intro o done; rw [fault] at done; cases done)
+    cases edge with
+    | tick go => rw [fault] at go; cases go
+    | external call _ =>
       obtain ⟨f, b, bb, _, _, _, active, _, body, block, _⟩ := call
       have witness := here
       obtain ⟨_, frame, _, _, loc, _⟩ := witness

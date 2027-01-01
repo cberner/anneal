@@ -245,7 +245,7 @@ pub(crate) fn disclose(root: &str, source: &str, notes: &mut BTreeSet<String>) -
             include(include_str!("update/UpdateCheckSpec.lean"), 64, Some(&EDITS));
             include(include_str!("cursor/ScanSpec.lean"), 13, Some(&RANGE));
             include(include_str!("relocate/RelocSpec.lean"), 22, Some(&RELOCATE));
-            include(source, 43, Some(&TABLE_READS));
+            include(source, 46, Some(&TABLE_READS));
             for &(_, path) in INSERT_RUN.calls {
                 notes.insert(format!("the insert run contract for {path}"));
             }
@@ -850,6 +850,7 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         GapCodeSpec,
         GapSpec,
         ResumeSpec,
+        MapEditSpec,
         OrderedSpec
     );
     modules!(add, "proof", "ordered", TableReadCode, TableMetadata, TableReadLaws);
@@ -971,6 +972,8 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
     modules!(add, "proof", "ordered", GapCalls, GapReject, GapOrder, GapClient, GapHistory);
     modules!(add, "proof", "ordered", ResumeCut, ResumeProof, ResumeClient);
     modules!(add, "proof", "ordered", ModeProof, ModeClient);
+    modules!(add, "proof", "ordered", MapEditRows, MapEditResult, MapEditSteps);
+    modules!(add, "proof", "ordered", MapEditProgress, MapEdits);
     modules!(add, "proof", "ordered", OrderedClient, OrderedLaws, OrderedKeys, OrderedVerify);
 }
 
@@ -2652,6 +2655,17 @@ impl Scope {
         batch from the frame observations. At each successful terminal state \
         identify the held version, publication count and result slot, even \
         if the local rules supply no slot reader. \
+        Ordered.Edit.Native uses these same local rules. Pending edit tokens \
+        must resolve in the held private version. Recover the exact history \
+        prefix and the live old value. Ordered.Edit.Checked obtains the live \
+        read from the finite check. Both routes use the original receiver's \
+        header and the released store for length and point reads. Every M2 \
+        decoding of that root gives the same tree and preserves both ordered \
+        sides of the edited key. Ordered.Edit.Completes characterizes the \
+        public return for a fixed handler. Require enabled machine steps \
+        and terminating passive calls and recursive helpers below the \
+        worker for progress. Derive completion of the forwarding calls \
+        and worker. Every successful invocation supplies these conditions. \
         Table.ByVersions starts the worker at version zero. It requires that \
         worker transitions identify their private versions and that ordinary \
         calls honor each primitive root operation. It derives the matching \
@@ -3022,6 +3036,9 @@ fn ordered_disclosures_cover_each_specification() {
     // The CLI reads the specification header, independently of the
     // supplementary contract summary checked below.
     for assumption in [
+        "-- anneal-assumes pending edit tokens resolve in the held private version.",
+        "-- anneal-assumes enabled steps for edit progress until the public return.",
+        "-- anneal-assumes passive calls and nested worker helpers finish for progress.",
         "-- anneal-assumes the open read-only table shares its tree's transaction.",
         "-- anneal-assumes public get uses reflexive Borrow on u64 or byte slices.",
         "-- anneal-assumes mutable table loans preserve the root and cursor state.",
@@ -3137,6 +3154,11 @@ fn ordered_disclosures_cover_each_specification() {
         "Table.ByHistory requires local checks on every permitted reply",
         "reads private versions at worker transfers",
         "if the local rules supply no slot reader",
+        "Ordered.Edit.Native uses these same local rules",
+        "Ordered.Edit.Checked obtains the live read from the finite check",
+        "preserves both ordered sides of the edited key",
+        "Ordered.Edit.Completes characterizes the public return for a fixed handler",
+        "terminating passive calls and recursive helpers below the worker",
         "cover every permitted reply before selecting a run",
         "Table.Readback identifies the live bytes",
         "agreement on the entire page",
@@ -4093,6 +4115,12 @@ receipt_rejections! {
         "writable handles resolve to page numbers and live images.";
     retained_controller_pair_requires_held_image("ABI clients read pending guards") =>
         "ABI clients read pending guards in the held private version.";
+    retained_pair_requires_edit_lease("pending edit tokens") =>
+        "pending edit tokens resolve in the held private version.";
+    retained_pair_requires_enabled_edit_steps("enabled steps for edit progress") =>
+        "enabled steps for edit progress until the public return.";
+    retained_pair_requires_helper_progress("passive calls and nested worker helpers") =>
+        "passive calls and nested worker helpers finish for progress.";
     retained_controller_pair_checks_history_replies("Table.ByHistory requires") =>
         "Table.ByHistory requires local checks on all service replies.";
     retained_controller_pair_checks_history_version("Table.ByHistory reads") =>
@@ -4476,6 +4504,38 @@ receipt_rejections! {
         "missing FaultRouteSpec declaration TableProgress.Fault.Law";
     retained_pair_requires_progress_fault_mutations("TableProgress.Mutations") =>
         "missing ProgressSpec declaration TableProgress.Mutations";
+    retained_pair_requires_edit_conserved("Ordered.Edit.Conserved") =>
+        "missing MapEditSpec declaration Ordered.Edit.Conserved";
+    retained_pair_requires_edit_length("Ordered.Edit.Length") =>
+        "missing MapEditSpec declaration Ordered.Edit.Length";
+    retained_pair_requires_edit_published("Ordered.Edit.Published") =>
+        "missing MapEditSpec declaration Ordered.Edit.Published";
+    retained_pair_requires_edit_result("Ordered.Edit.Result") =>
+        "missing MapEditSpec declaration Ordered.Edit.Result";
+    retained_pair_requires_edit_leased("Ordered.Edit.Leased") =>
+        "missing MapEditSpec declaration Ordered.Edit.Leased";
+    retained_pair_requires_edit_through("Ordered.Edit.through") =>
+        "missing MapEditSpec declaration Ordered.Edit.through";
+    retained_pair_requires_edit_native("Ordered.Edit.Native") =>
+        "missing MapEditSpec declaration Ordered.Edit.Native";
+    retained_pair_requires_edit_enabled("Ordered.Edit.Enabled") =>
+        "missing MapEditSpec declaration Ordered.Edit.Enabled";
+    retained_pair_requires_edit_below("Ordered.Edit.Below") =>
+        "missing MapEditSpec declaration Ordered.Edit.Below";
+    retained_pair_requires_edit_passive("Ordered.Edit.Passive") =>
+        "missing MapEditSpec declaration Ordered.Edit.Passive";
+    retained_pair_requires_edit_method("Ordered.Edit.method") =>
+        "missing MapEditSpec declaration Ordered.Edit.method";
+    retained_pair_requires_edit_available("Ordered.Edit.Available") =>
+        "missing MapEditSpec declaration Ordered.Edit.Available";
+    retained_pair_requires_edit_completes("Ordered.Edit.Completes") =>
+        "missing MapEditSpec declaration Ordered.Edit.Completes";
+    retained_pair_requires_edit_checked("Ordered.Edit.Checked") =>
+        "missing MapEditSpec declaration Ordered.Edit.Checked";
+    retained_pair_requires_edit_edits("Ordered.Edit.Edits") =>
+        "missing MapEditSpec declaration Ordered.Edit.Edits";
+    retained_pair_requires_edit_law("Ordered.Edit.Law") =>
+        "missing MapEditSpec declaration Ordered.Edit.Law";
     retained_pair_requires_progress_summary_calls("Ordered.Calls") =>
         "missing OrderedSpec declaration Ordered.Calls";
     retained_pair_requires_progress_multi_opening("TableProgress.Multi.Opening") =>

@@ -66,13 +66,27 @@ private theorem track {n} (bounds : Stack.Sound e)
       · cases got
     · cases got
 
-theorem shapeOf (steps : Statements e) (bounds : Stack.Sound e)
-    (future : ∀ {x}, Past e h start x → Run e h (.done (.returned out)) x) :
-    Shape e h start := by
+-- A reachable block needs only a next step at a nonterminal state.
+-- No terminating suffix is needed to recover its statement list.
+theorem shapeAt (steps : Statements e) (bounds : Stack.Sound e)
+    (move : ∀ x, Past e h start x → (∀ o, e.tick x ≠ .done (.returned o)) →
+      ∃ y, Next e h x y) : Shape e h start := by
   refine ⟨fun _ _ _ => ended bounds, fun _ _ _ => moved bounds,
     ?_, fun _ _ _ _ _ _ pos lt => statementAt steps pos lt⟩
   intro id pc y p here
-  exact haveBlock steps (future p) here
+  exact haveBlock steps (move y p) here
+
+theorem advances (run : Run e h (.done (.returned out)) x)
+    (live : ∀ o, e.tick x ≠ .done (.returned o)) : ∃ y, Next e h x y := by
+  cases run with
+  | stop terminal => exact False.elim (live _ terminal)
+  | more go _ => exact ⟨_, .tick go⟩
+  | leaf call reply _ => exact ⟨_, .external call reply⟩
+
+theorem shapeOf (steps : Statements e) (bounds : Stack.Sound e)
+    (future : ∀ {x}, Past e h start x → Run e h (.done (.returned out)) x) :
+    Shape e h start :=
+  shapeAt steps bounds fun _ p => advances (future p)
 
 theorem depthLaw (steps : Statements e) (bounds : Stack.Sound e) : DepthLaw e := by
   intro reply n x out got

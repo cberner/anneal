@@ -96,7 +96,7 @@ open Hit (c)
 example :
     Covers true c compareWords start key (some value) plan.q test history feed budget := by
   obtain ⟨out, n, run, _, _, _, _, seen, _⟩ := exercisePlan
-  refine covered plan (EmptyEdit.tables.1 Hit.base)
+  refine covered plan (laws.1 Hit.base)
     (Direct.Example.Pages.validBackend true) current room
     (fun _ h => submit _ h) ⟨?_, rfl, rfl, rfl, valid⟩ rfl ?_
     ⟨n+0, out, run 0, seen.2.2.2⟩
@@ -120,7 +120,7 @@ open SplitEdit (key)
 example :
     Covers true c compareWords start key none plan.q test history supply budget := by
   obtain ⟨out, n, run, _, _, _, _, seen, _⟩ := exercisePlan
-  refine covered plan (EmptyEdit.tables.1 Hit.base)
+  refine covered plan (laws.1 Hit.base)
     (Direct.Example.Pages.validBackend true) current room
     (fun _ h => Or.inr (submit _ ⟨plan, selected, h⟩))
     ⟨?_, rfl, rfl, rfl, valid⟩ rfl ?_

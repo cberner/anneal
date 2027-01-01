@@ -27,7 +27,7 @@ theorem remove (feed : Feed.Removes fixed c cmp pick del (Output fixed c cmp))
     (contract : db.Contract c) (ok : Ready db c ⟨x, d, h, some t, sum⟩)
     (typed : Point.typed fixed k) (hit : lookup k t.rows ≠ none)
     (room : Feed.reserveDelete f pick d (db.read x) c cmp h t.root k) :
-    Executes fixed c cmp pick ins del db ⟨x, d, h, some t, sum⟩ f k none := by
+    Planned fixed c cmp pick ins del db ⟨x, d, h, some t, sum⟩ f k none := by
   obtain ⟨base, limits⟩ := ok.start rfl
   obtain ⟨job, path, grant, route, rootPage, ready, obs⟩ :=
     feed τ db x d contract ok.live h t f k sum base typed limits hit room

@@ -49,10 +49,14 @@
 -- anneal-assumes reborrowed writes reach the following service transition.
 -- anneal-assumes page locks succeed and page iterators visit each item once.
 -- anneal-assumes codec, storage and primitive page grants terminate.
+-- anneal-assumes pending edit tokens resolve in the held private version.
+-- anneal-assumes enabled steps for edit progress until the public return.
+-- anneal-assumes passive calls and nested worker helpers finish for progress.
 
 prelude
 import ModeSpec
 import UpdateCheckSpec
+import MapEditSpec
 import ScanSpec
 import TypedRangeSpec
 import TableReadSpec
@@ -324,6 +328,7 @@ structure Calls : Prop where
   insertRun : InsertRun.Law
   resume : InsertRun.Resume.Law
   edits : MutCursor.Law
+  updates : Edit.Law
 
 open Trusted.MirSemantics
 noncomputable def specs : SpecsV2 :=

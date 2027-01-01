@@ -60,13 +60,24 @@ theorem plans (h : Machine.Driven) : Plan.Law :=
     Plan.checks (ByteKeys.total { c with keyWidth := none, valueWidth := none })
       (h.2 c)⟩
 
+def Table.Issued :=
+  (∀ c, Table.Plans true (Direct.words c) Spec.compareWords (fun a _ => a)
+    Direct.Calls.insertWord Direct.Calls.deleteWord) ∧
+  ∀ c, Table.Plans false (Direct.slices c) Spec.compareBytes (Spec.byteSeparator none)
+    Direct.Calls.insertBytes Direct.Calls.deleteBytes
+
+theorem issued (proof : Production) (runs : Native) (h : Machine.Driven) :
+    Table.Issued :=
+  let bodies := proof.1.2.2.2.2
+  ⟨fun c => Table.plans (Reach.againFirst (bodies c).1.2.2.1)
+    ((runs.1 c _ (fun _ _ _ _ _ _ _ _ _ x => x)).1.2.2.2) (h.1 c),
+   fun c => Table.plans (Reach.againFirst (bodies c).2.2.2.1)
+    ((runs.2 c _ (fun _ _ _ _ _ _ _ _ _ x => x)).1.2.2.2) (h.2 c)⟩
+
 theorem tables (proof : Production) (runs : Native) (h : Machine.Driven) :
     Table.Law :=
-  let bodies := proof.1.2.2.2.2
-  ⟨fun c => Table.edits (Reach.againFirst (bodies c).1.2.2.1)
-    ((runs.1 c _ (fun _ _ _ _ _ _ _ _ _ x => x)).1.2.2.2) (h.1 c),
-   fun c => Table.edits (Reach.againFirst (bodies c).2.2.2.1)
-    ((runs.2 c _ (fun _ _ _ _ _ _ _ _ _ x => x)).1.2.2.2) (h.2 c)⟩
+  let ready := issued proof runs h
+  ⟨fun c => (ready.1 c).edits, fun c => (ready.2 c).edits⟩
 
 theorem verify : UnitTheoremV2 ⟨Captured.program, specs⟩ := by
   let ⟨scope, width, profile, present, entry, unique, safe, direct⟩ := Direct.verify

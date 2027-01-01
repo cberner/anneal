@@ -63,16 +63,17 @@ theorem terminal (bodies : Header.Ready e a.service fixed q)
   rw [← count]
   exact ⟨paid, same⟩
 
--- Recover the two public continuations from the actual successful
--- return. The state property reaches the final pop via retained.
-theorem exiting {m : Call.Method} {out : Out}
+-- Follow the two public continuations using the given sources of
+-- machine steps and helper returns. Carry the exact private version
+-- and count through the final pop.
+theorem exiting {m : Call.Method} {helper : σ → Prop}
     (bodies : Header.Ready e a.service m.fixed q)
     (all : Publications.Complete q)
     (explains : Explains m.fixed m.config k q d)
     (law : Physical.Law m.fixed m.config k q d) (pub : a.published = charges q pos)
     (valid : h.Valid db)
     (plan : Projected m b init q) (ends : ReturnBlocks.Checked e id m b)
-    (run : Execution e a.service x out)
+    (run : Caller.Route e a.service x id m helper)
     (here : Current e a.service x id 0 x)
     (localABI : Local k d e a db h pos id m b init q x) :
     ∃ z v cell, AtExit e a id x z v cell ∧
@@ -89,9 +90,10 @@ theorem exiting {m : Call.Method} {out : Out}
     (inner := active e a x m.outer.target m m.inner
       (CalledFrom e a id m m.outer (fun y => y = x)))
     executed es ds start
-    (wrap run (WrapperStore.Kept.complete outer ends.outer) (fun _ h => ⟨.first h.1, h.2⟩))
-    (wrap run (inner.complete ends.inner) (fun _ h => ⟨.first h.1, h.2⟩))
-    (Caller.work run body)
+    (wrap run.steps run.outer (WrapperStore.Kept.complete outer ends.outer)
+      (fun _ h => ⟨.first h.1, h.2⟩))
+    (wrap run.steps run.inner (inner.complete ends.inner) (fun _ h => ⟨.first h.1, h.2⟩))
+    (Caller.work run.steps run.worker body)
     (top.restrict (fun _ _ _ _ live => live.1))
     (mid.restrict (fun _ _ _ _ live => live.1))
     (fun _ live => initial bodies all law pub valid work live.1)

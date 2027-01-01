@@ -104,7 +104,47 @@ theorem segment (w : Execution e h start out) (p : Past e h start x)
     exact ⟨_, _, .more edge up tail⟩
   | inr level => exact ⟨_, _, .stop edge level.symm⟩
 
-private theorem rest (w : Execution e h start out) {n : Nat}
+end Execution
+
+-- To construct a public return, request only the next step and
+-- the first return from each helper. The latter needs evidence
+-- specific to the call site. The nested mutation is never a helper
+-- of its two forwarding wrappers.
+structure Guide (e : Engine σ) (h : Service σ) (start : σ)
+    (helper : σ → Prop) : Prop where
+  shape : Shape e h start
+  next : ∀ {x}, Past e h start x → ∀ {rule}, Moves e h x rule →
+    ∃ y, Next e h x y ∧ rule y
+  segment : ∀ {x}, Past e h start x → 0 < e.depth x → Stays e h x →
+    helper x → ∃ y path, Segment e h (e.depth x) x y path
+
+def SideCalls (e : Engine σ) (h : Service σ) (start : σ) (helper : σ → Prop)
+    (id : Nat) (l : Call.Layer) :=
+  ∀ pc s t name args dst j y z,
+    step l.body pc s = some (t, .invoke name args dst j) →
+    name ≠ l.target → Lead e id pc 0 y z → Past e h start z → helper z
+
+structure Route (e : Engine σ) (h : Service σ) (start : σ) (id : Nat)
+    (m : Call.Method) (helper : σ → Prop) : Prop where
+  steps : Guide e h start helper
+  outer : SideCalls e h start helper id m.outer
+  inner : SideCalls e h start helper m.outer.target m.inner
+  worker : ∀ pc y z, Lead e m.inner.target pc 0 y z → Past e h start z → helper z
+
+-- A known successful suffix already pays for every such segment.
+-- This direction works even for a restricted service relation.
+theorem Execution.route (w : Execution e h start out) (id : Nat) (m : Call.Method) :
+    Route e h start id m (fun _ => True) :=
+  ⟨⟨w.shape, fun {_} p {_} moves => w.next p moves,
+      fun {_} p pos act _ => w.segment p pos act⟩,
+    fun _ _ _ _ _ _ _ _ _ _ _ _ _ => True.intro,
+    fun _ _ _ _ _ _ _ _ _ _ _ _ _ => True.intro, fun _ _ _ _ _ => True.intro⟩
+
+namespace Guide
+
+variable {helper : σ → Prop}
+
+private theorem rest (w : Guide e h start helper) {n : Nat}
     (past : Past e h start x) (atPC : Position e id pc i (i+n) x) :
     ∃ z, Lead e id pc i x z := by
   induction n generalizing i x with
@@ -119,7 +159,7 @@ private theorem rest (w : Execution e h start out) {n : Nat}
     obtain ⟨z, path⟩ := ih (.step past edge) nextPC
     exact ⟨z, .more atPC.1 tick depth.symm path⟩
 
-theorem leading (w : Execution e h start out) (cur : Current e h start id pc x) :
+theorem leading (w : Guide e h start helper) (cur : Current e h start id pc x) :
     ∃ z, Lead e id pc 0 x z ∧ Past e h start z ∧ 0 < e.depth z := by
   obtain ⟨n, first⟩ := w.shape.block _ _ _ cur.1 cur.2.2
   rw [← Nat.zero_add n] at first
@@ -127,5 +167,5 @@ theorem leading (w : Execution e h start out) (cur : Current e h start id pc x) 
   have pre := path.reach h
   exact ⟨z, path, cur.1.follow pre.1, pre.2.symm ▸ cur.2.1⟩
 
-end Execution
+end Guide
 end Update.Machine.Caller

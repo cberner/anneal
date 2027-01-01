@@ -28,7 +28,7 @@ variable {fixed : Bool} {c : Config} {cmp : Compare} {pick : Separator}
 theorem empty (law : RemoveEmpty fixed c del (Output fixed c cmp))
     (contract : db.Contract c) (ok : Ready db c ⟨x, d, 0, none, sum⟩)
     (typed : Point.typed fixed k) :
-    Executes fixed c cmp pick ins del db ⟨x, d, 0, none, sum⟩ f k none := by
+    Planned fixed c cmp pick ins del db ⟨x, d, 0, none, sum⟩ f k none := by
   obtain ⟨q, noWrites, calls, launch⟩ := law τ db x k typed
   cases Plan.straight noWrites calls
   have complete := Publications.idle
@@ -45,7 +45,7 @@ theorem create (law : Machine.Create fixed c ins (Output fixed c cmp))
     (first : Reach.AfterFirst c)
     (contract : db.Contract c) (ok : Ready db c ⟨x, d, 0, none, sum⟩)
     (space : Space fixed c cmp pick db ⟨x, d, 0, none, sum⟩ f k (some v)) :
-    Executes fixed c cmp pick ins del db ⟨x, d, 0, none, sum⟩ f k (some v) := by
+    Planned fixed c cmp pick ins del db ⟨x, d, 0, none, sum⟩ f k (some v) := by
   let g := f.reserve 0 (leafSize c [(k, v)])
   obtain ⟨size, store⟩ := space
   obtain ⟨q, sub, top, ⟨es, ds, log, effect⟩, launch⟩ :=

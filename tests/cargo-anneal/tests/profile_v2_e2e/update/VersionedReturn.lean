@@ -31,7 +31,7 @@ variable {fixed : Bool} {k : Bytes} {d : Subcall}
     {es : List Event} {ds : List Data} {x : σ}
     {h : History τ} {pos : σ → Nat}
 
-private theorem machine (installed : Plan.Installed id e) :
+theorem machine (installed : Plan.Installed id e) :
     Rooted e id ∧ Statements e ∧ Stack.Sound e := by
   cases installed with
   | ordinary => exact ⟨initialSeq, sequentialSteps id, Stack.sequential id⟩
@@ -92,7 +92,8 @@ theorem observed {reader : Option (σ → Option Out)}
       | none => exact work
       | some src => exact finishWorker (ready src rfl) work
   obtain ⟨y, _, _, ⟨span, height, atEnd, ok, _, _⟩, held, zero, count⟩ :=
-    exiting (a := active) (pos := pos) bodies all explains law rfl valid plan ends run here obs
+    exiting (a := active) (pos := pos) bodies all explains law rfl valid plan ends
+      (run.route id m) here obs
   have finish : Machine.Complete e active id := Memory.finalStep
   obtain ⟨_, done, same, _, _⟩ := finish y (height.trans level) atEnd ok
   have eq : y = z := Restrict.exactEnd boundary path last span done

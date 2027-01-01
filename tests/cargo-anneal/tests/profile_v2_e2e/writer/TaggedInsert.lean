@@ -44,8 +44,8 @@ private theorem operation {σ : Type} (t : EditCheck.Case σ)
     w ?_ (Direct.Example.Pages.validBackend fixed) (fresh pages) ?_
     ?_ valid rfl ?_ ⟨3600, _, invoked, rfl⟩
   · cases fixed
-    · exact EmptyEdit.tables.2 cfg
-    · exact EmptyEdit.tables.1 cfg
+    · exact CheckedCalls.laws.2 cfg
+    · exact CheckedCalls.laws.1 cfg
   · cases fixed <;> exact ⟨sizes, space⟩
   · intro post h
     cases fixed <;> exact h
@@ -90,7 +90,7 @@ private theorem agreement
   have tb := operation fixed (test fixed)
     ⟨.tagged, rfl, rfl, rfl, ready.physical⟩ checked returned.2.2.1
   refine ⟨actual, returned, callsAt, checked, seq, tb, ?_⟩
-  obtain ⟨out, _, _, unique, paid, _, _, _, _, result⟩ := tb
+  obtain ⟨out, _, _, unique, paid, _, _, _, _, result, _⟩ := tb
   have eq := unique 3600 _ returned.2.2.1
   subst out
   refine ⟨paid, rfl, ?_, ?_, result⟩

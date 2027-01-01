@@ -167,6 +167,16 @@ private theorem byRoot {task : Descent.Subcall}
     (Descent.Versioned.finished (m := Call.cut fixed c s.header k)
       (a := i.adapter) ready seen)
 
+-- Keep the installed controller and its constructor events for
+-- the progress proof. The public table result alone can forget
+-- them, but starting a run needs the same issued schedule again.
+def Planned (fixed : Bool) (c : Config) (cmp : Compare) (pick : Separator)
+    (ins del : Direct.Instance) (db : Direct.Backend τ) (s : Snapshot τ)
+    (f : Feed.Supply) (k : Bytes) (v : Option Bytes) :=
+  Executes fixed c cmp pick ins del db s f k v ∧
+    ∀ q, Returns (respond fixed c cmp pick db s f k v) q →
+      Direct.Constructors (!fixed) q.events ∧ WorkerPlan fixed c ins del s k v q
+
 theorem withReturns {w : Plan.Work} (all : Publications.Complete w.q)
     (known : Direct.Constructors (!fixed) w.q.events)
     (plan : WorkerPlan fixed c ins del s k v w.q)
@@ -174,10 +184,16 @@ theorem withReturns {w : Plan.Work} (all : Publications.Complete w.q)
     (prepared : Prepared fixed c cmp pick db s f k v w.q)
     (issued : Returns (issue fixed c cmp pick db s f k v) w)
     (entryRule : FromEntry fixed c cmp ins del db s k v w.q) :
-    Executes fixed c cmp pick ins del db s f k v := by
+    Planned fixed c cmp pick ins del db s f k v := by
   have service := fromService all entryRule
   have call := service.run
-  refine ⟨w.q, fun post => issued (fun x => post x.q), all,
+  have reply : Returns (respond fixed c cmp pick db s f k v) w.q :=
+    fun post => issued (fun x => post x.q)
+  refine ⟨?_, fun q selected => by
+    have same : q = w.q := (selected (· = w.q)).mp ((reply _).mpr rfl)
+    subst q
+    exact ⟨known, plan⟩⟩
+  refine ⟨w.q, reply, all,
     ⟨⟨call, service⟩, fromCheck issued call⟩, ?_⟩
   obtain ⟨task, linked, law⟩ := data
   have history := Descent.Physical.replay law

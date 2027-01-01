@@ -27,7 +27,7 @@ theorem add (feed : Feed.Adds fixed c cmp pick ins (Output fixed c cmp))
     (law : Machine.Insert fixed c cmp pick ins (Output fixed c cmp))
     (contract : db.Contract c) (ok : Ready db c ⟨x, d, h, some t, sum⟩)
     (space : Space fixed c cmp pick db ⟨x, d, h, some t, sum⟩ f k (some v)) :
-    Executes fixed c cmp pick ins del db ⟨x, d, h, some t, sum⟩ f k (some v) := by
+    Planned fixed c cmp pick ins del db ⟨x, d, h, some t, sum⟩ f k (some v) := by
   obtain ⟨base, limits⟩ := ok.start rfl
   obtain ⟨size, room⟩ := space
   obtain ⟨path, grant, route, _, _, _, _, _, ready, obs⟩ :=

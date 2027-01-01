@@ -22,12 +22,24 @@ variable {fixed : Bool} {c : Config} {cmp : Compare} {pick : Separator}
     {x : τ} {d : Directory} {sum : BitVec 128} {h : Nat} {t : View}
     {k v : Bytes}
 
+def Plans (fixed : Bool) (c : Config) (cmp : Compare) (pick : Separator)
+    (ins del : Direct.Instance) :=
+  ∀ (τ : Type) (db : Direct.Backend τ), db.Contract c →
+    ∀ (s : Snapshot τ) (f : Feed.Supply) k value, Ready db c s →
+      Space fixed c cmp pick db s f k value →
+      Planned fixed c cmp pick ins del db s f k value
+
+theorem Plans.edits (proof : Plans fixed c cmp pick ins del) :
+    Edits fixed c cmp pick ins del :=
+  fun τ db contract s f k value ok space =>
+    (proof τ db contract s f k value ok space).1
+
 -- Decide which deletion theorem applies from the actual input rows.
 -- The service agreement itself makes no corresponding case assumption.
-theorem edits (first : Reach.AfterFirst c)
+theorem plans (first : Reach.AfterFirst c)
     (feed : Feed.Observed fixed c cmp pick ins del (Output fixed c cmp))
     (machine : Machine.Forward fixed c cmp pick ins del (Output fixed c cmp)) :
-    Edits fixed c cmp pick ins del := by
+    Plans fixed c cmp pick ins del := by
   intro τ db contract s f k value ok space
   obtain ⟨x, d, h, tree, sum⟩ := s
   cases tree with

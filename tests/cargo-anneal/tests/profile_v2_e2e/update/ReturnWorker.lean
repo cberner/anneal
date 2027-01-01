@@ -27,7 +27,8 @@ def working (e : Engine σ) (a : Adapter σ τ) (start : σ) (c : Config)
     Spent e a c id b init q input pc s es ds rs x ∧
       Current e a.service start id pc x
 
-theorem work (w : Execution e a.service start out)
+theorem work {helper : σ → Prop} (w : Guide e a.service start helper)
+    (side : ∀ pc y z, Lead e id pc 0 y z → Past e a.service start z → helper z)
     (abi : WorkerABI e a db c id b init q input) :
     Controller e a db c id b q (working e a start c id b init q input) := by
   constructor
@@ -35,7 +36,7 @@ theorem work (w : Execution e a.service start out)
     obtain ⟨z, pre, reached, pos⟩ := w.leading live.2
     obtain ⟨act, all⟩ :=
       abi.advance _ _ _ _ _ _ _ _ _ _ _ _ _ live.1 step take pre
-    obtain ⟨y, path, run⟩ := w.segment reached pos act
+    obtain ⟨y, path, run⟩ := w.segment reached pos act (side _ _ _ pre reached)
     obtain ⟨received, paid, head⟩ := all _ _ run
     have cross := run.reach
     exact ⟨z, y, path, _, pre, run, received, paid,
@@ -49,7 +50,9 @@ theorem derive (w : Execution e a.service start out)
     (localABI : Local e a db id m b init q start) :
     Started m init b q e a id db start := by
   obtain ⟨outer, inner, worker⟩ := localABI
-  refine ⟨_, _, _, ?_, wrap w outer ?_, wrap w inner ?_, work w worker⟩
+  have r := w.route id m
+  refine ⟨_, _, _, ?_, wrap r.steps r.outer outer ?_, wrap r.steps r.inner inner ?_,
+    work r.steps r.worker worker⟩
   · exact ⟨.first rfl, here⟩
   · exact fun _ h => ⟨.first h.1, h.2⟩
   · exact fun _ h => ⟨.first h.1, h.2⟩

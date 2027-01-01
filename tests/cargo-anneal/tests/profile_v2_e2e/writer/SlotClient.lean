@@ -161,18 +161,18 @@ noncomputable def measure (w : EditCheck.Worker σ) (m : Call.Method) (init : Re
     (Physical.windows w.t.fixed w.t.e a w.t.visible (w.t.visible y) 0 path).reverse,
     w.t.visible x, w.t.visible y, path.all (Payment.ordered w.t.visible))
 
-theorem measured {frames : List Blocks.Sample} {times : List (Nat × Nat)} {stop : Nat}
-    (ok : w.Prepared m db h)
-    (cert : check w m init reader = true)
+-- The descent trace is independent of how the public result is read.
+-- Share the frame and page evidence with the ordinary worker check.
+theorem sampled {frames : List Blocks.Sample} {times : List (Nat × Nat)} {stop : Nat}
     (seen : measure w m init h =
       some (frames, Blocks.read frames, (stop, stop) :: times, 0, stop, true))
     (ids : frames.map Blocks.Sample.id = d.frames.map (native w.t.fixed))
     (paid : Physical.Reads db w.t.c h
       (Blocks.rules w.t.fixed w.t.c k d) frames times) :
-    h.Valid db ∧
-    Versioned.Aligned k d w.t.e w.t.id m w.b init db h w.t.visible
-      (h.state 0) w.q (w.adapter h) w.t.pages w.t.f w.t.q (some reader) := by
-  apply checkedAt ok cert
+    ∃ x dst y path, Client.locate w m init = some (x, dst) ∧
+      w.t.trail (w.t.e.depth x) w.fuel x = some (y, path) ∧
+      Physical.Seen w.t.fixed w.t.c k d db h w.t.visible w.t.e
+        (w.journal h).abi x y path dst := by
   unfold measure at seen
   cases found : Client.locate w m init with
   | none => rw [found] at seen; cases seen
@@ -193,5 +193,18 @@ theorem measured {frames : List Blocks.Sample} {times : List (Nat × Nat)} {stop
       unfold Physical.Seen
       rw [timing, delivered, windows, zero, last]
       exact ⟨ids, rfl, rfl, up, _, rfl, paid⟩
+
+theorem measured {frames : List Blocks.Sample} {times : List (Nat × Nat)} {stop : Nat}
+    (ok : w.Prepared m db h)
+    (cert : check w m init reader = true)
+    (seen : measure w m init h =
+      some (frames, Blocks.read frames, (stop, stop) :: times, 0, stop, true))
+    (ids : frames.map Blocks.Sample.id = d.frames.map (native w.t.fixed))
+    (paid : Physical.Reads db w.t.c h
+      (Blocks.rules w.t.fixed w.t.c k d) frames times) :
+    h.Valid db ∧
+    Versioned.Aligned k d w.t.e w.t.id m w.b init db h w.t.visible
+      (h.state 0) w.q (w.adapter h) w.t.pages w.t.f w.t.q (some reader) :=
+  checkedAt ok cert (sampled seen ids paid)
 
 end Update.Descent.Versioned.Slot

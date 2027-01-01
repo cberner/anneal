@@ -27,7 +27,8 @@ def nested (e : Engine σ) (a : Adapter σ τ) (start : σ) (id : Nat)
     (m : Call.Method) (l : Call.Layer) (input : σ → Prop) (y : σ) :=
   CalledFrom e a id m l input y ∧ Current e a.service start l.target 0 y
 
-theorem wrap (w : Execution e a.service start out)
+theorem wrap {helper : σ → Prop} (w : Guide e a.service start helper)
+    (side : SideCalls e a.service start helper id l)
     (abi : FrameABI e a id m l input)
     {enter : σ → Prop} (lower : ∀ y, nested e a start id m l input y → enter y) :
     Wrapper e a id m l (active e a start id m l input) enter := by
@@ -43,6 +44,7 @@ theorem wrap (w : Execution e a.service start out)
     obtain ⟨⟨act, sent⟩, all⟩ :=
       abi.other _ _ _ _ _ _ _ _ _ _ _ _ live.1 step other call pre
     obtain ⟨y, path, run⟩ := w.segment reached pos act
+      (side _ _ _ _ _ _ _ _ _ step other pre reached)
     obtain ⟨reg, keep, head⟩ := all _ _ run
     have cross := run.reach
     exact ⟨z, y, path, pre, sent, run, reg, keep,

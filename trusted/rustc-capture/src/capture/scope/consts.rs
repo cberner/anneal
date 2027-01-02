@@ -215,8 +215,10 @@ pub(in crate::capture) fn const_ty_is_pure_value<'tcx>(
     }
 }
 
+/// Checks the value of the constant `def` of type `ty`.
 pub(in crate::capture) fn check_const_value_pure<'tcx>(
     tcx: TyCtxt<'tcx>,
+    def: LocalDefId,
     ty: ty::Ty<'tcx>,
     value: mir::ConstValue,
     context: &str,
@@ -259,7 +261,15 @@ pub(in crate::capture) fn check_const_value_pure<'tcx>(
                         extract::canonical_def_path(tcx, owner)
                     ));
                 }
-                Ok(())
+                // No captured body may read the constant, but another crate
+                // can.
+                let args = ty::GenericArgs::identity_for_item(tcx, def);
+                let constant = mir::Const::Unevaluated(
+                    mir::UnevaluatedConst::new(def.to_def_id(), args),
+                    ty,
+                );
+                extract::refuse_constant_of_other_sig(tcx, typing_env, instance, constant)
+                    .map_err(|reason| format!("{context}: {reason}"))
             } else {
                 Err(format!("{context}: provenance-bearing scalar constant is unsupported"))
             }
@@ -452,7 +462,7 @@ pub(in crate::capture) fn admit_const_item(
     let val = tcx
         .const_eval_poly(def.to_def_id())
         .map_err(|err| format!("{context}: constant failed CTFE: {err:?}"))?;
-    check_const_value_pure(tcx, ty, val, &context)
+    check_const_value_pure(tcx, def, ty, val, &context)
 }
 
 /// Admit pure scalar `AnonConst` items (literal/arithmetic array lengths,

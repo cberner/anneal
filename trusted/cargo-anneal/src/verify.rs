@@ -984,8 +984,13 @@ const CONCURRENT_MIR_V2_SEMANTICS_ASSUMPTION: &str = "\
     threads over shared caller memory under an operational ORC11 weak-memory \
     model with C++20 SeqCst rules and happens-before data-race detection, \
     Profile v2 sequential steps with no aliasing model (Stacked or Tree \
-    Borrows), raw pointers confined to UnsafeCell and atomic interiors, no \
-    trait-object or raw-pointer thread entry parameters, reference validity, \
+    Borrows) and no lifetimes, which are left to the borrow checker of the \
+    pinned rustc and its known defects (rust-lang/rust#84591, types \
+    under a `for<..>`, which it does not check to be well-formed, and bounds \
+    that a method takes from an associated type in its signature and that \
+    its callers do not prove), raw pointers \
+    confined to UnsafeCell and atomic interiors, no trait-object or \
+    raw-pointer thread entry parameters, reference validity, \
     cross-thread mutable-reference disjointness, and the Vec/Box unique \
     heap-ownership forest assumed of thread entry arguments, and no threads \
     outside the harness; Pass 2 correspondence against a reference \
@@ -1049,7 +1054,12 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     checked at its end, but only if the run uses a raw pointer, \
     slice::from_raw_parts, or a transmute to a type with references, Box, Vec \
     or function pointers; for other runs the claim relies on the borrow \
-    checker of the pinned rustc; a safe function that accesses memory through \
+    checker of the pinned rustc, which is known to accept some safe code that \
+    it should refuse (rust-lang/rust#84591, a trait method that relies on a \
+    lifetime bound of a type under a `for<..>`, which rustc does not check to be \
+    well-formed, and a method that takes a bound from an associated type in \
+    its signature which its callers do not prove); a safe function that \
+    accesses memory through \
     a raw pointer of its caller is refused, also if its module guarantees that \
     the pointer is valid; which bytes an unsafe function may use through raw \
     pointers of its caller is left to its contract; the lifetime of a \
@@ -1102,8 +1112,16 @@ const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     to point to memory that the caller can still use after the call; \
     its lifetime is not checked, nor is that of a reference that a \
     function returns; \
-    a claim does not cover the lifetimes in the signature of a function \
-    pointer that a function returns or stores; \
+    the model has no lifetimes, so that no reference is used after its \
+    lifetime has ended rests on the borrow checker of the pinned rustc, \
+    which is known to accept some safe code that breaks this \
+    (rust-lang/rust#84591, a trait method that relies on a lifetime \
+    bound of a type under a `for<..>`, which rustc does not check to be \
+    well-formed, and a method that takes a bound from an associated type in \
+    its signature which its callers do not prove; capture refuses only the \
+    functions as values that rely on \
+    a bound which a call through the value does not prove, as in \
+    rust-lang/rust#25860); \
     a claim does not cover the signature of a function pointer that a \
     function writes to the memory of its caller through a raw pointer; \
     raw-pointer arguments are assumed to carry provenance that \
@@ -12588,11 +12606,27 @@ mod tests {
     }
 
     #[test]
-    fn receipts_disclose_that_function_pointers_can_have_other_lifetimes() {
+    fn profile_v3_receipt_discloses_that_function_pointers_can_have_other_lifetimes() {
         let limit = "a claim does not cover the lifetimes in the signature of a function pointer \
                      that a function returns or stores";
-        for assumption in [PROFILE_V2_SEMANTICS_ASSUMPTION, PROFILE_V3_TB_SEMANTICS_ASSUMPTION] {
-            assert!(assumption.contains(limit), "{assumption}");
+        assert!(PROFILE_V3_TB_SEMANTICS_ASSUMPTION.contains(limit));
+    }
+
+    #[test]
+    fn receipts_disclose_known_defects_of_the_borrow_checker() {
+        for assumption in [
+            PROFILE_V2_SEMANTICS_ASSUMPTION,
+            PROFILE_V3_TB_SEMANTICS_ASSUMPTION,
+            CONCURRENT_MIR_V2_SEMANTICS_ASSUMPTION,
+        ] {
+            for limit in [
+                "the borrow checker of the pinned rustc",
+                "rust-lang/rust#84591",
+                "under a `for<..>`, which",
+                "an associated type in its signature",
+            ] {
+                assert!(assumption.contains(limit), "{limit}: {assumption}");
+            }
         }
     }
 

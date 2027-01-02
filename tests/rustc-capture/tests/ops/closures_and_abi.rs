@@ -1200,6 +1200,420 @@ pub fn selected(
     }
 }
 
+/// The lifetimes that a function pointer promises are those of its function. A
+/// `W<'a, 'b>` is only for a `'b` that outlives `'a`, and `longer` takes that
+/// for granted. In the first refused case, no `unsafe` is needed to call it
+/// without (rust-lang/rust#25860). In those with `hidden`, only an associated
+/// type implies the bound, so no type of a value of that function shows it. A
+/// pointer to `forever` or `both` can have a shorter lifetime in place of
+/// `'static` or `'a`, and MIR has erased these. See also
+/// `profile_v2_refuses_callables_with_hidden_bounds`.
+#[test]
+fn profile_v2_refuses_fn_pointers_with_other_lifetimes() {
+    const FUNCTIONS: &str = "\
+        use core::{marker::PhantomData, mem::transmute, ops::Deref};\n\
+        pub struct W<'a, 'b: 'a>(PhantomData<&'a ()>, PhantomData<&'b ()>);\n\
+        fn longer<'a, 'b>(_: W<'a, 'b>, x: &'b mut u8, _: &()) -> &'a mut u8 { x }\n\
+        fn hidden<'a, 'b>(x: (<&'a &'b u8 as Deref>::Target, &'a u8, &'b mut u8)) -> &'a mut u8 {\n\
+            x.2\n\
+        }\n\
+        fn apply<'b, F>(f: F, x: &'b mut u8) -> &'static mut u8\n\
+        where\n\
+            F: Fn((&'b u8, &'static u8, &'b mut u8)) -> &'static mut u8,\n\
+        {\n\
+            f((&0, &0, x))\n\
+        }\n\
+        pub trait Of<X> { type Out; }\n\
+        impl<X> Of<X> for () { type Out = u8; }\n\
+        fn hidden_by<'a, 'b, T: for<'x, 'y> Of<&'x &'y u8>>(\n\
+            x: (<T as Of<&'a &'b u8>>::Out, &'a u8, &'b mut u8),\n\
+        ) -> &'a mut u8 {\n\
+            x.2\n\
+        }\n\
+        pub struct Contra<'a, T: 'a>(PhantomData<fn(&'a ())>, PhantomData<T>);\n\
+        fn forever<'b>(_: Contra<'static, &'b ()>, x: &'b mut u8) -> &'static mut u8 { x }\n\
+        pub trait In<'c> { type Out; }\n\
+        impl<'c> In<'c> for () { type Out = (); }\n\
+        fn both<'a: 'a, 'b: 'b, 'c>(\n\
+            _: Contra<'a, (&'b (), <() as In<'c>>::Out)>, x: &'b mut u8, _: &u8,\n\
+        ) -> &'a mut u8 {\n\
+            x\n\
+        }\n\
+        fn other(x: &&u8, _: &'static u8) -> &'static u8 { &7 }\n\
+        fn byte(x: <[u8; 2] as IntoIterator>::Item) -> u8 { x }\n\
+        fn inner<'a>(x: &'a &u8) -> &'a u8 { x }\n\
+        fn same<T>(x: &T) -> &T { x }\n\
+        fn item<I: Iterator>(_: &I::Item) -> u8 { 7 }\n\
+        fn count(x: &[u8]) -> usize { x.len() }\n\
+        fn keep(x: &'static u8) -> &'static u8 { x }\n\
+        pub struct S<'a>(&'a u8);\n\
+        impl<'a> S<'a> {\n\
+            fn read(&self) -> u8 { *self.0 }\n\
+            fn into(self) -> &'a u8 { self.0 }\n\
+        }\n\
+        pub struct Callback<'a> { f: fn(&'a u8) -> u8 }\n\
+        pub struct Plain { f: fn(&u8) -> u8 }\n";
+    let capture = |body: &str| {
+        let capture = Capture::new(format!("{FUNCTIONS}{body}").as_bytes());
+        let output = capture.selected_command().output().unwrap();
+        (capture, output)
+    };
+    for body in [
+        // No bound, one of the function for a type without lifetimes, or one
+        // that the type of the pointer has too.
+        "pub fn selected(x: &[u8]) -> usize { let f: fn(&[u8]) -> usize = count; f(x) }",
+        "pub fn selected(x: &u8) -> u8 { let f: fn(&u8) -> &u8 = same; *f(x) }",
+        "pub fn selected() -> u8 { let f: fn(&u32) -> u8 = item::<core::ops::Range<u32>>; f(&1) }",
+        "pub fn selected(x: &u8) -> u8 { let f: for<'a> fn(&'a &u8) -> &'a u8 = inner; *f(&x) }",
+        "pub fn selected(x: &u8) -> u8 { let f: fn(&&u8, &'static u8) -> &'static u8 = other; *f(&x, &1) }",
+        // A call by name proves each bound. An associated type may also imply
+        // none, or one that another type shows.
+        "pub fn selected(x: &'static mut u8) -> u8 { *hidden((&0, &0, x)) }",
+        "pub fn selected(x: Option<u8>) -> Option<u8> { x.map(byte) }",
+        "fn shown<'a, 'b>(x: &'a &'b u8) -> <&'a &'b u8 as Deref>::Target { x }
+         pub fn selected(x: &u8) -> u8 { *Some(&x).map(shown).unwrap() }",
+        // A lifetime of the `impl`, which is the same in each call.
+        "pub fn selected<'a>(x: &'a u8) -> u8 { let f: fn(S<'a>) -> &'a u8 = S::into; *f(S(x)) }",
+        "const F: fn(&u8) -> &u8 = same; pub fn selected(x: u8) -> u8 { *F(&x) }",
+        "const F: for<'a> fn(&'a &u8) -> &'a u8 = inner; pub fn selected(x: &u8) -> u8 { *F(&x) }",
+        "const F: fn(&'static u8) -> &'static u8 = keep; pub fn selected() -> u8 { *F(&4) }",
+        "pub fn selected(x: &Plain) -> &'static Plain { unsafe { transmute(x) } }",
+    ] {
+        let (_capture, output) = capture(body);
+        assert_eq!(output.status.code(), Some(0), "{body}: {output:?}");
+    }
+    let (lost, constant, transmuted) =
+        ("one lifetime is as long as another", "another signature", "can then promise lifetimes");
+    let value = "a call through a value does not check that";
+    for (body, needle) in [
+        (
+            "pub fn selected(x: &mut u8) -> &'static mut u8 {
+                 let f: for<'a, 'b> fn((&'b u8, &'a u8, &'b mut u8)) -> &'a mut u8 = hidden;
+                 f((&0, &0, x))
+             }",
+            lost,
+        ),
+        (
+            "const F: for<'a, 'b> fn((&'b u8, &'a u8, &'b mut u8)) -> &'a mut u8 = hidden;
+             pub fn selected(x: &mut u8) -> &'static mut u8 { F((&0, &0, x)) }",
+            lost,
+        ),
+        ("pub fn selected(x: &mut u8) -> &'static mut u8 { apply(hidden, x) }", value),
+        (
+            "pub fn selected(x: &mut u8) -> Option<&'static mut u8> {
+                 Some((&0, &0, x)).map(hidden)
+             }",
+            value,
+        ),
+        (
+            "pub fn selected(x: &mut u8) -> Option<&'static mut u8> {
+                 Some((0, &0, x)).map(hidden_by::<()>)
+             }",
+            value,
+        ),
+        (
+            "pub fn selected(x: &mut u8) -> &'static mut u8 {
+                 let f: fn(W<'static, 'static>, &mut u8, &()) -> &'static mut u8 = longer;
+                 f(W(PhantomData, PhantomData), x, &())
+             }",
+            lost,
+        ),
+        (
+            "pub fn selected(x: &'static u8) -> u8 {
+                 let f: for<'a> fn(&'a &'static u8) -> &'a u8 = inner;
+                 *f(&x)
+             }",
+            lost,
+        ),
+        (
+            "pub fn selected<'a>(x: &'a u8) -> u8 {
+                 let f: for<'b> fn(&'b &'a u8) -> &'b &'a u8 = same::<&'a u8>;
+                 **f(&x)
+             }",
+            lost,
+        ),
+        (
+            "pub fn selected<'a>(x: &'a u8) -> u8 {
+                 let f: fn(&&'a u8) -> u8 = item::<core::slice::Iter<'a, u8>>;
+                 f(&x)
+             }",
+            lost,
+        ),
+        (
+            "pub fn selected<'a>(x: &'a u8) -> u8 {
+                 let f: for<'b> fn(&'b S<'a>) -> u8 = S::read;
+                 f(&S(x))
+             }",
+            lost,
+        ),
+        (
+            "pub fn selected<'a>(x: &'a mut u8) -> &'static mut u8 {
+                 let f: for<'b> fn(Contra<'a, &'b ()>, &'b mut u8) -> &'static mut u8 = forever;
+                 f(Contra(PhantomData, PhantomData), x)
+             }",
+            lost,
+        ),
+        (
+            "const F: for<'b> fn(Contra<'static, &'b ()>, &'b mut u8) -> &'static mut u8 = forever;
+             pub fn selected<'a>(x: &'a mut u8) -> &'static mut u8 {
+                 let f: for<'b> fn(Contra<'a, &'b ()>, &'b mut u8) -> &'static mut u8 = F;
+                 f(Contra(PhantomData, PhantomData), x)
+             }",
+            lost,
+        ),
+        (
+            "pub fn selected<'a>(x: &'a mut u8) -> &'static mut u8 {
+                 let f: fn(Contra<'a, (&'a (), ())>, &'a mut u8, &u8) -> &'static mut u8 = both;
+                 f(Contra(PhantomData, PhantomData), x, &0)
+             }",
+            lost,
+        ),
+        (
+            "const F: fn(&u8) -> &'static u8 = unsafe { transmute(same as fn(&u8) -> &u8) };
+             pub fn selected(x: u8) -> u8 { *F(&x) }",
+            constant,
+        ),
+        (
+            "const F: fn(&'static u8) -> &'static u8 = same;
+             pub fn selected() -> u8 { *F(&1) }",
+            constant,
+        ),
+        (
+            "impl<'a> S<'a> {
+                 const F: fn(&'a u8) -> &'static u8 =
+                     unsafe { transmute(keep as fn(&'static u8) -> &'static u8) };
+             }
+             pub fn selected(x: &u8) -> u8 { *S::F(x) }",
+            constant,
+        ),
+        (
+            "pub fn selected<'a>(f: fn(&'a u8) -> &'a u8) -> fn(&'a u8) -> &'static u8 {
+                 unsafe { transmute(f) }
+             }",
+            transmuted,
+        ),
+        (
+            "pub fn selected<'a>(x: Callback<'a>) -> Callback<'static> { unsafe { transmute(x) } }",
+            transmuted,
+        ),
+        (
+            "pub fn selected<'a>(x: &[Callback<'a>; 1]) -> &'static [Callback<'static>; 1] {
+                 unsafe { transmute(x) }
+             }",
+            transmuted,
+        ),
+    ] {
+        let (capture, output) = capture(body);
+        assert_eq!(output.status.code(), Some(1), "{body}: {output:?}");
+        let report = status(&output);
+        assert_eq!(report["status"], "unsupported", "{body}: {report}");
+        assert!(report.to_string().contains(needle), "{body}: expected {needle:?} in {report}");
+        capture.assert_no_capture_artifacts();
+    }
+    // A constant that no captured function reads can still be called from
+    // another crate.
+    for (body, needle) in [
+        ("pub const F: for<'a> fn(&'a &u8) -> &'a u8 = inner;", None),
+        ("pub const F: for<'a> fn(&'a &'static u8) -> &'a u8 = inner;", Some(constant)),
+        (
+            "pub const F: for<'a, 'b> fn((&'b u8, &'a u8, &'b mut u8)) -> &'a mut u8 = hidden;",
+            Some(lost),
+        ),
+    ] {
+        let capture = Capture::new(format!("{FUNCTIONS}{body}").as_bytes());
+        let output = capture.command().arg("--scope=crate").output().unwrap();
+        let report = status(&output).to_string();
+        match needle {
+            None => assert_eq!(output.status.code(), Some(0), "{body}: {output:?}"),
+            Some(needle) => assert!(report.contains(needle), "{body}: {report}"),
+        }
+    }
+}
+
+/// A function or closure is a value only if a call through it proves each bound
+/// between lifetimes that it takes for granted. `rustc` accepts each refused
+/// case, which makes a reference live longer without `unsafe`.
+#[test]
+fn profile_v2_refuses_callables_with_hidden_bounds() {
+    // `go` knows the result of `f` only as an associated type.
+    const FUNCTIONS: &str = "\
+        use core::{marker::PhantomData, ops::Deref};\n\
+        pub trait Call<T> { type Out; fn call(self, t: T) -> Self::Out; }\n\
+        impl<T, U, F: FnOnce(T) -> U> Call<T> for F {\n\
+            type Out = U;\n\
+            fn call(self, t: T) -> U { self(t) }\n\
+        }\n\
+        pub trait First { type X; fn first(self) -> Self::X; }\n\
+        impl<A, B> First for (A, B) { type X = A; fn first(self) -> A { self.0 } }\n\
+        fn go<T, F: Call<T>>(f: F, t: T) -> <F::Out as First>::X where F::Out: First {\n\
+            f.call(t).first()\n\
+        }\n\
+        pub struct W<'a, 'b: 'a>(PhantomData<&'a ()>, PhantomData<&'b ()>);\n\
+        pub trait Keep<T> { type Out; fn keep(self, t: T) -> Self::Out; }\n\
+        impl<'a, 'b> Keep<&'b mut u8> for W<'a, 'b> {\n\
+            type Out = &'a mut u8;\n\
+            fn keep(self, t: &'b mut u8) -> &'a mut u8 { t }\n\
+        }\n\
+        fn keep<T, F: Call<()>>(f: F, t: T) -> <F::Out as Keep<T>>::Out\n\
+        where\n\
+            F::Out: Keep<T>,\n\
+        {\n\
+            f.call(()).keep(t)\n\
+        }\n\
+        fn marked<F>(f: F) -> F\n\
+        where\n\
+            F: for<'b> Fn(&'b mut u8) -> (&'static mut u8, PhantomData<&'static &'b ()>),\n\
+        {\n\
+            f\n\
+        }\n";
+    let capture = |body: &str| {
+        let capture = Capture::new(format!("{FUNCTIONS}{body}").as_bytes());
+        let output = capture.selected_command().output().unwrap();
+        (capture, output)
+    };
+    for body in [
+        "pub fn selected(x: &mut u8) -> &mut u8 { go(|x| (x, 7u8), x) }",
+        "pub fn selected(x: &mut u8) -> Option<&mut u8> { Some(x).map(|x| x) }",
+        // An argument or a where-clause shows the bound of the result.
+        "type Of<'a, 'b> = PhantomData<&'a &'b ()>;
+         fn shown<'a, 'b>(x: (Of<'a, 'b>, &'b mut u8)) -> (&'a mut u8, Of<'a, 'b>) { (x.1, x.0) }
+         pub fn selected<'a>(x: &'a mut u8) -> &'a mut u8 { go(shown, (PhantomData, x)) }",
+        "fn shown<'a, 'b: 'a>(x: &'b mut u8) -> (&'a mut u8, PhantomData<&'a &'b ()>) {
+             (x, PhantomData)
+         }
+         pub fn selected<'a>(x: &'a mut u8) -> &'a mut u8 { go(shown, x) }",
+        // The result of the closure implies `V: 'static`. So does `Tree<V>`,
+        // the type of the impl around the closure.
+        "struct Guard<'a, V: 'static>(u8, PhantomData<(&'a (), V)>);
+         struct Tree<V: 'static>(PhantomData<V>);
+         impl<V> Tree<V> {
+             fn get(&self, x: Option<u8>) -> Option<Guard<'static, V>> {
+                 x.map(|x| Guard(x, PhantomData))
+             }
+         }
+         pub fn selected(x: Option<u8>) -> u8 {
+             Tree::<&u8>(PhantomData).get(x).map_or(0, |x| x.0)
+         }",
+    ] {
+        let (_capture, output) = capture(body);
+        assert_eq!(output.status.code(), Some(0), "{body}: {output:?}");
+    }
+    let value = "a call through a value does not check that";
+    let closure = "a call does not check that";
+    for (body, needle) in [
+        // Lifetimes that the caller gives the function where it names it.
+        (
+            "fn longer<'a: 'a, 'b: 'b>(
+                 x: (<&'a &'b u8 as Deref>::Target, &'b mut u8),
+             ) -> &'a mut u8 {
+                 x.1
+             }
+             pub fn selected(x: &mut u8) -> Option<&'static mut u8> { Some((&0, x)).map(longer) }",
+            value,
+        ),
+        (
+            "pub struct P<'a, 'b>(&'a (), &'b ());
+             impl<'a, 'b> P<'a, 'b> {
+                 fn longer(x: (<&'a &'b u8 as Deref>::Target, &'b mut u8)) -> &'a mut u8 { x.1 }
+             }
+             pub fn selected(x: &mut u8) -> Option<&'static mut u8> {
+                 Some((&0, x)).map(P::longer)
+             }",
+            value,
+        ),
+        // Only the result implies the bound.
+        (
+            "fn longer<'b>(x: &'b mut u8) -> (&'static mut u8, PhantomData<&'static &'b ()>) {
+                 (x, PhantomData)
+             }
+             pub fn selected(x: &mut u8) -> &'static mut u8 { go(longer, x) }",
+            value,
+        ),
+        (
+            "pub fn selected(x: &mut u8) -> &'static mut u8 { go(marked(|x| (x, PhantomData)), x) }",
+            closure,
+        ),
+        // The lifetimes are those of the function around the closure.
+        (
+            "pub fn selected(x: &mut u8) -> &'static mut u8 {
+                 keep(|()| W(PhantomData, PhantomData), x)
+             }",
+            closure,
+        ),
+        // The function around the closure seems to take `V: 'static` for
+        // granted, but the borrow checker does not take it from these types: an
+        // associated type in the header of the impl,
+        (
+            "pub struct Guard<V: 'static>(PhantomData<V>);
+             pub trait Stat { fn stat(self) -> &'static mut u8 where Self: 'static; }
+             impl<'a> Stat for &'a mut u8 {
+                 fn stat(self) -> &'static mut u8 where Self: 'static { self }
+             }
+             pub trait Id { type X; }
+             impl<V> Id for Guard<V> { type X = u8; }
+             pub trait Ext<V> { fn ext(v: V) -> &'static mut u8; }
+             impl<V: Stat> Ext<V> for <Guard<V> as Id>::X {
+                 fn ext(v: V) -> &'static mut u8 {
+                     go(|v: V| (v.stat(), Guard(PhantomData::<V>)), v)
+                 }
+             }
+             pub fn selected(x: &mut u8) -> &'static mut u8 { <u8 as Ext<_>>::ext(x) }",
+            closure,
+        ),
+        // an associated type that only normalizes for the type arguments of
+        // one caller,
+        (
+            "pub struct Guard<V: 'static>(PhantomData<V>);
+             pub trait Stat { fn stat(self) -> &'static mut u8 where Self: 'static; }
+             impl<'a> Stat for &'a mut u8 {
+                 fn stat(self) -> &'static mut u8 where Self: 'static { self }
+             }
+             pub struct C;
+             pub trait Out<'z> { type O; }
+             pub trait Mk { type Q; }
+             impl<X: ?Sized + for<'z> Out<'z>> Mk for X { type Q = <X as Out<'static>>::O; }
+             pub trait Top { type P<V>: ?Sized + Mk; }
+             impl Top for C { type P<V> = dyn for<'z> Out<'z, O = Guard<(&'z (), V)>>; }
+             fn root<T: Top, V: Stat>(
+                 v: V,
+                 _: PhantomData<<T::P<V> as Mk>::Q>,
+             ) -> &'static mut u8 {
+                 go(|v: V| (v.stat(), Guard(PhantomData::<V>)), v)
+             }
+             fn mid<T: Top, V: Stat>(v: V) -> &'static mut u8 { root::<T, V>(v, PhantomData) }
+             pub fn selected(x: &mut u8) -> &'static mut u8 { mid::<C, _>(x) }",
+            closure,
+        ),
+        // and an opaque type.
+        (
+            "pub struct Guard<V: 'static>(PhantomData<V>);
+             pub trait Stat { fn stat(self) -> &'static mut u8 where Self: 'static; }
+             impl<'a> Stat for &'a mut u8 {
+                 fn stat(self) -> &'static mut u8 where Self: 'static { self }
+             }
+             pub struct C;
+             pub trait Out<'z> { type O; }
+             pub trait Mk { type Q; }
+             impl<X: ?Sized + for<'z> Out<'z>> Mk for X { type Q = <X as Out<'static>>::O; }
+             pub trait Top { type P<V>: ?Sized + Mk; }
+             impl Top for C { type P<V> = dyn for<'z> Out<'z, O = Guard<(&'z (), V)>>; }
+             fn ghost<T: Top, V>() -> impl Sized { PhantomData::<<T::P<V> as Mk>::Q> }
+             fn root<V: Stat>(v: V) -> (&'static mut u8, impl Sized) {
+                 (go(|v: V| (v.stat(), Guard(PhantomData::<V>)), v), ghost::<C, V>())
+             }
+             pub fn selected(x: &mut u8) -> &'static mut u8 { root(x).0 }",
+            closure,
+        ),
+    ] {
+        let (capture, output) = capture(body);
+        assert_eq!(output.status.code(), Some(1), "{body}: {output:?}");
+        let report = status(&output);
+        assert_eq!(report["status"], "unsupported", "{body}: {report}");
+        assert!(report.to_string().contains(needle), "{body}: expected {needle:?} in {report}");
+        capture.assert_no_capture_artifacts();
+    }
+}
+
 /// Profile v2 captures crate-local Rust-ABI function-pointer reification
 /// (`ReifyFnPointer`), `UnsafeFnPointer` widening, pure `const F: fn(...) = f;`
 /// constants (`ConstLit::FnPtr`), generic and local trait-impl reification, and

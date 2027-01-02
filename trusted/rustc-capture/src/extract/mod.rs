@@ -23,6 +23,7 @@ mod collections;
 mod drops;
 mod expand;
 mod faulting;
+mod fn_ptrs;
 mod generics;
 mod places;
 mod report;
@@ -65,6 +66,7 @@ pub(crate) use generics::{
 pub(crate) use calls::{PanicSequence, PanicStep, compute_panic_format_erasure};
 pub(crate) use collections::btree_set_elem;
 pub(crate) use drops::{UnwindMode, validate_dead_cleanup_blocks};
+pub(crate) use fn_ptrs::{has_lifetime_to_choose, refuse_constant_of_other_sig};
 pub(crate) use types::{
     enter_stub_scope, has_lease_drop_contract, has_snapshot_contract, ty_nested, with_aliasing_mode,
 };

@@ -1215,6 +1215,11 @@ pub(super) fn closure_body_signature<'tcx>(
     {
         return Err(format!("closure `{path}` has unexpected type {closure_ty:?}"));
     }
+    let params = instance.map_or_else(
+        || ty::GenericArgs::identity_for_item(tcx, def),
+        |instance| instance.args,
+    );
+    super::fn_ptrs::refuse_hidden_bounds_of_closure(tcx, closure_def, params)?;
     let closure_args = closure_args.as_closure();
     let Some(kind) = closure_args.kind_ty().to_opt_closure_kind() else {
         return Err(format!("closure `{path}` has no inferred kind"));

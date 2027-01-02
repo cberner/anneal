@@ -26,29 +26,31 @@
 use super::padding_probes::{Machine, check_byte_programs};
 
 const DEFINITIONS: &str = "
-    use core::{marker::PhantomData, mem::transmute};
-
     pub enum Two { A(u8), B(u8) }
 
-    /// With an argument of this type, `rustc` takes `'b: 'a` for granted.
-    pub struct Outlives<'a, 'b: 'a>(PhantomData<&'a ()>, PhantomData<&'b ()>);
+    trait Lend<'a, 'b> { fn lend<T>(value: &'a mut T) -> &'b mut T; }
 
-    fn longer<'a, 'b, T>(_: Outlives<'a, 'b>, value: &'b mut T, _: &()) -> &'a mut T { value }
+    /// A trait with `R = &'b &'a ()` is only for an `'a` that outlives `'b`.
+    trait LendIf<'a, 'b, R>: Lend<'a, 'b> {}
 
-    /// `rustc` accepts this function by mistake (rust-lang/rust#25860).
-    fn forever<T: 'static>(value: &mut T) -> &'static mut T {
-        let longer: fn(Outlives<'static, 'static>, &mut T, &()) -> &'static mut T = longer;
-        longer(Outlives(PhantomData, PhantomData), value, &())
+    struct Lender;
+
+    impl<'a: 'b, 'b> Lend<'a, 'b> for Lender {
+        fn lend<T>(value: &'a mut T) -> &'b mut T { value }
     }
 
-    fn same(value: &mut Two) -> &mut Two { value }
+    impl<'a, 'b> LendIf<'a, 'b, &'b &'a ()> for Lender {}
 
-    /// The same with `unsafe`.
-    fn forever_by_transmute<'a>(value: &'a mut Two) -> &'static mut Two {
-        let same: fn(&'a mut Two) -> &'a mut Two = same;
-        let longer: fn(&'a mut Two) -> &'static mut Two = unsafe { transmute(same) };
-        longer(value)
+    /// `rustc` takes `L: Lend<'a, 'b>` for granted, for all lifetimes. This is
+    /// a mistake (rust-lang/rust#84591).
+    fn lend<L, T: 'static>(value: &mut T) -> &'static mut T
+    where
+        L: for<'a, 'b> LendIf<'a, 'b, &'b &'a ()>,
+    {
+        L::lend(value)
     }
+
+    fn forever<T: 'static>(value: &mut T) -> &'static mut T { lend::<Lender, T>(value) }
 ";
 
 /// The name of a function, its body, and the `u8` that it returns. The guard
@@ -58,13 +60,6 @@ const OTHER_VARIANT: &[(&str, &str, Option<u8>)] = &[
         "other_variant",
         "let mut two = Two::A(1);
          let r = forever(&mut two);
-         match two { Two::A(x) if { *r = Two::B(5); true } => x, _ => 9 }",
-        Some(5),
-    ),
-    (
-        "other_variant_by_transmute",
-        "let mut two = Two::A(1);
-         let r = forever_by_transmute(&mut two);
          match two { Two::A(x) if { *r = Two::B(5); true } => x, _ => 9 }",
         Some(5),
     ),
@@ -91,13 +86,6 @@ const SAME_VARIANT: &[(&str, &str, Option<u8>)] = &[
         "same_variant",
         "let mut two = Two::A(1);
          let r = forever(&mut two);
-         match two { Two::A(x) if { *r = Two::A(5); true } => x, _ => 9 }",
-        Some(5),
-    ),
-    (
-        "same_variant_by_transmute",
-        "let mut two = Two::A(1);
-         let r = forever_by_transmute(&mut two);
          match two { Two::A(x) if { *r = Two::A(5); true } => x, _ => 9 }",
         Some(5),
     ),

@@ -229,6 +229,19 @@ unaligned memory accesses, dangling pointer dereferences, aliasing violations,
 division by zero, invalid scalar bit patterns (such as a `bool` byte other than
 `0` or `1`), and unsynchronized data races.
 
+Only the experimental Tree Borrows profile has a model of aliasing. The default
+profile refuses functions that use both references and raw pointers. For the
+others it relies on the borrow checker of `rustc`, which is known to accept some
+safe code that breaks the rules of references. One defect is
+[rust-lang/rust#84591](https://github.com/rust-lang/rust/issues/84591). In
+another, a trait method relies on a lifetime bound that the types of its `impl`
+imply, and generic code calls it for a type that stands under a `for<..>`, such
+as the associated type in `dyn for<'b> Out<'b, O = &'static &'b ()>`. `rustc`
+does not check that such a type is well-formed. In a third, a method takes a
+lifetime bound from an associated type that its signature names, such as a
+receiver `&self` in an `impl` for `<Guard<V> as Id>::X`, and its callers prove
+only what the normalized type needs.
+
 ### 2. Preconditions, postconditions, and invariants
 
 Functions can attach relational pre- and postconditions (`requires` and

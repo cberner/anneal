@@ -655,6 +655,32 @@ pub fn write_behind_and_panic(x: &&mut u8) -> u8 {
     [0; 1][**x as usize]
 }
 
+// Functions that reach the contents of a cell although the caller may have got a
+// mutable reference to them from `slot_take`, and stored it in memory.
+
+pub fn write_slot(slot: &Slot, _taken: &mut &mut u8) {
+    unsafe { *slot.value.get() = 5 };
+}
+
+pub fn read_slot(slot: &Slot, _taken: &mut &mut u8) -> u8 {
+    unsafe { *slot.value.get() }
+}
+
+pub fn write_slot_and_loop(slot: &Slot, taken: &mut &mut u8) {
+    write_slot(slot, taken);
+    loop {}
+}
+
+pub fn write_slot_and_panic(slot: &Slot, taken: &mut &mut u8) -> u8 {
+    write_slot(slot, taken);
+    [0; 1][slot.used.get() as usize]
+}
+
+pub fn write_taken(slot: &Slot, taken: &mut &mut u8) {
+    let taken = &raw mut **taken;
+    unsafe { *taken = if slot.used.get() { 5 } else { 6 } };
+}
+
 pub fn write_option(x: &Option<&mut u8>) {
     let x = &raw const *x as *const *mut u8;
     unsafe { **x = 2 };
@@ -1763,6 +1789,52 @@ pub fn miri_write_code_ub() -> u8 {
     write_code(&x);
     matches!(shared, Code::Low) as u8
 }
+fn slot() -> Slot {
+    Slot { used: Cell::new(false), value: UnsafeCell::new(black_box(1)) }
+}
+pub fn miri_write_slot_ub() -> u8 {
+    let slot = slot();
+    let mut taken = slot_take(&slot).unwrap();
+    write_slot(&slot, &mut taken);
+    *taken
+}
+pub fn miri_write_slot_apart() -> u8 {
+    let (first, second) = (slot(), slot());
+    let mut taken = slot_take(&second).unwrap();
+    write_slot(&first, &mut taken);
+    *taken + *slot_take(&first).unwrap()
+}
+pub fn miri_read_slot_ub() -> u8 {
+    let slot = slot();
+    let mut taken = slot_take(&slot).unwrap();
+    *taken = 2;
+    let read = read_slot(&slot, &mut taken);
+    *taken = 3;
+    read
+}
+pub fn miri_write_slot_and_loop_ub() -> u8 {
+    fn call(_taken: &mut u8, slot: &Slot) {
+        let mut other = 1;
+        write_slot_and_loop(slot, &mut &mut other);
+    }
+    let slot = slot();
+    call(slot_take(&slot).unwrap(), &slot);
+    0
+}
+pub fn miri_write_slot_and_panic_ub() -> u8 {
+    fn call(_taken: &mut u8, slot: &Slot) -> u8 {
+        let mut other = 1;
+        write_slot_and_panic(slot, &mut &mut other)
+    }
+    let slot = slot();
+    call(slot_take(&slot).unwrap(), &slot)
+}
+pub fn miri_write_taken() -> u8 {
+    let slot = slot();
+    let mut taken = slot_take(&slot).unwrap();
+    write_taken(&slot, &mut taken);
+    *taken
+}
 pub fn miri_write_option_ub() -> u8 {
     let mut byte = black_box(1);
     let x = Some(&mut byte);
@@ -2534,6 +2606,20 @@ fn run_end_tb_differential_probes_pass_live() {
     // Allocation 2 has a reference to the two bytes in allocation 4.
     let mut slice = behind(allocation(4, 0, &[1, 1], None));
     slice.caller_mem[0].bytes.extend(le_bytes_with_prov(&[2, 0, 0, 0, 0, 0, 0, 0], None));
+    // A `Slot` in allocation 7, and a reference in allocation 3 to the byte 1
+    // of the allocation `alloc_id`.
+    let taken = |alloc_id| {
+        let offset = if alloc_id == 7 { 1 } else { 0 };
+        on(
+            &[7, 3],
+            None,
+            vec![
+                allocation(7, 0, &[1, 1], None),
+                allocation(3, 3, &[offset, 0, 0, 0, 0, 0, 0, 0], Some(alloc_id)),
+                allocation(4, 0, &[1], None),
+            ],
+        )
+    };
     // `Some` of the first of these references.
     let mut optional = with(&[3], None);
     optional.args[0] = LeanVal::OptionVal(Some(Box::new(optional.args[0].clone())));
@@ -2833,6 +2919,13 @@ fn run_end_tb_differential_probes_pass_live() {
             Undefined,
             Refused,
         ),
+        ("write_slot_ub", "write_slot", taken(7), Undefined, Refused),
+        ("write_slot_apart", "write_slot", taken(4), Reads(6), Returns),
+        // The caller wrote through its reference before.
+        ("read_slot_ub", "read_slot", taken(7), Undefined, Refused),
+        ("write_slot_and_loop_ub", "write_slot_and_loop", taken(7), Undefined, Endless),
+        ("write_slot_and_panic_ub", "write_slot_and_panic", taken(7), Undefined, Refused),
+        ("write_taken", "write_taken", taken(7), Reads(5), Returns),
         ("write_option_ub", "write_option", with(&[3], None), Undefined, Refused),
         ("write_optional_ub", "write_optional", optional, Undefined, Refused),
         ("write_window_ub", "write_window", with(&[9], None), Undefined, Refused),

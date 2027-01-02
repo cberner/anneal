@@ -20,9 +20,10 @@ The tag of a reference that is stored in memory permits every access, and a
 shared reference to a `Vec` does not restrict the pointer in it. So the machine
 itself accepts some writes to a place that the caller shares, for example
 through a `&mut T` behind a `&`. Safe code of the caller can have another
-reference to the place, and such a write ends it. Each theorem refuses a run
-that wrote to such a place, and accepts a similar run that is sound. The kernel
-evaluates some of these runs much faster than `rfl`.
+reference to the place, and such a write ends it. Nor does the machine refuse an
+access that goes around a mutable reference in memory, and that ends this one.
+Each theorem refuses such a run, and accepts a similar run that is sound. The
+kernel evaluates some of these runs much faster than `rfl`.
 -/
 
 namespace GuardMutation
@@ -152,9 +153,10 @@ theorem refute_shared_run_passed :
       memory))) = true :=
   rfl
 
-/-- Guards `shared_run_unknown` and `shared_run_no_witness`: a run is refused if
-the model does not know a place that the caller shares, or if there is no
-witness for it. -/
+/-- Guards `shared_run_unknown`, `shared_run_no_witness`, and
+`shared_run_borrow_stored`: a run is refused if the model does not know a place
+that the caller shares, or if there is no witness for it. That does not matter
+for the buffer of a `Vec` that only the caller can use. -/
 theorem refute_shared_run_unknown :
     let st := bare (endState [] [] [endMemory 1 [1]] [endMemory 1 [1]])
     let kept (unique : Bool) (span : Option (AllocId × Nat × Nat)) :=
@@ -175,6 +177,58 @@ theorem refute_shared_run_readable :
       | .error _ => false
     reads 2 1 13 = false ∧ reads 2 2 13 = true ∧ reads 2 2 9 = false ∧
       reads 3 2 13 = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- A run with a shared reference to the two bytes of allocation 2 and a mutable
+one to allocation 1, which has a mutable reference to the first of them. It has
+accessed byte `off` through the former, or through the latter if `stored`. -/
+private noncomputable def beside (stored : Bool) (kind : MiriAccessKind)
+    (off : Nat := 0) : Except FaultKind StateTb :=
+  let memory := [endSlot 1 2, endMemory 2 [1, 1]]
+  let st := tbTrackPointers (bare (endState
+    [endShared (.tuple [endByte, endByte]), endMut (endMut endByte)]
+    [endPtr 2, endPtr 1] memory memory))
+  let passed := (st.run.argTags.head?).bind tbExtractPtrTag?
+  tbAccessMem st (some 2)
+    (if stored then tbLookupMemTag 1 0 st.memTags else passed) off 1 kind
+
+/-- Guards `shared_run_borrow`, `shared_run_through_root`,
+`shared_run_through_unused`, and `shared_run_through_span`: a run may use the
+place of a mutable reference in memory only through this reference. A read
+through another one counts too. The byte next to the place does not. -/
+theorem refute_shared_run_borrow :
+    readOnly (beside true .write) = true ∧
+      readOnly (beside true .read) = true ∧
+      readOnly (beside false .write) = false ∧
+      readOnly (beside false .read) = false ∧
+      readOnly (beside false .write (off := 1)) = true := by
+  decide +kernel
+
+/-- Guard `shared_run_through_made`: a pointer that the run made from the
+reference is as good as the reference. -/
+theorem refute_shared_run_borrow_made :
+    (match beside true .read with
+      | .error _ => false
+      | .ok st =>
+        match tbReborrowOnePtr st none .default_ false .mutable false
+            ⟨some 2, 0, .isize⟩ (.ptrTag (tbLookupMemTag 1 0 st.memTags))
+            { isFreeze := true } 1 with
+        | .ok (st, .ptrTag tag) =>
+          readOnly (tbAccessMem st (some 2) tag 0 1 .write)
+        | _ => false) = true := by
+  decide +kernel
+
+/-- Guards `shared_run_borrow_unknown` and `shared_run_through_tree`: a run is
+refused if the model does not know the place of such a reference, its tag, or
+the tree of the allocation. -/
+theorem refute_shared_run_borrow_unknown :
+    let st := bare (endState [] [] [endMemory 1 [1]] [endMemory 1 [1]])
+    let kept (span : Option (AllocId × Nat × Nat)) (tag : Option Nat) :=
+      tbReadOnlyKept st { path := { borrowed := true, stored := true }
+                          span := span, ty := endByte, tag := tag }
+    kept (some (1, 0, 1)) (some 1) = true ∧ kept none (some 1) = false ∧
+      kept (some (1, 0, 1)) none = false ∧
+      kept (some (2, 0, 1)) (some 1) = false :=
   ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Guard `shared_run_needed`: a type can have the `Vec` in a slice, and the

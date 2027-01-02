@@ -25,9 +25,9 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp
 
 The end of a watched run sees in the borrow trees for which bytes the run used a
 pointer of its caller (`tbPointersKept`), and where a write ended a reference of
-the caller (`tbReadOnlyKept`). That is only right if no later step takes such a
-record away. The machine changes the trees with five functions, and each of them
-keeps all records (`Later`):
+the caller, or an access went around one (`tbReadOnlyKept`). That is only right
+if no later step takes such a record away. The machine changes the trees with
+five functions, and each of them keeps all records (`Later`):
 
 - `tbAccessMem`, for an access,
 - `tbReborrowOnePtr`, which adds a tag,
@@ -723,6 +723,54 @@ theorem ended_at {st st' : StateTb} {aid : AllocId} {t : MiriAllocTree}
   rw [he, ho] at hs
   dsimp only at hs
   rw [hl, hl'.2 ended] at hs
+  cases hs
+
+private theorem entry_mem {tag : Nat} {es : List MiriTagEntry}
+    {e : MiriTagEntry} (h : miriFindTagEntry? tag es = some e) :
+    e ∈ es ∧ e.tag = tag := by
+  have inv : ∀ e, miriFindTagEntry? tag es = some e → e ∈ es ∧ e.tag = tag := by
+    refine Prune.foldl_inv
+      (P := fun acc => ∀ e, acc = some e → e ∈ es ∧ e.tag = tag)
+      (fun _ h => by cases h) fun acc e' hm ih e h => ?_
+    cases hb : Nat.beq e'.tag tag with
+    | false => rw [hb] at h; exact ih e h
+    | true => rw [hb] at h; cases h; exact ⟨hm, nat_eq_of_beq hb⟩
+  exact inv e h
+
+/-- If a run has used the tag `other` for one of the `size` bytes at `off`, and
+neither of `other` and `tag` was made from the other one, then the run did not
+use these bytes only through `tag`, as every later state shows. So the end of a
+run sees an access to the place of a mutable reference in memory that did not go
+through the reference (`tbReadOnlyKept`). -/
+theorem used_through_other {st st' : StateTb} {aid : AllocId}
+    {t : MiriAllocTree} {next tag other x off size : Nat} {loc : MiriLocState}
+    (later : Later next st.tbState st'.tbState) (known : other < next)
+    (tree : miriFindAllocTree? aid st.tbState.allocTrees = some t)
+    (state : StateAt t.segments other x loc) (used : loc.accessed = true)
+    (apart : ∀ t', miriFindAllocTree? aid st'.tbState.allocTrees = some t' →
+      miriNatListMem tag (miriAncestorPath t'.tree other) = false ∧
+        miriNatListMem other (miriAncestorPath t'.tree tag) = false)
+    (first : off ≤ x) (last : x < off + size) :
+    tbOnlyThrough st' aid off size tag = false := by
+  let ⟨t', ht, hk⟩ := later aid t tree
+  let ⟨loc', ⟨seg, hm, h1, h2, e, he, hl⟩, hl'⟩ := hk other x loc known state
+  let ⟨hmem, htag⟩ := entry_mem he
+  unfold tbOnlyThrough
+  rw [ht]
+  refine bool_eq_false_of_ne_true fun hall => ?_
+  have hs := Prune.all_mem hall hm
+  have ho : miriSegmentOverlaps off size seg = true := by
+    refine Segments.overlaps_iff.mpr ⟨Nat.pos_of_ne_zero fun h => ?_,
+      Nat.pos_of_ne_zero fun h => ?_, Nat.lt_of_le_of_lt h1 last,
+      Nat.lt_of_le_of_lt first h2⟩
+    · rw [h] at last
+      exact Nat.lt_irrefl _ (Nat.lt_of_lt_of_le last first)
+    · rw [h] at h2
+      exact Nat.lt_irrefl _ (Nat.lt_of_lt_of_le h2 h1)
+  rw [ho] at hs
+  have hs := Prune.all_mem hs hmem
+  dsimp only at hs
+  rw [hl, hl'.1 used, htag, (apart t' ht).1, (apart t' ht).2] at hs
   cases hs
 
 end Anneal.MiriTreeBorrows

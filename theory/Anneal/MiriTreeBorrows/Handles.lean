@@ -611,14 +611,14 @@ theorem vec_shared_kept {st : StateTb} {aid : AllocId} {a : Allocation}
   dsimp only
   rw [htys, hvals, h]
   refine and_true rfl (all_of fun p hp => ?_)
-  have hunique : p.path.unique = true := by
+  have ⟨hunique, hstored⟩ : p.path.unique = true ∧ p.path.stored = false := by
     cases buf with
     | mk id start width =>
       cases id with
       | none => cases hp
       | some b =>
         cases hp with
-        | head => rfl
+        | head => exact ⟨rfl, rfl⟩
         | tail _ hp =>
           have hp : p ∈ tbSpareCapacity _ elem _ cap len _ := hp
           unfold tbSpareCapacity at hp
@@ -628,11 +628,11 @@ theorem vec_shared_kept {st : StateTb} {aid : AllocId} {a : Allocation}
           | some _ =>
             rw [hl] at hp
             cases hp with
-            | head => rfl
+            | head => exact ⟨rfl, rfl⟩
             | tail _ hp => cases hp
   unfold tbReadOnlyKept
-  rw [hunique, Bool.or_true]
-  rfl
+  rw [hunique, hstored]
+  exact Bool.or_true _
 
 /-- Whether `r` is part of the first `size` bytes of the buffer `buf`, behind a
 returned reference, and has only integers. -/

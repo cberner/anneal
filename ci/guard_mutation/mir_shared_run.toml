@@ -7,7 +7,7 @@
 # those terms.
 #
 # Guard-mutation catalog for the writes of a Tree Borrows run to places that its
-# caller shares.
+# caller shares, and for accesses that go around a mutable reference in memory.
 
 [[guards]]
 guard_id = "shared_run_checked"
@@ -26,8 +26,8 @@ guard_id = "shared_run_stored"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "tbReadOnlyKept looks at the places behind stored references"
-anchor = "  !(p.path.stored || p.path.owned && !p.path.empty) || p.path.unique ||"
-replacement = "  !(p.path.owned && !p.path.empty) || p.path.unique ||"
+anchor = "  !(p.path.stored || p.path.owned && !p.path.empty) ||"
+replacement = "  !(p.path.owned && !p.path.empty) ||"
 fixture_module = "SharedRunRefutations"
 theorem_name = "refute_shared_run_write"
 sanity_module = "RunEndTbSanity"
@@ -38,8 +38,8 @@ guard_id = "shared_run_owned"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "tbReadOnlyKept looks at the buffer of a shared Vec, which a function can reach with the pointer in the handle"
-anchor = "  !(p.path.stored || p.path.owned && !p.path.empty) || p.path.unique ||"
-replacement = "  !p.path.stored || p.path.unique ||"
+anchor = "  !(p.path.stored || p.path.owned && !p.path.empty) ||"
+replacement = "  !p.path.stored ||"
 fixture_module = "SharedRunRefutations"
 theorem_name = "refute_shared_run_buffer"
 sanity_module = "RunEndTbSanity"
@@ -50,8 +50,8 @@ guard_id = "shared_run_passed"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "tbReadOnlyKept asks nothing about the place of a reference that is an argument"
-anchor = "  !(p.path.stored || p.path.owned && !p.path.empty) || p.path.unique ||"
-replacement = "  p.path.unique ||"
+anchor = "  !(p.path.stored || p.path.owned && !p.path.empty) ||"
+replacement = "  false ||"
 fixture_module = "SharedRunRefutations"
 theorem_name = "refute_shared_run_passed"
 sanity_module = "RunEndTbSanity"
@@ -62,8 +62,8 @@ guard_id = "shared_run_empty"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "A Vec without a buffer shares nothing, also if tbReadOnlyKept alone has to say so (tbPointersKept refuses each run in which this matters)"
-anchor = "  !(p.path.stored || p.path.owned && !p.path.empty) || p.path.unique ||"
-replacement = "  !(p.path.stored || p.path.owned) || p.path.unique ||"
+anchor = "  !(p.path.stored || p.path.owned && !p.path.empty) ||"
+replacement = "  !(p.path.stored || p.path.owned) ||"
 fixture_module = "SharedRunRefutations"
 theorem_name = "refute_shared_run_empty"
 sanity_module = "RunEndTbSanity"
@@ -98,8 +98,8 @@ guard_id = "shared_run_unique"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "A run may write to a place that only its caller can use"
-anchor = "  !(p.path.stored || p.path.owned && !p.path.empty) || p.path.unique ||"
-replacement = "  !(p.path.stored || p.path.owned && !p.path.empty) ||"
+anchor = "    if p.path.unique then"
+replacement = "    if false then"
 fixture_module = "SharedRunRefutations"
 theorem_name = "refute_shared_run_buffer"
 sanity_module = "RunEndTbSanity"
@@ -284,10 +284,130 @@ guard_id = "shared_run_readable_span"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "tbReadable looks at no other byte"
-anchor = "      !miriSegmentOverlaps off size seg ||"
-replacement = "      (miriSegmentOverlaps off size seg && false) ||"
+anchor = """
+      !miriSegmentOverlaps off size seg ||
+        match miriFindTagEntry? tag seg.entries with
+"""
+replacement = """
+      (miriSegmentOverlaps off size seg && false) ||
+        match miriFindTagEntry? tag seg.entries with
+"""
 fixture_module = "SharedRunRefutations"
 theorem_name = "refute_shared_run_readable"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_borrow"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "A run may use the place of a mutable reference in memory only through that reference"
+anchor = "        | some (aid, off, size), some tag => tbOnlyThrough st aid off size tag"
+replacement = "        | some _, some _ => true"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_borrow"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_borrow_stored"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadOnlyKept does not ask how a run used the buffer of a Vec that only its caller can use"
+anchor = "      !p.path.stored ||"
+replacement = "      false ||"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_unknown"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_borrow_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadOnlyKept is false if the model does not know the place or the tag of a mutable reference in memory"
+anchor = """
+        | _, _ => false
+    else match p.span with
+"""
+replacement = """
+        | _, _ => true
+    else match p.span with
+"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_borrow_unknown"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_through_made"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "An access through a pointer that was made from the reference counts as one through it"
+anchor = "          !entry.loc.accessed || made tag entry.tag || made entry.tag tag))"
+replacement = "          !entry.loc.accessed || made entry.tag tag))"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_borrow_made"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_through_root"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "Each access is one through the root tag too, which tbOnlyThrough does not count"
+anchor = "          !entry.loc.accessed || made tag entry.tag || made entry.tag tag))"
+replacement = "          !entry.loc.accessed || made tag entry.tag))"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_borrow"
+sanity_module = "RunPlainSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_through_unused"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "The caller may have other references to the place if the run does not use them for it"
+anchor = "          !entry.loc.accessed || made tag entry.tag || made entry.tag tag))"
+replacement = "          made tag entry.tag || made entry.tag tag))"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_borrow"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_through_span"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbOnlyThrough looks at no other byte"
+anchor = """
+      !miriSegmentOverlaps off size seg ||
+        seg.entries.all (fun entry =>
+"""
+replacement = """
+      (miriSegmentOverlaps off size seg && false) ||
+        seg.entries.all (fun entry =>
+"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_borrow"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_through_tree"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbOnlyThrough is false for an allocation without a tree"
+anchor = """
+          !entry.loc.accessed || made tag entry.tag || made entry.tag tag))
+  | none => false
+"""
+replacement = """
+          !entry.loc.accessed || made tag entry.tag || made entry.tag tag))
+  | none => true
+"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_borrow_unknown"
 sanity_module = "RunEndTbSanity"
 needs_wf_helper = false
 

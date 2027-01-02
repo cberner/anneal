@@ -57,7 +57,8 @@ references with which safe code causes some, for example a `&mut u8` to a
   is for (`tbPointersKept`). What an unsafe function may use through raw
   pointers of its caller is left to its contract.
 - The run wrote to no place behind a stored reference, and to no buffer of a
-  `Vec` or `Box`, that the caller shares with others (`tbReadOnlyKept`).
+  `Vec` or `Box`, that the caller shares with others. It used a place that the
+  caller does not share only through the stored reference (`tbReadOnlyKept`).
 
 If the run uses raw pointers, each `Vec` of the caller must also own its buffer
 alone (`tbHandlesUsable`). Every such run that may have a `Vec` with an
@@ -747,6 +748,25 @@ noncomputable def tbReadable (st : StateTb) (aid : AllocId)
         | none => false)
   | none => false
 
+/-- Whether the run used the `size` bytes at `off` only through the tag `tag`,
+or through one that was made from it. The borrow tree records for each tag
+whether there was an access (`tbOnlyUsed`). It does so for the tags that `tag`
+was made from too, and does not say which of them the access used. So this does
+not look at these. It need not: `tag` was made from the root tag (`tbTrackTag`),
+and no pointer of a run with tags of their own for the pointers of its caller
+has that one. -/
+noncomputable def tbOnlyThrough (st : StateTb) (aid : AllocId)
+    (off size tag : Nat) : Bool :=
+  match miriFindAllocTree? aid st.tbState.allocTrees with
+  | some tree =>
+    let made (from_ tag : Nat) : Bool :=
+      miriNatListMem from_ (miriAncestorPath tree.tree tag)
+    tree.segments.all (fun seg =>
+      !miriSegmentOverlaps off size seg ||
+        seg.entries.all (fun entry =>
+          !entry.loc.accessed || made tag entry.tag || made entry.tag tag))
+  | none => false
+
 /-- Whether the run wrote to no byte of the place `p` if the caller shares `p`
 and reaches it through a stored reference, or as the buffer of a `Vec` or `Box`.
 Safe code of the caller can then have another shared reference to `p`. A write
@@ -779,13 +799,26 @@ pointers (`isClosedOwnerTb`). A byte `Arc` gives none either. That no run writes
 to its bytes rests on capture, which refuses every function that could get at
 the pointer in one (#252).
 
-The run may also write to `p` if all references on the way to it are mutable.
-This cannot tell a write through them from one through a shared `UnsafeCell`
-that also leads to `p`, although that one ends them (#153).
-`DisclosedGap.callerNestedRefAliasing` covers this case. -/
+If all references on the way to `p` are mutable, the run may also write to `p`,
+but only through the last one of them, if that is stored in memory
+(`tbOnlyThrough`). A caller can have a shared reference to an `UnsafeCell` and a
+mutable one to its contents, which a sound method of the type gave it. A write
+through the former ends the latter. A read takes the permission to write from
+it, if the caller has written through it before. The machine sees this at once
+if the mutable reference is an argument, because its tag is protected. But the
+tag of a stored reference permits every access. This asks the same for a type
+that is not `Unpin`, although a mutable reference to one permits other accesses.
+It asks nothing of a `Vec` or `Box` that the run reaches without a stored
+reference: whoever has one can free the buffer, so no sound type leaves someone
+else a reference to it. -/
 noncomputable def tbReadOnlyKept (st : StateTb) (p : TbPlace) : Bool :=
-  !(p.path.stored || p.path.owned && !p.path.empty) || p.path.unique ||
-    match p.span with
+  !(p.path.stored || p.path.owned && !p.path.empty) ||
+    if p.path.unique then
+      !p.path.stored ||
+        match p.span, p.tag with
+        | some (aid, off, size), some tag => tbOnlyThrough st aid off size tag
+        | _, _ => false
+    else match p.span with
     | some (aid, off, size) =>
       let readable (off size : Nat) : Bool :=
         (tbLookupRootTag aid st.run.witnesses).any (tbReadable st aid off size)

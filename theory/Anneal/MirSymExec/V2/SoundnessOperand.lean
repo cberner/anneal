@@ -449,6 +449,23 @@ theorem immediateOrPartial_of_concretize {args : List Val} {base : MemoryState}
     | none => rw [hF] at hC; cases hC
     | some cfs => rw [hF] at hC; cases hC; exact .inr ⟨cfs, rfl⟩
 
+/-- The symbolic executor keeps no local in memory. -/
+theorem localIsIndirectV2_of_concretize {args : List Val} {base : MemoryState}
+    {slots : BinTree SymSlotV2} {ls : List LocalSlot} {lid : LocalId}
+    (h : concretizeLocalsV2From args base slots = some ls) :
+    localIsIndirectV2 ls lid = false := by
+  unfold localIsIndirectV2
+  cases hGet : Trusted.MirSemantics.getElem? ls lid with
+  | none => rfl
+  | some c =>
+    let ⟨sl, hC⟩ := of_binTreeToListMapOpt_getElem? h hGet
+    cases hImm : isImmediateSlot sl with
+    | true =>
+      cases immediateOrPartial_of_concretize hImm hC with
+      | inl h => let ⟨_, hEq⟩ := h; subst hEq; rfl
+      | inr h => let ⟨_, hEq⟩ := h; subst hEq; rfl
+    | false => cases sl <;> cases hImm; cases hC; rfl
+
 theorem deallocateLocal_of_concretize {args : List Val} {base : MemoryState}
     {m : MemoryState} {sl : SymSlotV2} {c : LocalSlot}
     (h : SymSlotV2.concretizeFrom args base sl = some c) :

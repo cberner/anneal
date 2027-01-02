@@ -17,7 +17,8 @@ public import Anneal.MirSymExec.V2.Canaries.Common
 
 Exercises multi-branch integer `SwitchInt` (`.splitInt`), `.sysrootCall`
 wrapping arithmetic, `.coreCall .sliceLen`, and `.discriminant` on `.enum`
-(Canary 12).
+(Canary 12), and `.coreCall .optionIsSome` and `.optionTake` on an `Option` with
+a payload enum layout (Canary 12b).
 -/
 
 public section
@@ -290,6 +291,123 @@ private theorem canary_discr_enum_tree :
       .ok (.ret u8Ty (.discriminant (.enum twoVariantEnumTy) u8Ty (.arg 0))
         [.checkVal (.discriminant (.enum twoVariantEnumTy) u8Ty (.arg 0)) u8Ty] .entry) :=
   rfl
+
+/-! ## Canary 12b: an `Option` with a payload enum layout -/
+
+/-- `Option<char>` with the layout that capture emits: `None` has a tag outside
+the range of `char`, so the type has no `.option` layout. -/
+@[expose] def optCharTy : MirTy :=
+  .adtEnum ⟨3, 4, 2, .isize, true, [0, 1], 0, .i32, false, 4294967295, 1114111,
+    .niche 1 0 0 4294967295⟩ [.struct_ ⟨1, 4, 2, []⟩ [], .struct_ ⟨2, 4, 2, [0]⟩ [.char]]
+
+/-- `pub fn is_some(x: &Option<char>) -> bool { x.is_some() }`, as capture emits
+it. -/
+@[expose] def optionIsSomeCharBody : Body :=
+  mkCanaryBody "canary::option_is_some_char"
+    [.bool, .ref .shared optCharTy, .ref .shared optCharTy] 1
+    [ { statements := [.storageLive 2, .assign ⟨2, []⟩ (.ref .shared ⟨1, [.deref]⟩)]
+        terminator := .coreCall (.optionIsSome .char) [.move ⟨2, []⟩] ⟨0, []⟩
+          (some 1) .continue_ }
+    , { statements := [.storageDead 2]
+        terminator := .return_ } ]
+
+/-- Whether the discriminant of the argument is that of `Some`. -/
+@[expose] def optIsSomeSym : SymValV2 :=
+  .binOp .eq
+    (.discriminant optCharTy (.int .isize true) (.load .entry (.arg 0) optCharTy))
+    (.conc (.scalar ⟨.isize, true, BitVec.ofNat 128 1⟩))
+
+/-- The rule for `Option::is_some` applies. -/
+private theorem canary_option_is_some_char_tree :
+    symExecTreeV2 optionIsSomeCharBody SymCutConfigV2.empty 8
+        (initSymFrameV2 0 optionIsSomeCharBody) [] =
+      .ok (.ret .bool optIsSomeSym
+        [ .reborrowValid .entry .shared optCharTy (.arg 0)
+        , .checkVal (.arg 0) (.ref .shared optCharTy)
+        , .reborrowValid .entry .shared optCharTy (.arg 0)
+        , .checkVal optIsSomeSym .bool ] .entry) := rfl
+
+/-- A call of `Option::take`. Capture emits none for this type, because it takes
+the body of the library function instead. -/
+@[expose] def optionTakeCharBody : Body :=
+  mkCanaryBody "canary::option_take_char"
+    [optCharTy, .ref .mut optCharTy] 1
+    [ { statements := []
+        terminator := .coreCall (.optionTake .char) [.move ⟨1, []⟩] ⟨0, []⟩
+          (some 1) .continue_ }
+    , { statements := []
+        terminator := .return_ } ]
+
+@[expose] def optionTakeCharProg : Program := mkCanaryProg optionTakeCharBody
+
+@[expose] def optNoneSym : SymValV2 := .conc (.adtVal 0 (.tuple []))
+@[expose] def optTakeMem : SymMemV2 := .store .entry (.arg 0) optCharTy optNoneSym
+
+/-- The rule for `Option::take` applies: the call returns the old value and
+stores `None`. -/
+private theorem canary_option_take_char_tree :
+    symExecTreeV2 optionTakeCharBody SymCutConfigV2.empty 4
+        (initSymFrameV2 0 optionTakeCharBody) [] =
+      .ok (.ret optCharTy (.load .entry (.arg 0) optCharTy)
+        [ .reborrowValid .entry .mut optCharTy (.arg 0)
+        , .writable .entry (.arg 0) optCharTy optNoneSym
+        , .checkVal (.load .entry (.arg 0) optCharTy) optCharTy ] optTakeMem) := rfl
+
+/-- `Some(c)` as a value of the payload enum. -/
+@[expose] def optSomeVal (c : Val) : Val := .adtVal 1 (.tuple [c])
+
+/-- `Option::take` on a place that holds `Some(c)` returns it and leaves `None`
+behind. -/
+theorem canary_option_take_char_verified
+    (q : Query) (hValid : ValidEntryArgsV2 optionTakeCharBody q)
+    (p : PtrVal) (c : Val) (mem1 : MemoryState)
+    (hArgs : q.args = [.ptr p])
+    (hRef : refValidInMem
+      (entryMemoryForArgsV2 q.callerMem [.ref .mut optCharTy] q.args)
+      .mut optCharTy (.ptr p) = .ok ())
+    (hRead : readMemPtrV2
+      (entryMemoryForArgsV2 q.callerMem [.ref .mut optCharTy] q.args)
+      optCharTy p = .ok (optSomeVal c))
+    (hChk : checkValV2 (optSomeVal c) optCharTy = true)
+    (hWrite : writeMemPtrV2
+      (entryMemoryForArgsV2 q.callerMem [.ref .mut optCharTy] q.args)
+      optCharTy p (.adtVal 0 (.tuple [])) = .ok mem1) :
+    let out : TerminalOut := .returned ⟨optSomeVal c, extractCallerMemory q.callerMem mem1⟩
+    WellFormedV2 (entryProgForBody optionTakeCharProg 0) q ∧
+      BehaviorV2 (entryProgForBody optionTakeCharProg 0) q out ∧
+      SatisfiesPostV2 (entryProgForBody optionTakeCharProg 0) q (fun o => o = out) := by
+  let base := entryMemoryForArgsV2 q.callerMem [.ref .mut optCharTy] q.args
+  have hArgLen : ∀ k, k < optionTakeCharBody.argumentCount →
+      ∃ w, Trusted.MirSemantics.getElem? q.args k = some w := by
+    intro k hk
+    cases k with
+    | zero => rw [hArgs]; exact ⟨.ptr p, rfl⟩
+    | succ k1 =>
+      exact False.elim (Nat.not_lt_zero k1 (Nat.lt_of_succ_lt_succ hk))
+  have hEv0 : (SymValV2.arg 0).evalFrom q.args base = some (.ptr p) := by
+    rw [SymValV2.evalFrom_arg, hArgs]; rfl
+  have hEntry : (SymMemV2.entry).evalFrom q.args base = some base := rfl
+  have hEvNone : optNoneSym.evalFrom q.args base =
+      some (.adtVal 0 (.tuple [])) := rfl
+  have hMem1 : optTakeMem.evalFrom q.args base = some mem1 := by
+    rw [optTakeMem, SymMemV2.evalFrom_store, hEntry, hEv0, hEvNone]
+    dsimp only [valStoreMem?]
+    rw [hWrite]
+  have hEvOld : (SymValV2.load .entry (.arg 0) optCharTy).evalFrom q.args base =
+      some (optSomeVal c) := by
+    rw [SymValV2.evalFrom_load, hEntry, hEv0]
+    dsimp only [valLoadMem?]
+    rw [hRead]
+  exact symExecV2_exact_of_tree_forArgs
+    (p := optionTakeCharProg) (defId := 0) (body := optionTakeCharBody) (q := q)
+    (out := .returned ⟨optSomeVal c, extractCallerMemory q.callerMem mem1⟩)
+    (onCutBlock := fun _ _ _ => False) (onCutCall := fun _ _ _ _ _ _ => False)
+    rfl (by decide) hValid hArgLen canary_option_take_char_tree
+    (fun _ _ _ h => False.elim h) (fun _ _ _ _ _ _ h => False.elim h)
+    ⟨⟨⟨base, .ptr p, hEntry, hEv0, hRef⟩,
+      ⟨base, p, .adtVal 0 (.tuple []), mem1, hEntry, hEv0, hEvNone, rfl, hWrite⟩,
+      ⟨optSomeVal c, hEvOld, hChk⟩, trivial⟩,
+      mem1, optSomeVal c, hMem1, hEvOld, rfl, by cases c <;> rfl, rfl⟩
 
 end Anneal.MirSymExec.V2.Canaries
 

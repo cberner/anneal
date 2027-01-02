@@ -49,11 +49,11 @@ noncomputable def readField (m : MemoryState) (aid : Nat) (off : UInt64) (delta 
     (ty : MirTy) (ls : List LocalSlot) (extent : Nat := 56) :
     Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState) :=
   match findAllocation aid m.allocations with
-  | none => .error .undefined
+  | none => .error (spanFaultV2 none off.toNat extent)
   | some a =>
     if !isAligned a off.toNat 3 || (true && (!a.live || !isInBounds a off.toNat extent)) ||
         (false && Nat.blt 0 width && !a.live) || !Nat.blt (startByte off delta) (Nat.pow 2 64)
-      then .error .undefined
+      then .error (spanFaultV2 (some a) off.toNat extent)
     else match loadIndirectV2 m ty ⟨aid, startByte off delta⟩ with
       | .error k => .error k
       | .ok v => .ok (ty, v, ls, m)

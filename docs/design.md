@@ -189,6 +189,12 @@ with a kernel-verified instantiation route into $M_{\text{ref}}$):
   - An `unsafe fn` carries explicit specification preconditions that formalize
     its `# Safety` requirements; callers inside verified code must prove those
     preconditions at each call site.
+  - Captured MIR has no lifetimes, so no claim covers those of the references
+    that a function returns or stores for its caller. The borrow checker has
+    checked them, except where `unsafe` code makes up a lifetime with a
+    `transmute` or from a raw pointer. A safe function with such code can have
+    an accepted claim and still return a reference that outlives its memory.
+    The receipt names the functions with such code.
 - **Encapsulating `unsafe` behind safe abstractions:** A library often
   maintains a private data-structure invariant (for example, that an internal
   pointer is non-null and aligned, or that a length field never exceeds
@@ -228,6 +234,19 @@ state can reach `undefined` or `unsupported`—ruling out out-of-bounds or
 unaligned memory accesses, dangling pointer dereferences, aliasing violations,
 division by zero, invalid scalar bit patterns (such as a `bool` byte other than
 `0` or `1`), and unsynchronized data races.
+
+Only the experimental Tree Borrows profile has a model of aliasing. The default
+profile refuses functions that use both references and raw pointers. For the
+others it relies on the borrow checker of `rustc`, which is known to accept some
+safe code that breaks the rules of references. One defect is
+[rust-lang/rust#84591](https://github.com/rust-lang/rust/issues/84591). In
+another, a trait method relies on a lifetime bound that the types of its `impl`
+imply, and generic code calls it for a type that stands under a `for<..>`, such
+as the associated type in `dyn for<'b> Out<'b, O = &'static &'b ()>`. `rustc`
+does not check that such a type is well-formed. In a third, a method takes a
+lifetime bound from an associated type that its signature names, such as a
+receiver `&self` in an `impl` for `<Guard<V> as Id>::X`, and its callers prove
+only what the normalized type needs.
 
 ### 2. Preconditions, postconditions, and invariants
 

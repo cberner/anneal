@@ -202,10 +202,10 @@ private theorem checkedBorrow {st : StateTb}
       (.inr reader) rfl (Nat.le_of_eq (Nat.zero_add k))
   refine ⟨?_, y, ?_, ?_, ok, more, fresh⟩
   · change (match findAllocation id st.mem.allocations with
-      | none => Except.error FaultKind.undefined
+      | none => Except.error (spanFaultV2 none 0 (k * 1))
       | some a =>
         if !a.live || !isInBounds a 0 (k * 1) || !isAligned a 0 0 then
-          .error .undefined
+          .error (spanFaultV2 (some a) 0 (k * 1))
         else tbDecodeOwnedValid st.mem false [id] (.array byte k)
           ((a.bytes.drop 0).take (k * 1))) = .ok ()
     have room : isInBounds ⟨id, 0, .mut, storage bs, true⟩ 0 k = true :=

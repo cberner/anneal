@@ -71,9 +71,9 @@ accepted. Otherwise the range is `[offset, offset + size)` for `size >= 0`, or
 allocation. The non-negative case reuses `ptrAddInMem`. The negative case
 checks `delta < 2^63`, provenance, liveness, `offset <= len`, and
 `delta <= offset`. Both `isize` and `usize` counts (`IntWidth.isize`) are
-accepted. Conservative divergences: a zero offset still requires a live
-allocation, and a negative count with a zero-sized pointee and no provenance
-is `.undefined`. -/
+accepted. A zero offset from a pointer with provenance still requires a live
+allocation, as in `ptrAddInMem`. Conservative divergence: a negative count with
+a zero-sized pointee and no provenance is `.undefined`. -/
 noncomputable def evalPtrOffsetV2 (mem : MemoryState) (elemSize : Nat)
     (p : PtrVal) (countVal : Val) : Except FaultKind Val :=
   match countVal with
@@ -96,11 +96,11 @@ noncomputable def evalPtrOffsetV2 (mem : MemoryState) (elemSize : Nat)
           | none => .error .undefined
           | some aid =>
             match findAllocation aid mem.allocations with
-            | none => .error .undefined
+            | none => .error (spanFaultV2 none p.offsetBytes.toNat delta)
             | some a =>
               if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
                   !Nat.ble delta p.offsetBytes.toNat then
-                .error .undefined
+                .error (spanFaultV2 (some a) p.offsetBytes.toNat delta)
               else
                 .ok (.ptr { p with
                   offsetBytes := UInt64.ofNat (p.offsetBytes.toNat - delta) })
@@ -1202,13 +1202,13 @@ noncomputable def sliceElemAddrV2 (mem : MemoryState) (elem : MirTy)
           match p.allocId with
           | none => .error .unsupported
           | some aid =>
+            let elemOff := p.offsetBytes.toNat + idx * elemLay.size
             match findAllocation aid mem.allocations with
-            | none => .error .undefined
+            | none => .error (spanFaultV2 none elemOff elemLay.size)
             | some a =>
-              let elemOff := p.offsetBytes.toNat + idx * elemLay.size
               if !a.live || !isInBounds a elemOff elemLay.size ||
                   !isAligned a elemOff elemLay.alignLog2 then
-                .error .undefined
+                .error (spanFaultV2 (some a) elemOff elemLay.size)
               else
                 .ok (leafTy, aid, elemOff + subOff)
   | _ => .error .unsupported
@@ -1317,14 +1317,14 @@ noncomputable def readDerefProjectedV2 (locals : List LocalSlot)
             | .ok (leafTy, off) =>
               match layoutOfTyV2 leafTy, findAllocation aid mem.allocations with
               | none, _ => .error .unsupported
-              | _, none => .error .undefined
+              | _, none => .error (spanFaultV2 none pv.offsetBytes.toNat ptLay.size)
               | some leafLay, some a =>
                 if !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 ||
                     (isRef && (!a.live ||
                       !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||
                     (!isRef && Nat.blt 0 leafLay.size && !a.live) ||
                     !Nat.blt off (Nat.pow 2 tp.ptrBits) then
-                  .error .undefined
+                  .error (spanFaultV2 (some a) pv.offsetBytes.toNat ptLay.size)
                 else
                   -- References already checked whole-pointee liveness and
                   -- bounds above; for raw pointers, non-zero projection
@@ -1370,13 +1370,13 @@ noncomputable def readDerefProjectedV2 (locals : List LocalSlot)
                 | .ok optVal => .ok (leafTy, optVal, locals, mem)
             | some aid =>
               match findAllocation aid mem.allocations with
-              | none => .error .undefined
+              | none => .error (spanFaultV2 none pv.offsetBytes.toNat ptLay.size)
               | some a =>
                 if !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 ||
                     (isRef && (!a.live || !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||
                     (!isRef && Nat.blt 0 leafLay.size && !a.live) ||
                     !Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 tp.ptrBits) then
-                  .error .undefined
+                  .error (spanFaultV2 (some a) pv.offsetBytes.toNat ptLay.size)
                 else
                   -- References already checked whole-pointee liveness and
                   -- bounds above; for raw pointers, non-zero projection
@@ -2522,14 +2522,21 @@ noncomputable def tbCommitMemRead (st : StateTb) (mem1 : MemoryState)
 
 /-- Read and provenance-check ONLY the discriminant/tag bytes of an in-memory
 `Option<inner>` during `.downcast 1` under Tree Borrows, leaving disjoint
-payload bytes untouched. -/
+payload bytes untouched.
+
+Rust reads no tag here: going into a variant only changes the layout
+(`compiler/rustc_const_eval/src/interpret/projection.rs:219-222`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, which
+`loadVariantV2` quotes). So each failure of this read is `.unsupported`: also if
+the tag names `None` or has no valid value, or if Tree Borrows forbids the read.
+Undefined behavior can only be what reads the discriminant or the payload. -/
 noncomputable def tbDowncastOptionTag (st : StateTb) (aid base : Nat)
     (tagOpt : Option Nat) (inner : MirTy) (someOff : Nat) : Except FaultKind StateTb :=
   match layoutOfTyV2 (.option inner) with
   | Option.none => .error .unsupported
   | Option.some optLay =>
     match readBytes st.mem ⟨aid, base⟩ optLay.size optLay.alignLog2 with
-    | .error k => .error k
+    | .error _ => .error .unsupported
     | .ok allBytes =>
       let (tagRel, tagSz, needNoProv) :=
         match inner with
@@ -2537,27 +2544,30 @@ noncomputable def tbDowncastOptionTag (st : StateTb) (aid base : Nat)
         | .vec _ => (vecCapOffsetV2, 8, true)
         | _ => (0, someOff, true)
       match tbAccessMem st (Option.some aid) tagOpt (base + tagRel) tagSz .read with
-      | .error k => .error k
+      | .error _ => .error .unsupported
       | .ok st1 =>
         let tagBytes := (allBytes.drop tagRel).take tagSz
         if needNoProv && !tbBytesHaveNoProv tagBytes then .error .unsupported
         else match inner, initBytes? tagBytes with
-          | _, Option.none => .error .undefined
+          | _, Option.none => .error .unsupported
           | .ref _ _, Option.some raw | .box _, Option.some raw =>
             match readPtrProv? tagBytes with
             | Option.some prov =>
-              if prov.isNone && Nat.beq (decodeUInt profileV2TargetEndian raw) 0 then .error .undefined
+              if prov.isNone && Nat.beq (decodeUInt profileV2TargetEndian raw) 0 then
+                .error .unsupported
               else .ok st1
-            | Option.none => .error .undefined
+            | Option.none => .error .unsupported
           | .vec _, Option.some raw =>
             if Nat.blt (decodeUInt profileV2TargetEndian raw) isizeMaxBytes then .ok st1
-            else .error .undefined
+            else .error .unsupported
           | _, Option.some raw =>
-            if Nat.beq (decodeUInt profileV2TargetEndian raw) 1 then .ok st1 else .error .undefined
+            if Nat.beq (decodeUInt profileV2TargetEndian raw) 1 then .ok st1 else .error .unsupported
 
 /-- Read and provenance-check ONLY the discriminant/tag bytes of an in-memory
 `.adtEnum`/`.recAdt` during `.downcast vi` under Tree Borrows, leaving disjoint
-payload field bytes untouched so split-borrows of sibling fields stay valid. -/
+payload field bytes untouched so split-borrows of sibling fields stay valid.
+As in `tbDowncastOptionTag`, each failure is `.unsupported`: also if the tag
+names another variant, or if the enum has no valid value as a whole. -/
 noncomputable def tbDowncastAdtTag (st : StateTb) (aid base vi : Nat)
     (tagOpt : Option Nat) (eTy : MirTy) : Except FaultKind StateTb :=
   let lOpt :=
@@ -2565,7 +2575,7 @@ noncomputable def tbDowncastAdtTag (st : StateTb) (aid base vi : Nat)
   match lOpt, layoutOfTyV2 eTy with
   | Option.some l, Option.some eLay =>
     match readBytes st.mem ⟨aid, base⟩ eLay.size eLay.alignLog2 with
-    | .error k => .error k
+    | .error _ => .error .unsupported
     | .ok allBytes =>
       let (tagRel, tagSz) :=
         match l.encoding with | .single | .empty => (0, 0) | _ => (l.tagOffset, l.tagWidth.byteSize)
@@ -2573,10 +2583,9 @@ noncomputable def tbDowncastAdtTag (st : StateTb) (aid base vi : Nat)
         if Nat.beq tagSz 0 then .ok st
         else tbAccessMem st (Option.some aid) tagOpt (base + tagRel) tagSz .read
       match stRes, adtDecodeVariantV2 profileV2TargetEndian l allBytes with
-      | .error k, _ | _, .error k => .error k
-      | _, .ok Option.none => .error .undefined
+      | .error _, _ | _, .error _ | _, .ok Option.none => .error .unsupported
       | .ok st1, .ok (Option.some w) =>
-        if !Nat.beq w vi then .error .undefined
+        if !Nat.beq w vi then .error .unsupported
         else if adtVariantTaggedV2 l vi &&
             !tbBytesHaveNoProv ((allBytes.drop tagRel).take tagSz) then .error .unsupported
         else .ok st1

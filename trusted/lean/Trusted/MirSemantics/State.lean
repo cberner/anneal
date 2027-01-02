@@ -1954,10 +1954,14 @@ provenance-free bits.
 
 Those bits need not be the address of a function, so a body with raw-pointer
 locals may not return a function pointer (`bodyReturnsFnPtrV2`). Safe code could
-call it (`transmuteMakesFnPtrV2`). The body has no other way to give one to safe
-code. It has no references, and the machine runs the functions that it calls.
-This also refuses an unsafe function that returns a function pointer which it
-reads through a raw pointer of its caller. -/
+call it (`transmuteMakesFnPtrV2`). The body has no references, and the machine
+runs the functions that it calls. This also refuses an unsafe function that
+returns a function pointer which it reads through a raw pointer of its caller.
+
+The body can still write a function pointer to the memory of its caller through
+a raw pointer, under another type than the caller reads there: after a cast of
+the pointer, or as bytes. No check of the body can tell which type the caller
+has for that memory, so receipts say that a claim does not cover this. -/
 noncomputable def bodyMixesRefsAndRawPtrsV2 (body : Body) : Bool :=
   tyListHasHandleSlicePtrV2 body.locals && bodyHasRawPtrLocalV2 body ||
   (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body ||
@@ -2150,6 +2154,16 @@ class RunWatch where
 
 @[reducible] def watchedRuns : RunWatch := ⟨true⟩
 
+/-- The runs that the claims about `p` speak of. They are watched if `p` has a
+body that can break the references of a caller (`programMayBreakRefsTb`). A
+specification that states a law with the relations of the machine has to use
+these runs, too. The auditor checks this (`verifySpecMachine` in
+`trusted/audit/TrustedBoundary/SpecLint.lean`). -/
+@[reducible] noncomputable def runsOfTb (p : Program) : RunWatch :=
+  match programMayBreakRefsTb p with
+  | false => unwatchedRuns
+  | true => watchedRuns
+
 /-- What a watched run keeps: its arguments with their types and tags, the tags
 of the pointers that were in memory at its start (`memTags`), the type metadata
 of its first body, whether that is an `unsafe fn`, and whether it has entered a
@@ -2158,8 +2172,10 @@ body that can break references (`bodyMayBreakRefsTb`) and one with raw pointers
 its caller, each with its allocation (`tbTrackPointers`). `witnesses` are
 references that the caller has meanwhile to its allocations, in the same form
 (`tbWitness`). The end of the run needs all this (`tbCallerSafe`). `fnPtrs` says
-whether the program can read a function pointer (`programHasFnPtrTb`). In a run
-that is not watched, this stays as it is by default in `StateTb`. -/
+whether the program can read a function pointer (`programHasFnPtrTb`), and
+`madeFnPtrs` and `unsafeFnPtrs` which ones it makes (`programFnPtrsTb`,
+`programUnsafeFnPtrsTb`). In a run that is not watched, this stays as it is by
+default in `StateTb`. -/
 structure TbRun where
   argTys : List MirTy := []
   args : List Val := []
@@ -2170,6 +2186,8 @@ structure TbRun where
   mayBreakRefs : Bool := false
   tracked : List (AllocId × Nat) := []
   fnPtrs : Bool := false
+  madeFnPtrs : List (Nat × Nat) := []
+  unsafeFnPtrs : List (Nat × Nat) := []
   rawPtrsUsed : Bool := false
   witnesses : List (AllocId × Nat) := []
 
@@ -2712,13 +2730,14 @@ noncomputable def checkRefAllocTb (m : MemoryState) (aid : AllocId)
     (off size : Nat) (alignLog2? : Option Nat) (reqMut : Mutability) :
     Except FaultKind Allocation :=
   match findAllocation aid m.allocations with
-  | Option.none => .error .undefined
+  | Option.none => .error (spanFaultV2 Option.none off size)
   | Option.some a =>
     let alignOk :=
       match alignLog2? with
       | Option.none => true
       | Option.some al => isAligned a off al
-    if !a.live || !isInBounds a off size || !alignOk then .error .undefined
+    if !a.live || !isInBounds a off size || !alignOk then
+      .error (spanFaultV2 (Option.some a) off size)
     else if Mutability.beq reqMut .mut && Nat.blt 0 size &&
         !Mutability.beq a.mutability .mut then
       .error .undefined
@@ -3916,6 +3935,62 @@ of a function pointer. If none has, no place can be read as one. -/
 noncomputable def programHasFnPtrTb (p : Program) : Bool :=
   p.bodies.any (fun b => b.locals.any (tyReachesTb tyIsFnPtrTb))
 
+/-- The operands of `rv`. -/
+noncomputable def rvalueOperands : Rvalue → List Operand
+  | .use op | .useRetag op | .unaryOp _ op | .cast _ op _
+  | .repeat_ op _ _ | .aggregateRangeTo _ op | .aggregateRangeFrom _ op
+  | .aggregateUnion _ _ op | .reifyFnPtr _ op _
+  | .aggregateOption _ _ (some op) => [op]
+  | .binaryOp _ a b | .aggregateRange _ a b | .aggregateRawPtr _ _ a b => [a, b]
+  | .aggregateTuple ops | .aggregateArray _ ops | .aggregateStruct _ ops
+  | .aggregateAdtEnum _ _ ops => ops
+  | .discriminant _ | .ref _ _ | .addressOf _ _ | .fakeAddressOf _
+  | .aggregateOption _ _ none | .aggregateOrdering _ | .unsupported => []
+
+/-- The operands of `term`. -/
+noncomputable def terminatorOperands : TerminatorKind → List Operand
+  | .call _ args _ _ _ | .coreCall _ args _ _ _ | .sysrootCall _ args _ _ _
+  | .callNe _ args _ _ _ | .callVia _ _ args _ _ _
+  | .vtableCall _ _ args _ _ _ | .osSync _ args _ _ _ => args
+  | .callIndirect _ func args _ _ _ => func :: args
+  | .switchInt op _ | .assert op _ _ _ _ => [op]
+  | .goto _ | .return_ | .unreachable | .unwindResume | .drop _ _ _
+  | .unsupported => []
+
+/-- The function pointers that `p` makes, by a conversion of a function item
+(`Rvalue.reifyFnPtr`) or as a constant. Each is the `id` of its type
+`MirTy.fnPtr id`, and its offset into the reserved allocation `0`, which is one
+more than the index of the body (`ConstLit.fnPtr`). Capture checks that each
+function has the signature of that type. -/
+noncomputable def programFnPtrsTb (p : Program) : List (Nat × Nat) :=
+  let constants (ops : List Operand) : List (Nat × Nat) :=
+    ops.filterMap fun op => match op with
+      | .constant ⟨.fnPtr id, .fnPtr callee⟩ => some (id, callee + 1)
+      | _ => none
+  p.bodies.flatMap fun b => b.basicBlocks.flatMap fun bb =>
+    constants (terminatorOperands bb.terminator) ++
+      bb.statements.flatMap fun stmt => match stmt with
+        | .assign _ (.reifyFnPtr callee _ (.fnPtr id)) => [(id, callee + 1)]
+        | .assign _ rv => constants (rvalueOperands rv)
+        | _ => []
+
+/-- The conversions in `p` of a pointer to a safe function into one to an
+`unsafe fn` with the same signature (`CastKind.unsafeFnPointer`), as the `id` of
+each type `MirTy.fnPtr id`. This leaves out one whose operand is a part of a
+local or behind a pointer. -/
+noncomputable def programUnsafeFnPtrsTb (p : Program) : List (Nat × Nat) :=
+  p.bodies.flatMap fun b => b.basicBlocks.flatMap fun bb =>
+    bb.statements.filterMap fun stmt => match stmt with
+      | .assign _ (.cast .unsafeFnPointer op (.fnPtr to)) =>
+        let source := match op with
+          | .copy ⟨local_, []⟩ | .move ⟨local_, []⟩ => getElem? b.locals local_
+          | .constant c => some c.ty
+          | _ => none
+        match source with
+        | some (.fnPtr from_) => some (from_, to)
+        | _ => none
+      | _ => none
+
 /-- Entry state initialization under Tree Borrows (`mirProfileVersion = 3`):
 registers root borrow trees for caller allocations, seeds `memTags` for
 raw-pointer-bearing entry struct pointees, opens root `FnEntry` frame
@@ -3991,7 +4066,9 @@ noncomputable def initStateTbWith [runs : RunWatch] (p : Program) (progMeta : Tb
                     argTys := paramTys, args := q.args, argTags := argTags'
                     memTags := stRetagged.memTags, tmeta := entryMeta
                     isUnsafe := body.isUnsafe
-                    fnPtrs := programHasFnPtrTb p } }
+                    fnPtrs := programHasFnPtrTb p
+                    madeFnPtrs := programFnPtrsTb p
+                    unsafeFnPtrs := programUnsafeFnPtrsTb p } }
                   let st := if tbNeedsTracking body entryMeta paramTys then
                     tbTrackPointers st else st
                   let st := if paramTys.any tyNeedsWitnessTb then

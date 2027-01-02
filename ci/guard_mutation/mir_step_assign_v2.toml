@@ -277,6 +277,209 @@ sanity_module = "StepAssignSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "step_v2_place_mention_fault"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "evalStatementV2 has no verdict about a PlaceMention of a place that only cannot be read"
+anchor = '''
+      .fault (placeMentionFaultV2 body.locals frame.locals mem place k)
+    | .ok (ty, _, _, _) =>'''
+replacement = '''
+      .fault k
+    | .ok (ty, _, _, _) =>'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_place_mention_unreadable"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_place_mention_fault_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "placeMentionFaultV2 is undefined if the place is not in bounds of the allocation of its pointer"
+anchor = "          if Nat.beq off 0 then .unsupported"
+replacement = "          if true then .unsupported"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_place_mention_unreadable"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_place_mention_moved"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "placeMentionFaultV2 has no verdict if the pointer has no value, because it may be moved"
+anchor = "          | _, .ok none => .error .unsupported"
+replacement = "          | _, .ok none => .error .undefined"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_place_mention_unreadable"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_place_mention_dead"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "placeMentionFaultV2 is undefined if the local of the pointer is dead"
+anchor = '''
+          | .dead => .error .undefined
+          | .partialTuple _ | .movedEnumDiscr _ => .error .unsupported
+        let offRes'''
+replacement = '''
+          | .dead => .error .unsupported
+          | .partialTuple _ | .movedEnumDiscr _ => .error .unsupported
+        let offRes'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_place_mention_unreadable"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_place_mention_indirect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "placeMentionFaultV2 reads a pointer local in memory"
+anchor = '''
+            match loadIndirectV2 mem baseTy mplace with
+            | .ok optVal => .ok optVal
+            | .error _ => .error .unsupported'''
+replacement = "            .error .unsupported"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_place_mention_indirect"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_moved"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "evalStatementV2 has no verdict about a copy of a moved pointer"
+anchor = "          .fault (assignFaultV2 body.locals frame.locals mem dstTy rvalue k)"
+replacement = "          .fault k"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_moved"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_moved_local"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "assignFaultV2 looks for a local without a value"
+anchor = "      | .immediate none, _ | .movedEnumDiscr _, _ => .unsupported"
+replacement = "      | .movedEnumDiscr _, _ => .unsupported"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_moved"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_moved_field"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "assignFaultV2 looks for a field that was moved out of a tuple"
+anchor = '''
+        match getElem? fs idx with
+        | some none => .unsupported
+        | _ => k'''
+replacement = '''
+        match getElem? fs idx with
+        | _ => k'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_moved"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_moved_deref"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "assignFaultV2 looks for a pointer local in memory without a value"
+anchor = '''
+        match loadIndirectV2 mem baseTy mplace with
+        | .ok none => .unsupported
+        | _ => k'''
+replacement = '''
+        match loadIndirectV2 mem baseTy mplace with
+        | _ => k'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_moved"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_moved_indirect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "assignFaultV2 looks for a place in a local in memory without a value"
+anchor = '''
+        | .ok (_, none, _, _) => .unsupported
+        | _ => k
+      | _, _ => k'''
+replacement = '''
+        | _ => k
+      | _, _ => k'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_moved"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_assign_moved_box"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "assignFaultV2 covers the cast of a moved Box"
+anchor = "  | .box _, .use (.copy place) | .ref _ _, .cast .boxAsRef (.copy place) _ =>"
+replacement = "  | .box _, .use (.copy place) =>"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_assign_moved"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_tb_place_mention_fault"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "evalStatementTb has no verdict about a PlaceMention of a place that only cannot be read"
+anchor = '''
+              .fault (placeMentionFaultV2 body.locals f.frame.locals st2.mem
+                place k)'''
+replacement = '''
+              .fault k'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_tb_place_mention_unreadable"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_tb_place_mention_fault_ptr"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "evalStatementTb has no verdict about a PlaceMention behind a pointer without a value"
+anchor = '''
+        | .error k =>
+          .fault (placeMentionFaultV2 body.locals f.frame.locals st0.mem place k)'''
+replacement = "        | .error k => .fault k"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_tb_place_mention_unreadable"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_tb_place_mention_fault_dead"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "evalStatementTb has no verdict about a PlaceMention of a dead local"
+anchor = '''
+      .fault (placeMentionFaultV2 body.locals f.frame.locals st.mem place
+        .undefined)'''
+replacement = "      .fault .undefined"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_tb_place_mention_unreadable"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_place_mention_zst_deref"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
 target_module = "Trusted/MirSemantics/Step/AssignV2"

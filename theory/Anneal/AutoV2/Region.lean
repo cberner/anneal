@@ -186,11 +186,11 @@ supports none of them. -/
     | none => .error .unsupported
     | some (mu', q, n) =>
       match sliceFromRawPartsCheck m (Mutability.beq mu' .mut) 1 0 q n with
-      | .error k => .error k
+      | .error _ => .error .unsupported
       | .ok _ => .ok ()
   else
     match keyBufferLoansV2 m ty v with
-    | .error k => .error k
+    | .error _ => .error .unsupported
     | .ok _ => recOwnedValidFromV2 m (Mutability.beq mu .mut) [aid] ty v
 
 /-- What `lendsMore` excludes. -/
@@ -265,11 +265,11 @@ theorem refValid_ptr {ty : MirTy} (hShape : isThinShape ty = true)
         | none => .error .unsupported
         | some lay =>
           match findAllocation aid m.allocations with
-          | none => .error .undefined
+          | none => .error (spanFaultV2 none o.toNat lay.size)
           | some a =>
             if !a.live || !isInBounds a o.toNat lay.size ||
                 !isAligned a o.toNat lay.alignLog2 then
-              .error .undefined
+              .error (spanFaultV2 (some a) o.toNat lay.size)
             else if Mutability.beq mu .mut && Nat.blt 0 lay.size &&
                 !Mutability.beq a.mutability .mut then
               .error .undefined

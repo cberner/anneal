@@ -1730,39 +1730,28 @@ theorem tyHasRefLeafV2_of_holder {ty : MirTy} (h : isRefHolderTyV2 ty = true)
   | adtEnum l vs => exact tyListHasRefLeafV2_of_refData vs (bool_and_right h) p
   | _ => cases h
 
-/-- A step that finds a value not valid has undefined behavior, whatever the
-value and the memory are, unless the check of the type of the value follows
-stored references. The type alone decides that. -/
+/-- A step that finds a value not valid has undefined behavior, unless the value
+leads to a place that holds references, or has a reference to zero bytes that
+only the model rejects. -/
 theorem canary_refFaultV2_undefined {ty : MirTy}
     (admitted : isSupportedV2LocalTy ty = true)
-    (flat : tyFollowsStoredRefsV2 ty = false) (m : MemoryState) (v : Val) :
-    refFaultV2 m ty v = .undefined := by
+    (flat : tyLeadsToRefsV2 ty = false) (m : MemoryState) (v : Val)
+    (vtables : List VTableDesc)
+    (live : hasStaleEmptyRefV2 vtables m m.allocations [ty] [v] = false) :
+    refFaultV2 m ty v vtables = .undefined := by
+  unfold refFaultV2
+  rw [live]
   have list : refsFaultV2 [ty] = .undefined := by
-    change (if (tyFollowsStoredRefsV2 ty || false) = true then _ else _) = _
+    change (if (tyLeadsToRefsV2 ty || false) = true then _ else _) = _
     rw [flat]
     rfl
   cases ty with
   | ref reqMut pt =>
     change (if (isSupportedV2LocalTy (.ref reqMut pt) &&
-      !tyFollowsStoredRefsV2 (.ref reqMut pt)) = true then _ else _) = _
+      !tyLeadsToRefsV2 (.ref reqMut pt)) = true then _ else _) = _
     rw [admitted, flat]
     rfl
   | _ => exact list
-
-/-- The same holds for a step that also asks whether the value overlaps itself,
-unless the value is valid and its parts are disjoint without the stored
-references. A model that does not follow those finds nothing wrong with such a
-value. -/
-theorem canary_payloadFaultV2_undefined {ty : MirTy}
-    (admitted : isSupportedV2LocalTy ty = true)
-    (flat : tyFollowsStoredRefsV2 ty = false) (vtables : List VTableDesc)
-    (m : MemoryState) (v : Val) {valid : Bool}
-    (wrong : (valid && spansPairwiseDisjoint (valueAccessSpansWithVTables vtables
-      m (storedRefsAsRawV2 false ty) v)) = false) :
-    payloadFaultV2 vtables m ty v valid = .undefined := by
-  unfold payloadFaultV2
-  rw [Bool.and_assoc, wrong, Bool.and_false]
-  exact canary_refFaultV2_undefined admitted flat m v
 
 /-- What `leavesUsablePtrsV2` relies on, because it asks of a reference that a
 body has written only whether its memory is live: a body does not get one from a

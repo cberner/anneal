@@ -329,6 +329,59 @@ fn a_clone_keeps_the_padding_if_the_library_copies_bytes() {
     });
 }
 
+/// A `Vec` with one element of 16 KiB, which is half of what a `Vec` can hold
+/// on a target with 16-bit pointers.
+#[test]
+fn a_push_to_a_full_vec_has_no_verdict_if_it_drops_a_buffer() {
+    on_targets(&[MSP430], |on| {
+        let big = |field: &Ty| strukt(169, 16384, 14, &[(0, field.clone())]);
+        // Push `val` to a `Vec` that holds `held`.
+        let push = |op: &Value, field: Ty, held: Val, val: Val| {
+            let elem = big(&field);
+            let mut held = on.holding(2, &field, &held).bytes;
+            held.resize(16384, AllocByte::Uninit);
+            let buffer = Allocation { align_log2: 14, bytes: held, ..alloc(2, MUT, &[]) };
+            let vec_ty = vec_of(elem.clone());
+            let full = Val::Vec { ptr: at(2, 0), cap: 1, len: 1 };
+            let byte = Allocation { align_log2: 0, ..alloc(3, MUT, &[9]) };
+            let mem = [on.holding(1, &vec_ty, &full), buffer, byte];
+            let args = [(reference(MUT, vec_ty), ptr(1, 0)), (elem, Val::Tuple(vec![val]))];
+            call_for(on.name, &mem, op, &args, &Ty::Unit).0
+        };
+        let (plain, drops) = (json!({ "kind": "vec_push" }), vec_op("push_drop", json!({})));
+        let empty = Val::Vec { ptr: PtrVal { alloc_id: None, ..at(0, 1) }, cap: 0, len: 0 };
+        let owner = Val::Vec { ptr: at(3, 0), cap: 1, len: 1 };
+        assert_eq!(push(&plain, U8, Val::u8(7), Val::u8(5)), Unwound);
+        assert_eq!(push(&plain, vec_of(U8), empty.clone(), empty.clone()), Unwound);
+        assert_eq!(push(&plain, vec_of(U8), empty, owner), Unsupported);
+        assert_eq!(push(&drops, U8, Val::u8(7), Val::u8(5)), Unsupported);
+    });
+}
+
+/// `push_drop` is `push` as long as the `Vec` can grow.
+#[test]
+fn a_push_that_may_drop_its_argument_appends_it() {
+    on_each_target(|on| {
+        let op = vec_op("push_drop", json!({}));
+        let args = [the_vec(MUT), (U8, Val::u8(7))];
+        let (got, mem) = call_for(on.name, &memory(on, &[&[1, 2, 3]]), &op, &args, &Ty::Unit);
+        assert_eq!((got, vec_at(on, &mem, 1)), (Returned(Val::Unit), vec![1, 2, 3, 7]));
+        let wrong = [the_vec(MUT), (int(IntWidth::I8, true), Val::u8(7))];
+        let mem = memory(on, &[&[1, 2, 3]]);
+        assert_eq!(call_for(on.name, &mem, &op, &wrong, &Ty::Unit).0, Unsupported);
+
+        // A `Vec` of elements without a size is full only at `usize::MAX`.
+        let last = TargetLayout::current().usize_max();
+        for (len, want) in [(last - 1, Returned(Val::Unit)), (last, Unsupported)] {
+            let vec_ty = vec_of(Ty::Unit);
+            let full = Val::Vec { ptr: PtrVal { alloc_id: None, ..at(0, 1) }, cap: 0, len };
+            let mem = [on.holding(1, &vec_ty, &full)];
+            let args = [(reference(MUT, vec_ty), ptr(1, 0)), (Ty::Unit, Val::Unit)];
+            assert_eq!(call_for(on.name, &mem, &op, &args, &Ty::Unit).0, want);
+        }
+    });
+}
+
 /// Where the library fills the buffer with zero bytes for a zero element, the
 /// padding is zero, too.
 #[test]

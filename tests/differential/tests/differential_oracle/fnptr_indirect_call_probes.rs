@@ -12,13 +12,13 @@
 //! 1. Reified direct call, branch selection, array dispatch table, struct
 //!    field, `Option<fn(...)>`, higher-order `apply`, generic function
 //!    reification, `&fn(...)` reference load, `UnsafeFnPointer` widening,
-//!    a transmute round trip, pure `const F: fn(...) = local_fn;`, and
+//!    a transmute to the same type, pure `const F: fn(...) = local_fn;`, and
 //!    `&mut u32` indirect callee arguments agree across Miri, Lean v2,
 //!    and Lean v3 TB.
 //! 2. Deliberate-UB probes (calling an integer that the caller passes as a
-//!    `fn`, calling through a wrong-signature transmuted `fn`, and calling
-//!    through a wrong-arity transmuted `fn`) fault as UB in Miri, Lean v2, and
-//!    Lean v3 TB.
+//!    `fn`, or a function with another signature or arity) fault as UB in Miri,
+//!    Lean v2, and Lean v3 TB. Capture refuses a `transmute` that makes one of
+//!    these, so the caller passes them ([`BadFn`]).
 
 #![forbid(unsafe_code)]
 
@@ -26,15 +26,50 @@ use std::fs;
 
 use anneal_differential_tests::{
     lean_v2_kernel::{
-        LeanIntWidth, LeanQuery, LegOutcome, ThreeWayDisposition, classify_three_way,
+        LeanIntWidth, LeanPtrVal, LeanQuery, LeanVal, LegOutcome, ThreeWayDisposition,
+        classify_three_way,
     },
     verdict::{Expectation, IntKind, MirValue},
 };
 
 use super::prov_scalar_and_ptr_splice_probes::{
-    BATCH_LEAN_PREAMBLE, LiveV2Env, canonical_mir_value, mk_miri_case, observed_to_leg,
-    render_lean_query_literal, scalar_val, width_str,
+    BATCH_LEAN_PREAMBLE, CompiledV2Capture, LiveV2Env, canonical_mir_value, mk_miri_case,
+    observed_to_leg, render_lean_query_literal, scalar_val, width_str,
 };
+
+/// A function pointer that no safe caller passes.
+#[derive(Clone, Copy)]
+pub(super) enum BadFn {
+    /// An integer.
+    Address(u64),
+    /// The function of that name, which has another signature.
+    Function(&'static str),
+}
+
+impl BadFn {
+    /// This argument in Lean and for the evaluator. Both write a function as an
+    /// offset into allocation 0 (`Trusted.MirAst.ConstLit.fnPtr`).
+    pub(super) fn val(self, compiled: &CompiledV2Capture) -> LeanVal {
+        match self {
+            Self::Address(bits) => scalar_val(LeanIntWidth::Isize, bits.into()),
+            Self::Function(name) => LeanVal::Ptr(LeanPtrVal {
+                alloc_id: Some(0),
+                offset_bytes: compiled.body_ids_by_fn[name] as u64 + 1,
+                width: LeanIntWidth::Isize,
+            }),
+        }
+    }
+
+    /// This argument in Rust.
+    pub(super) fn rust(self) -> String {
+        match self {
+            Self::Address(bits) => format!("unsafe {{ core::mem::transmute({bits:#x}_usize) }}"),
+            Self::Function(name) => {
+                format!("unsafe {{ core::mem::transmute({name} as *const ()) }}")
+            }
+        }
+    }
+}
 
 const BATCH_TB_PREAMBLE: &str = "\
 import Trusted.MirAst
@@ -142,12 +177,10 @@ pub fn indirect_unsafe_coercion(x: u32) -> u32 {
     unsafe { uf(x) }
 }
 
-pub fn indirect_transmute_roundtrip(x: u32) -> u32 {
+pub fn indirect_transmute_same(x: u32) -> u32 {
     let f: fn(u32) -> u32 = inc;
-    // Restore the original signature before calling the function.
-    let wide: fn(u64) -> u64 = unsafe { core::mem::transmute(f) };
-    let original: fn(u32) -> u32 = unsafe { core::mem::transmute(wide) };
-    original(x)
+    let same: fn(u32) -> u32 = unsafe { core::mem::transmute(f) };
+    same(x)
 }
 
 pub fn indirect_const_fnptr(x: u32) -> u32 {
@@ -165,16 +198,12 @@ pub fn indirect_forged_int_ub(f: fn(u32) -> u32) -> u32 {
     f(1)
 }
 
-pub fn indirect_wrong_sig_ub() -> u64 {
-    let f: fn(u32) -> u32 = inc;
-    let bad: fn(u64) -> u64 = unsafe { core::mem::transmute(f) };
-    bad(1)
+pub fn indirect_wrong_sig_ub(f: fn(u64) -> u64) -> u64 {
+    f(1)
 }
 
-pub fn indirect_wrong_arity_ub() -> u32 {
-    let f: fn(u32) -> u32 = inc;
-    let bad: fn(u32, u32) -> u32 = unsafe { core::mem::transmute(f) };
-    bad(1, 2)
+pub fn indirect_wrong_arity_ub(f: fn(u32, u32) -> u32) -> u32 {
+    f(1, 2)
 }
 "#;
 
@@ -201,7 +230,7 @@ fn fnptr_indirect_call_differential_probes_pass_live() {
         "indirect_generic_reify",
         "indirect_ref_load",
         "indirect_unsafe_coercion",
-        "indirect_transmute_roundtrip",
+        "indirect_transmute_same",
         "indirect_const_fnptr",
         "indirect_mut_ref_arg",
         "indirect_forged_int_ub",
@@ -240,25 +269,25 @@ fn fnptr_indirect_call_differential_probes_pass_live() {
         ("generic_reify", "indirect_generic_reify", &[77], 77),
         ("ref_load", "indirect_ref_load", &[19], 20),
         ("unsafe_coerce", "indirect_unsafe_coercion", &[6], 12),
-        ("transmute_roundtrip", "indirect_transmute_roundtrip", &[41], 42),
+        ("transmute_same", "indirect_transmute_same", &[41], 42),
         ("const_fnptr", "indirect_const_fnptr", &[33], 34),
         ("mut_ref_arg", "indirect_mut_ref_arg", &[5], 30),
         ("mut_ref_zero", "indirect_mut_ref_arg", &[0], 20),
     ];
 
-    // Deliberate-UB probes: (id, fn_name, fn args, rust_ret_ty).
-    let ub_probes: [(&str, &str, &[u128], &str); 3] = [
-        ("forged_int_ub", "indirect_forged_int_ub", &[0x1000], "u32"),
-        ("wrong_sig_ub", "indirect_wrong_sig_ub", &[], "u64"),
-        ("wrong_arity_ub", "indirect_wrong_arity_ub", &[], "u32"),
+    // Deliberate-UB probes: (id, fn_name, fn arg, rust_ret_ty).
+    let ub_probes = [
+        ("forged_int_ub", "indirect_forged_int_ub", BadFn::Address(0x1000), "u32"),
+        ("wrong_sig_ub", "indirect_wrong_sig_ub", BadFn::Function("inc"), "u64"),
+        ("wrong_arity_ub", "indirect_wrong_arity_ub", BadFn::Function("inc"), "u32"),
     ];
 
     let query_of = |args: &[u128]| LeanQuery {
         args: args.iter().map(|&bits| scalar_val(LeanIntWidth::I32, bits)).collect(),
         caller_mem: vec![],
     };
-    let ub_query_of = |args: &[u128]| LeanQuery {
-        args: args.iter().map(|&bits| scalar_val(LeanIntWidth::Isize, bits)).collect(),
+    let ub_query_of = |compiled: &CompiledV2Capture, arg: BadFn| LeanQuery {
+        args: vec![arg.val(compiled)],
         caller_mem: vec![],
     };
 
@@ -272,8 +301,8 @@ fn fnptr_indirect_call_differential_probes_pass_live() {
             width_str(LeanIntWidth::I32).0
         ));
     }
-    for (id, func, args, _) in &ub_probes {
-        let q_lit = render_lean_query_literal(&ub_query_of(args));
+    for (id, func, arg, _) in ub_probes {
+        let q_lit = render_lean_query_literal(&ub_query_of(&compiled, arg));
         batch_lean.push_str(&format!(
             "theorem case_{id} : isUb (runCase prog_{func} {q_lit}) = true := by decide +kernel\n"
         ));
@@ -296,8 +325,8 @@ fn fnptr_indirect_call_differential_probes_pass_live() {
             width_str(LeanIntWidth::I32).0
         ));
     }
-    for (id, func, args, _) in &ub_probes {
-        let q_lit = render_lean_query_literal(&ub_query_of(args));
+    for (id, func, arg, _) in ub_probes {
+        let q_lit = render_lean_query_literal(&ub_query_of(&compiled_tb, arg));
         batch_tb.push_str(&format!(
             "theorem case_tb_{id} : isUbTb (runCaseTb prog_{func} {q_lit}) = true := by \
              decide +kernel\n"
@@ -320,12 +349,8 @@ fn fnptr_indirect_call_differential_probes_pass_live() {
             .join(", ");
         miri_src.push_str(&format!("\npub fn miri_{id}() -> u32 {{ {func}({call_args}) }}\n"));
     }
-    for (id, func, args, ret_ty) in &ub_probes {
-        let call_args = args
-            .iter()
-            .map(|bits| format!("unsafe {{ core::mem::transmute({bits:#x}_usize) }}"))
-            .collect::<Vec<_>>()
-            .join(", ");
+    for (id, func, arg, ret_ty) in ub_probes {
+        let call_args = arg.rust();
         miri_src.push_str(&format!("\npub fn miri_{id}() -> {ret_ty} {{ {func}({call_args}) }}\n"));
     }
     let miri_src_path = work_dir.join("fnptr_indirect_miri.rs");
@@ -378,12 +403,13 @@ fn fnptr_indirect_call_differential_probes_pass_live() {
             "{id}: miri={miri_leg:?} lean={lean_leg:?} mirror={mirror_leg:?}"
         );
     }
-    for (id, func, args, _) in &ub_probes {
+    for (id, func, arg, _) in ub_probes {
         let lean_leg = LegOutcome::Ub("lean_undefined".into());
-        let miri_leg = observed_to_leg(&miri_outcomes[*id]);
-        let body_id = compiled.body_ids_by_fn[*func];
+        let miri_leg = observed_to_leg(&miri_outcomes[id]);
+        let body_id = compiled.body_ids_by_fn[func];
+        let query = ub_query_of(&compiled, arg);
         let mirror_leg = env
-            .run_mir_eval_query(&cap_dir, &compiled.capture_json, body_id, &ub_query_of(args))
+            .run_mir_eval_query(&cap_dir, &compiled.capture_json, body_id, &query)
             .unwrap_or_else(|| LegOutcome::Unsupported("mir_eval_not_opted_in".into()));
         let v = classify_three_way(&miri_leg, &lean_leg, &mirror_leg, true, false);
         assert!(

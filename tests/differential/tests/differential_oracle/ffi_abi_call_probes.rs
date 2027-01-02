@@ -21,7 +21,8 @@
 //! 4. Deliberate-UB ABI mismatch probes (`extern "C" fn` <-> `fn`,
 //!    `extern "system" fn` <-> `fn`, forged integer `extern "C" fn`, and
 //!    wrong-signature `extern "C" fn`) fault `.undefined` in Lean v2 and Lean
-//!    v3 TB and report Undefined Behavior in live Miri.
+//!    v3 TB and report Undefined Behavior in live Miri. The caller passes these
+//!    function pointers ([`BadFn`]).
 //! 5. Cross-foreign `extern "C" fn` called as `extern "system" fn` fails closed
 //!    conservatively as `.unsupported` in Lean (never falsely claiming UB on
 //!    Linux x86-64 where Miri treats `system` as aliasing `C`).
@@ -37,9 +38,12 @@ use anneal_differential_tests::{
     verdict::{Expectation, IntKind, MirValue, ObservedOutcome},
 };
 
-use super::prov_scalar_and_ptr_splice_probes::{
-    BATCH_LEAN_PREAMBLE, LiveV2Env, canonical_mir_value, mk_miri_case, observed_to_leg,
-    render_lean_query_literal, scalar_val, width_str,
+use super::{
+    fnptr_indirect_call_probes::BadFn,
+    prov_scalar_and_ptr_splice_probes::{
+        BATCH_LEAN_PREAMBLE, CompiledV2Capture, LiveV2Env, canonical_mir_value, mk_miri_case,
+        observed_to_leg, render_lean_query_literal, scalar_val, width_str,
+    },
 };
 
 const EXTRA_V2_HELPERS: &str = "\
@@ -232,44 +236,32 @@ pub fn direct_extern_c_may_panic(x: u32) -> u32 {
     c_may_panic(x)
 }
 
-pub fn ub_extern_c_called_as_rust() -> u32 {
-    let f: extern "C" fn(u32) -> u32 = c_inc;
-    let bad: fn(u32) -> u32 = unsafe { core::mem::transmute(f) };
-    bad(41)
+pub fn ub_called_as_rust(f: fn(u32) -> u32) -> u32 {
+    f(41)
 }
 
-pub fn ub_rust_called_as_extern_c() -> u32 {
-    let f: fn(u32) -> u32 = rust_inc;
-    let bad: extern "C" fn(u32) -> u32 = unsafe { core::mem::transmute(f) };
-    bad(41)
+pub fn ub_called_as_extern_c(f: extern "C" fn(u32) -> u32) -> u32 {
+    f(41)
 }
 
-pub fn ub_extern_system_called_as_rust() -> u32 {
-    let f: extern "system" fn(u32) -> u32 = sys_inc;
-    let bad: fn(u32) -> u32 = unsafe { core::mem::transmute(f) };
-    bad(41)
+pub fn ub_called_as_extern_system(f: extern "system" fn(u32) -> u32) -> u32 {
+    f(41)
 }
 
-pub fn ub_rust_called_as_extern_system() -> u32 {
-    let f: fn(u32) -> u32 = rust_inc;
-    let bad: extern "system" fn(u32) -> u32 = unsafe { core::mem::transmute(f) };
-    bad(41)
+pub fn direct_rust(x: u32) -> u32 {
+    rust_inc(x)
 }
 
 pub fn ub_extern_c_forged_int(f: extern "C" fn(u32) -> u32) -> u32 {
     f(1)
 }
 
-pub fn ub_extern_c_wrong_sig() -> u64 {
-    let f: extern "C" fn(u32) -> u32 = c_inc;
-    let bad: extern "C" fn(u64) -> u64 = unsafe { core::mem::transmute(f) };
-    bad(1)
+pub fn ub_extern_c_wrong_sig(f: extern "C" fn(u64) -> u64) -> u64 {
+    f(1)
 }
 
-pub fn conservative_c_called_as_system(x: u32) -> u32 {
-    let f: extern "C" fn(u32) -> u32 = c_inc;
-    let aliased: extern "system" fn(u32) -> u32 = unsafe { core::mem::transmute(f) };
-    aliased(x)
+pub fn conservative_c_called_as_system(f: extern "system" fn(u32) -> u32) -> u32 {
+    f(41)
 }
 "#;
 
@@ -304,10 +296,10 @@ fn ffi_abi_call_differential_probes_pass_live() {
         "indirect_const_extern_system",
         "indirect_hof_extern_c",
         "direct_extern_c_may_panic",
-        "ub_extern_c_called_as_rust",
-        "ub_rust_called_as_extern_c",
-        "ub_extern_system_called_as_rust",
-        "ub_rust_called_as_extern_system",
+        "direct_rust",
+        "ub_called_as_rust",
+        "ub_called_as_extern_c",
+        "ub_called_as_extern_system",
         "ub_extern_c_forged_int",
         "ub_extern_c_wrong_sig",
         "conservative_c_called_as_system",
@@ -366,24 +358,25 @@ fn ffi_abi_call_differential_probes_pass_live() {
     ];
 
     // Deliberate-UB ABI mismatch and forged/wrong-sig probes:
-    // (id, fn_name, fn args, rust_ret_ty).
-    let ub_probes: [(&str, &str, &[u128], &str); 6] = [
-        ("ub_c_as_rust", "ub_extern_c_called_as_rust", &[], "u32"),
-        ("ub_rust_as_c", "ub_rust_called_as_extern_c", &[], "u32"),
-        ("ub_sys_as_rust", "ub_extern_system_called_as_rust", &[], "u32"),
-        ("ub_rust_as_sys", "ub_rust_called_as_extern_system", &[], "u32"),
-        ("ub_c_forged", "ub_extern_c_forged_int", &[0x1000], "u32"),
-        ("ub_c_wrong_sig", "ub_extern_c_wrong_sig", &[], "u64"),
+    // (id, fn_name, fn arg, rust_ret_ty).
+    let ub_probes = [
+        ("ub_c_as_rust", "ub_called_as_rust", BadFn::Function("c_inc"), "u32"),
+        ("ub_rust_as_c", "ub_called_as_extern_c", BadFn::Function("rust_inc"), "u32"),
+        ("ub_sys_as_rust", "ub_called_as_rust", BadFn::Function("sys_inc"), "u32"),
+        ("ub_rust_as_sys", "ub_called_as_extern_system", BadFn::Function("rust_inc"), "u32"),
+        ("ub_c_forged", "ub_extern_c_forged_int", BadFn::Address(0x1000), "u32"),
+        ("ub_c_wrong_sig", "ub_extern_c_wrong_sig", BadFn::Function("c_inc"), "u64"),
     ];
 
     let query_of = |args: &[u128]| LeanQuery {
         args: args.iter().map(|&bits| scalar_val(LeanIntWidth::I32, bits)).collect(),
         caller_mem: vec![],
     };
-    let ub_query_of = |args: &[u128]| LeanQuery {
-        args: args.iter().map(|&bits| scalar_val(LeanIntWidth::Isize, bits)).collect(),
+    let ub_query_of = |compiled: &CompiledV2Capture, arg: BadFn| LeanQuery {
+        args: vec![arg.val(compiled)],
         caller_mem: vec![],
     };
+    let c_as_sys = BadFn::Function("c_inc");
 
     // Check Profile v2 Lean kernel (`decide +kernel`).
     let mut batch_lean = format!("{BATCH_LEAN_PREAMBLE}\n{EXTRA_V2_HELPERS}\n");
@@ -400,13 +393,13 @@ fn ffi_abi_call_differential_probes_pass_live() {
         "theorem case_c_panic_aborts : isAborted (runCase prog_direct_extern_c_may_panic {q_zero}) \
          = true := by decide +kernel\n"
     ));
-    let q_41 = render_lean_query_literal(&query_of(&[41]));
+    let q_c = render_lean_query_literal(&ub_query_of(&compiled, c_as_sys));
     batch_lean.push_str(&format!(
         "theorem case_conservative_c_as_sys : isUnsupported (runCase \
-         prog_conservative_c_called_as_system {q_41}) = true := by decide +kernel\n"
+         prog_conservative_c_called_as_system {q_c}) = true := by decide +kernel\n"
     ));
-    for (id, func, args, _) in &ub_probes {
-        let q_lit = render_lean_query_literal(&ub_query_of(args));
+    for (id, func, arg, _) in ub_probes {
+        let q_lit = render_lean_query_literal(&ub_query_of(&compiled, arg));
         batch_lean.push_str(&format!(
             "theorem case_{id} : isUb (runCase prog_{func} {q_lit}) = true := by decide +kernel\n"
         ));
@@ -439,12 +432,13 @@ fn ffi_abi_call_differential_probes_pass_live() {
         "theorem case_tb_c_panic_aborts : isAbortedTb (runCaseTb prog_direct_extern_c_may_panic \
          {q_zero}) = true := by decide +kernel\n"
     ));
+    let q_c = render_lean_query_literal(&ub_query_of(&compiled_tb, c_as_sys));
     batch_tb.push_str(&format!(
         "theorem case_tb_conservative_c_as_sys : isUnsupportedTb (runCaseTb \
-         prog_conservative_c_called_as_system {q_41}) = true := by decide +kernel\n"
+         prog_conservative_c_called_as_system {q_c}) = true := by decide +kernel\n"
     ));
-    for (id, func, args, _) in &ub_probes {
-        let q_lit = render_lean_query_literal(&ub_query_of(args));
+    for (id, func, arg, _) in ub_probes {
+        let q_lit = render_lean_query_literal(&ub_query_of(&compiled_tb, arg));
         batch_tb.push_str(&format!(
             "theorem case_tb_{id} : isUbTb (runCaseTb prog_{func} {q_lit}) = true := by \
              decide +kernel\n"
@@ -465,15 +459,12 @@ fn ffi_abi_call_differential_probes_pass_live() {
     miri_src.push_str(
         "\npub fn miri_c_panic_aborts() -> u32 { direct_extern_c_may_panic(core::hint::black_box(0_u32)) }\n",
     );
-    miri_src.push_str(
-        "\npub fn miri_conservative_c_as_sys() -> u32 { conservative_c_called_as_system(core::hint::black_box(41_u32)) }\n",
-    );
-    for (id, func, args, ret_ty) in &ub_probes {
-        let call_args = args
-            .iter()
-            .map(|bits| format!("unsafe {{ core::mem::transmute({bits:#x}_usize) }}"))
-            .collect::<Vec<_>>()
-            .join(", ");
+    miri_src.push_str(&format!(
+        "\npub fn miri_conservative_c_as_sys() -> u32 {{ conservative_c_called_as_system({}) }}\n",
+        c_as_sys.rust()
+    ));
+    for (id, func, arg, ret_ty) in ub_probes {
+        let call_args = arg.rust();
         miri_src.push_str(&format!("\npub fn miri_{id}() -> {ret_ty} {{ {func}({call_args}) }}\n"));
     }
     let miri_src_path = work_dir.join("ffi_abi_miri.rs");
@@ -569,12 +560,13 @@ fn ffi_abi_call_differential_probes_pass_live() {
     );
     assert!(!c_as_sys_v.blocks_merge, "conservative_c_as_sys: verdict={c_as_sys_v:?}");
 
-    for (id, func, args, _) in &ub_probes {
+    for (id, func, arg, _) in ub_probes {
         let lean_leg = LegOutcome::Ub("lean_undefined".into());
-        let miri_leg = observed_to_leg(&miri_outcomes[*id]);
-        let body_id = compiled.body_ids_by_fn[*func];
+        let miri_leg = observed_to_leg(&miri_outcomes[id]);
+        let body_id = compiled.body_ids_by_fn[func];
+        let query = ub_query_of(&compiled, arg);
         let mirror_leg = env
-            .run_mir_eval_query(&cap_dir, &compiled.capture_json, body_id, &ub_query_of(args))
+            .run_mir_eval_query(&cap_dir, &compiled.capture_json, body_id, &query)
             .unwrap_or_else(|| LegOutcome::Unsupported("mir_eval_not_opted_in".into()));
         let v = classify_three_way(&miri_leg, &lean_leg, &mirror_leg, true, false);
         assert!(

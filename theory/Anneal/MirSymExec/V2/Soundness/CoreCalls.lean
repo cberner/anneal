@@ -1570,7 +1570,7 @@ private theorem execMemReplace_adtOptionNone_of_read_write {m mNext : MemoryStat
     {inner : MirTy} {l : AdtEnumLayout} {vs : List MirTy} {p : PtrVal}
     {oldVal : Val}
     (hShape : adtOptionShapeV2 inner vs = true)
-    (hSized : isSizedNoRefV2Ty (.adtEnum l vs) = true)
+    (hOwned : isOwnedDataTyV2 (.adtEnum l vs) = true)
     (hNoRef : tyHasRefV2 (.adtEnum l vs) = false)
     (hNoHeap : tyHasHeapHandleV2 (.adtEnum l vs) = false)
     (hNoNested : tyHasNestedHeapHandleV2 (.adtEnum l vs) = false)
@@ -1584,7 +1584,7 @@ private theorem execMemReplace_adtOptionNone_of_read_write {m mNext : MemoryStat
   have hG1 :
       (!(isSizedNoRefV2Ty (.adtEnum l vs) || isOwnedDataTyV2 (.adtEnum l vs)) ||
         !checkValV2 (.adtVal 0 (.tuple [])) (.adtEnum l vs)) = false := by
-    rw [hSized, hChk]; rfl
+    rw [hOwned, Bool.or_true, hChk]; rfl
   have hRefVal : refsValidInMem m (.adtEnum l vs) (.adtVal 0 (.tuple [])) = true := by
     let ⟨s0, s1, t, hVs⟩ := adtOptionShapeV2_inv hShape
     subst hVs
@@ -1674,7 +1674,9 @@ private theorem execMemReplace_adtOptionNone_of_read_write {m mNext : MemoryStat
                     isCursorOption (.adtEnum l vs) ||
                     tyHasHeapHandleV2 (.adtEnum l vs)) ||
                   (tyHasNestedHeapHandleV2 (.adtEnum l vs) || false)) = false
-                have hNoHolder : isRefHolderTyV2 (.adtEnum l vs) = false := by cases hSized
+                have hNoHolder : isRefHolderTyV2 (.adtEnum l vs) = false := by
+                  change (!isOwnedDataTyV2 (.adtEnum l vs) && _ && _) = false
+                  rw [hOwned]; rfl
                 rw [hNoHeap, hNoNested, hNoHolder]
                 let ⟨s0, s1, t, hVs⟩ := adtOptionShapeV2_inv hShape
                 subst hVs
@@ -1766,8 +1768,7 @@ theorem execCoreCallOpWithMemOutcome_adtOptionUnwrap_some {m : MemoryState}
     execCoreContractOpOutcome]
   rw [ite_bool_false (by rw [hShape, hDst, optionTyIsNativeV2_of_no_layout hNoOptLay]; rfl)]
   change (if (!tryPayloadValidV2 m inner v || !checkValV2 v inner) = true then
-      CoreCallOutcome.fault (payloadFaultV2 [] m inner v
-        (refsValidInMem m inner v && checkValV2 v inner))
+      CoreCallOutcome.fault (refFaultV2 m inner v)
     else CoreCallOutcome.ok v m) = _
   rw [ite_bool_false (by rw [hValid, hChk]; rfl)]
 
@@ -1819,8 +1820,7 @@ theorem execCoreCallOpWithVTablesOutcome_adtOptionUnwrap_some
     change (if (!refsValidInMemWithVTables vtables m inner v ||
         !spansPairwiseDisjoint (valueAccessSpansWithVTables vtables m inner v) ||
         !checkValV2 v inner) = true then
-      CoreCallOutcome.fault (payloadFaultV2 vtables m inner v
-        (refsValidInMemWithVTables vtables m inner v && checkValV2 v inner))
+      CoreCallOutcome.fault (refFaultV2 m inner v vtables)
     else CoreCallOutcome.ok v m) = _
     rw [ite_bool_false (by rw [hRefs hDyn, hDisj hDyn, hChk]; rfl)]
 
@@ -1958,6 +1958,146 @@ private theorem adtOptionPred_eval_sound {args : List Val} {base : MemoryState}
     | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _ | ordering _
     | unit | enumVal _ _ | tuple _ | array _ | dynPtr _ _ | dynMeta _
     | bytes _ => cases hEv
+
+/-- `symEvalAdtOptionCoreCallV2` unwraps no `Option` of a trait object, and an
+`unwrap` leaves the memory as it is. -/
+private theorem symEvalAdtOptionCoreCallV2_unwrap {m nextMem : SymMemV2}
+    {inner : MirTy} {typedArgs : List (MirTy × SymValV2)} {dstTy : MirTy}
+    {resSv : SymValV2} {callObs : List SymObligationV2}
+    (hCore : symEvalAdtOptionCoreCallV2 m (.optionUnwrap inner) typedArgs dstTy =
+      some (resSv, nextMem, callObs)) :
+    tyHasDynV2 inner = false ∧ m = nextMem := by
+  dsimp only [symEvalAdtOptionCoreCallV2] at hCore
+  cases typedArgs with
+  | nil => cases hCore
+  | cons arg rest =>
+    cases rest with
+    | cons _ _ => cases hCore
+    | nil =>
+      let (argTy, optSv) := arg
+      dsimp only at hCore
+      cases hEnum : asAdtEnumTy? argTy with
+      | none => rw [hEnum] at hCore; cases hCore
+      | some lvs =>
+        let (_, vs) := lvs
+        rw [hEnum] at hCore
+        dsimp only at hCore
+        cases hSome : asSymAdtOptionSome? optSv with
+        | none => rw [hSome] at hCore; cases hCore
+        | some v =>
+          rw [hSome] at hCore
+          dsimp only at hCore
+          cases hCond : (adtOptionShapeV2 inner vs && symMirTyEq inner dstTy &&
+              (layoutOfTyV2 (.option inner)).isNone &&
+              !tyHasDynV2 inner && !tyHasNestedHeapHandleV2 inner &&
+              spansPairwiseDisjoint (refAccessSpans inner v)) with
+          | false => rw [hCond, ite_bool_false rfl] at hCore; cases hCore
+          | true =>
+            rw [hCond, ite_bool_true rfl] at hCore
+            cases hCore
+            exact ⟨bool_not_true_eq_false
+              (symBoolAndRight (symBoolAndLeft (symBoolAndLeft hCond))), rfl⟩
+
+/-- The memory after a payload-enum `Option` core call exists once the
+obligations of the call hold: only `.optionTake` writes, and it has the
+obligation that its write succeeds. -/
+theorem symEvalAdtOptionCoreCallV2_mem {args : List Val} {base : MemoryState}
+    {m : SymMemV2} {memState : MemoryState} {op : CoreCallOp}
+    {typedArgs : List (MirTy × SymValV2)} {dstTy : MirTy}
+    {resSv : SymValV2} {nextMem : SymMemV2} {callObs : List SymObligationV2}
+    (hMem : m.evalFrom args base = some memState)
+    (hCore : symEvalAdtOptionCoreCallV2 m op typedArgs dstTy =
+      some (resSv, nextMem, callObs))
+    (hObs : symObligationsHoldV2From args base callObs) :
+    ∃ memNext, nextMem.evalFrom args base = some memNext := by
+  cases op with
+  | optionIsSome inner | optionIsNone inner =>
+    dsimp only [symEvalAdtOptionCoreCallV2] at hCore
+    cases typedArgs with
+    | nil => cases hCore
+    | cons arg rest =>
+      cases rest with
+      | cons _ _ => cases hCore
+      | nil =>
+        let (argTy, _) := arg
+        dsimp only at hCore
+        cases hRef : asRefTy? argTy with
+        | none => rw [hRef] at hCore; cases hCore
+        | some ref =>
+          let (_, pt) := ref
+          rw [hRef] at hCore
+          dsimp only at hCore
+          cases hEnum : asAdtEnumTy? pt with
+          | none => rw [hEnum] at hCore; cases hCore
+          | some lvs =>
+            let (l, vs) := lvs
+            rw [hEnum] at hCore
+            dsimp only at hCore
+            cases hCond : adtOptionShapeV2 inner vs && symMirTyEq dstTy .bool with
+            | false => rw [hCond, ite_bool_false rfl] at hCore; cases hCore
+            | true =>
+              rw [hCond, ite_bool_true rfl] at hCore
+              cases hDiscrs : adtOptionDiscrs? l with
+              | none => rw [hDiscrs] at hCore; cases hCore
+              | some _ =>
+                rw [hDiscrs] at hCore
+                cases hCore
+                exact ⟨memState, hMem⟩
+  | optionTake inner =>
+    dsimp only [symEvalAdtOptionCoreCallV2] at hCore
+    cases typedArgs with
+    | nil => cases hCore
+    | cons arg rest =>
+      cases rest with
+      | cons _ _ => cases hCore
+      | nil =>
+        let (argTy, _) := arg
+        dsimp only at hCore
+        cases hRef : asRefTy? argTy with
+        | none => rw [hRef] at hCore; cases hCore
+        | some ref =>
+          let (reqMut, pt) := ref
+          rw [hRef] at hCore
+          cases reqMut with
+          | shared => cases hCore
+          | «mut» =>
+            dsimp only at hCore
+            cases hEnum : asAdtEnumTy? pt with
+            | none => rw [hEnum] at hCore; cases hCore
+            | some lvs =>
+              let (l, vs) := lvs
+              rw [hEnum] at hCore
+              dsimp only at hCore
+              cases hCond : (adtOptionShapeV2 inner vs &&
+                  symMirTyEq dstTy (.adtEnum l vs) &&
+                  (layoutOfTyV2 (.option inner)).isNone &&
+                  isOwnedDataTyV2 (.adtEnum l vs) &&
+                  !tyHasRefV2 (.adtEnum l vs) &&
+                  !tyHasHeapHandleV2 (.adtEnum l vs) &&
+                  !tyHasNestedHeapHandleV2 (.adtEnum l vs)) with
+              | false => rw [hCond, ite_bool_false rfl] at hCore; cases hCore
+              | true =>
+                rw [hCond, ite_bool_true rfl] at hCore
+                cases hCore
+                let ⟨_, ⟨_, _, _, mw, hM1, hEvP1, hEvN, _, hWrite⟩, _⟩ := hObs
+                refine ⟨mw, ?_⟩
+                rw [SymMemV2.evalFrom_store, hM1, hEvP1, hEvN]
+                dsimp only [valStoreMem?]
+                rw [hWrite]
+  | optionUnwrap inner =>
+    exact (symEvalAdtOptionCoreCallV2_unwrap hCore).2 ▸ ⟨memState, hMem⟩
+  | _ => cases hCore
+
+/-- `symEvalAdtOptionCoreCallV2` unwraps no `Option` of a trait object. -/
+theorem symEvalAdtOptionCoreCallV2_noDyn {m nextMem : SymMemV2}
+    {op : CoreCallOp} {typedArgs : List (MirTy × SymValV2)} {dstTy : MirTy}
+    {resSv : SymValV2} {callObs : List SymObligationV2}
+    (hCore : symEvalAdtOptionCoreCallV2 m op typedArgs dstTy =
+      some (resSv, nextMem, callObs)) :
+    ∀ inner, op = .optionUnwrap inner → tyHasDynV2 inner = false := by
+  intro inner hOp
+  subst hOp
+  exact (symEvalAdtOptionCoreCallV2_unwrap hCore).1
 
 /-- Soundness of `symEvalAdtOptionCoreCallV2` for payload-enum (`.adtEnum`)
 `Option::{is_some, is_none, take, unwrap}` calls against
@@ -2134,7 +2274,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
               cases hCond : (adtOptionShapeV2 inner vs &&
                   symMirTyEq dstTy (.adtEnum l vs) &&
                   (layoutOfTyV2 (.option inner)).isNone &&
-                  isSizedNoRefV2Ty (.adtEnum l vs) &&
+                  isOwnedDataTyV2 (.adtEnum l vs) &&
                   !tyHasRefV2 (.adtEnum l vs) &&
                   !tyHasHeapHandleV2 (.adtEnum l vs) &&
                   !tyHasNestedHeapHandleV2 (.adtEnum l vs)) with
@@ -2148,7 +2288,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
                 have hC4 := symBoolAndLeft hC5
                 have hNoRef := bool_not_true_eq_false (symBoolAndRight hC5)
                 have hC3 := symBoolAndLeft hC4
-                have hSized := symBoolAndRight hC4
+                have hOwned := symBoolAndRight hC4
                 have hC2 := symBoolAndLeft hC3
                 have hNoOptLay :=
                   option_isSome_eq_false_of_isNone (symBoolAndRight hC3)
@@ -2171,7 +2311,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
                   dsimp only [valStoreMem?] at hMemNext
                   rw [hWriteW] at hMemNext; cases hMemNext
                   have hRepl := execMemReplace_adtOptionNone_of_read_write
-                    hShape hSized hNoRef hNoHeap hNoNested hRefOk hRead
+                    hShape hOwned hNoRef hNoHeap hNoNested hRefOk hRead
                     hChkN hWriteW
                   refine ⟨rfl, [.ptr pv], ?_, ?_⟩
                   · change (match ptrSv.evalFrom args base with

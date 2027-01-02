@@ -2484,10 +2484,11 @@ pub struct Block {
 
 /// Captured MIR function body.
 ///
-/// Four optional fields of a captured body are not decoded: `vtables`, used
-/// only by [`Terminator::VtableCall`], and the Tree Borrows facts
+/// Five optional fields of a captured body are not decoded: `vtables`, used
+/// only by [`Terminator::VtableCall`], the Tree Borrows facts
 /// `tb_local_facts`, `tb_struct_field_facts`, and `tb_cell_vecs`, present only
-/// in profiles that the evaluator refuses.
+/// in profiles that the evaluator refuses, and `unchecked_lifetimes`, which
+/// only the receipt uses.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Body {
     pub arg_count: usize,

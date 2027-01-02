@@ -109,24 +109,15 @@ pub enum UbClass {
     /// non-`()` payload (reads uninitialized bytes or an invalid niche bit
     /// pattern in Rust/Miri).
     InactiveOptionPayloadRead,
-    /// Conservative model-only: zero-byte offset on a dead or OOB provenance
-    /// pointer (accepted by `rustc`/`Miri` `check_and_deref_ptr`).
-    ZeroOffsetDeadOrOobPtr,
     /// Conservative model-only: zero-sized access via a null raw pointer
     /// (follows `core::ptr` docs; stricter than the Reference's ZST exception).
     ZstNullRawPtrDeref,
-    /// Conservative model-only: zero-sized reference with provenance into a
-    /// dead or OOB allocation (zero-size ranges never dangle in Rust/Miri).
-    ZstProvenanceDeadOrOob,
     /// Conservative model-only: reference pointing to uninitialized or invalid
     /// pointee bytes (debated upstream; not recursively checked by Miri).
     RefPointeeUninitOrInvalid,
     /// Conservative model-only: second read after `Operand::Move`
     /// deinitialization (currently a no-op for locals in `rustc`/Miri).
     MoveDeinitLocalRead,
-    /// Conservative model-only: returning a reference to a zero-sized callee
-    /// stack local (never dangles in Rust/Miri).
-    ZstStackRefEscape,
     /// Conservative model-only: allocation-relative alignment failure
     /// (`alloc.align < access_align`), which requires Miri
     /// `-Zmiri-symbolic-alignment-check` and may succeed under concrete base
@@ -177,12 +168,9 @@ impl UbClass {
             | Self::StackRefEscaped
             | Self::InactiveOptionPayloadRead => WitnessClass::ReplayableMiriUb,
 
-            Self::ZeroOffsetDeadOrOobPtr
-            | Self::ZstNullRawPtrDeref
-            | Self::ZstProvenanceDeadOrOob
+            Self::ZstNullRawPtrDeref
             | Self::RefPointeeUninitOrInvalid
             | Self::MoveDeinitLocalRead
-            | Self::ZstStackRefEscape
             | Self::SymbolicAllocAlignment
             | Self::ConservativeOverlappingAssignCopy
             | Self::ZstOptionNonePayloadRead
@@ -196,17 +184,9 @@ impl UbClass {
     /// directly replayable Rust/Miri UB).
     pub const fn model_only_note(self) -> Option<&'static str> {
         match self {
-            Self::ZeroOffsetDeadOrOobPtr => Some(
-                "conservative Trusted.MirSemantics check: zero-byte offset on a dead or \
-                 out-of-bounds provenance pointer is accepted by rustc/Miri check_and_deref_ptr",
-            ),
             Self::ZstNullRawPtrDeref => Some(
                 "conservative Trusted.MirSemantics check: zero-sized access on a null raw pointer \
                  follows core::ptr non-null docs rather than the Reference's ZST exception",
-            ),
-            Self::ZstProvenanceDeadOrOob => Some(
-                "conservative Trusted.MirSemantics check: zero-sized reference with provenance \
-                 into a dead or out-of-bounds allocation never dangles in Rust/Miri",
             ),
             Self::RefPointeeUninitOrInvalid => Some(
                 "conservative Trusted.MirSemantics check: recursive reference pointee validity is \
@@ -215,10 +195,6 @@ impl UbClass {
             Self::MoveDeinitLocalRead => Some(
                 "conservative Trusted.MirSemantics check: Move deinitializes locals in Anneal \
                  whereas rustc/Miri currently leaves moved locals readable",
-            ),
-            Self::ZstStackRefEscape => Some(
-                "conservative Trusted.MirSemantics check: returning a reference to a zero-sized \
-                 callee stack local never dangles in Rust/Miri",
             ),
             Self::SymbolicAllocAlignment => Some(
                 "conservative Trusted.MirSemantics check: allocation-relative alignment \

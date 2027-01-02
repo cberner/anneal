@@ -1605,14 +1605,19 @@ theorem sliceElem_addr (h : FrameOk W B tys st ls m) {k : LocalId}
                                         | some aid =>
                                           match findAllocation aid
                                               m.allocations with
-                                          | none => .error .undefined
+                                          | none =>
+                                            .error (spanFaultV2 none
+                                              (p'.offsetBytes.toNat +
+                                                i * lay.size) lay.size)
                                           | some a =>
                                             if !a.live ||
                                                 !isInBounds a (p'.offsetBytes.toNat +
                                                   i * lay.size) lay.size ||
                                                 !isAligned a (p'.offsetBytes.toNat +
                                                   i * lay.size) lay.alignLog2 then
-                                              .error .undefined
+                                              .error (spanFaultV2 (some a)
+                                                (p'.offsetBytes.toNat +
+                                                  i * lay.size) lay.size)
                                             else .ok (ty, aid, p'.offsetBytes.toNat +
                                               i * lay.size + off)) = _
                                 rw [show layoutOfTyV2 (.int w g) =

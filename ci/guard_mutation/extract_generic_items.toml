@@ -254,7 +254,7 @@ replacement = "        for arg in ty.walk().take(1) {"
 negative_source = """
 fn helper<T: Copy>(_t: T) { let _: &'static dyn Send = &1u8; }
 #[allow(unreachable_code)]
-pub fn get() -> Option<impl Fn(u8)> { return None; Some(helper::<u8>) }
+pub fn get() { let none = None; return; let _ = [none, Some(helper::<u8>)]; }
 pub fn plain() {}
 """
 capture_scope = "crate"

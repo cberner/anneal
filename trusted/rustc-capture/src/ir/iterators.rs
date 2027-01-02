@@ -226,7 +226,7 @@ impl Body {
 /// iterator or of a union that holds one
 /// (`Trusted.MirSemantics.opaquePlaceTyV2`). One field of the union would show
 /// the state in another one, or take other bytes for a state.
-fn place_ty(local_tys: &[Ty], place: &Place) -> Result<Ty, String> {
+pub(super) fn place_ty(local_tys: &[Ty], place: &Place) -> Result<Ty, String> {
     let unknown = || format!("no type for the place {place:?}");
     let mut cur = local_tys.get(place.local as usize).ok_or_else(unknown)?.clone();
     for elem in &place.projection {
@@ -254,7 +254,7 @@ fn place_ty(local_tys: &[Ty], place: &Place) -> Result<Ty, String> {
     Ok(cur)
 }
 
-fn operand_ty(local_tys: &[Ty], op: &Operand) -> Result<Ty, String> {
+pub(super) fn operand_ty(local_tys: &[Ty], op: &Operand) -> Result<Ty, String> {
     match op {
         Operand::Copy { local } | Operand::Move { local } => {
             place_ty(local_tys, &Place { local: *local, projection: Vec::new() })

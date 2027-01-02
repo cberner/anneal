@@ -1612,11 +1612,22 @@ theorem deallocateStackComp_eq (m : MemoryState) (place : MemPlace) :
   Nat.ble alignLog2 a.alignLog2 &&
     Nat.beq (Nat.mod offset (Nat.pow 2 alignLog2)) 0
 
+/-- Computable mirror of `Trusted.MirSemantics.spanFaultV2` for an unknown
+allocation. -/
+@[expose] def unknownSpanFaultComp (size : Nat) : FaultKind :=
+  if Nat.beq size 0 then .unsupported else .undefined
+
+/-- Agreement between `unknownSpanFaultComp` and `spanFaultV2`. -/
+theorem unknownSpanFaultComp_eq (offset size : Nat) :
+    unknownSpanFaultComp size = spanFaultV2 none offset size := by
+  unfold unknownSpanFaultComp spanFaultV2 isStaleEmptySpanV2
+  cases Nat.beq size 0 <;> rfl
+
 /-- Computable mirror of `Trusted.MirSemantics.readBytes`. -/
 @[expose] def readBytesComp (m : MemoryState) (place : MemPlace) (size alignLog2 : Nat) :
     Except FaultKind (List AllocByte) :=
   match findAllocationComp place.allocId m.allocations with
-  | none => .error .undefined
+  | none => .error (unknownSpanFaultComp size)
   | some a =>
     if Nat.beq size 0 then
       if !isAlignedComp a place.offset alignLog2 then
@@ -1633,14 +1644,14 @@ theorem deallocateStackComp_eq (m : MemoryState) (place : MemPlace) :
 theorem readBytesComp_eq (m : MemoryState) (place : MemPlace) (size alignLog2 : Nat) :
     readBytesComp m place size alignLog2 = readBytes m place size alignLog2 := by
   unfold readBytesComp readBytes isInBoundsComp isInBounds isAlignedComp isAligned
-  rw [findAllocationComp_eq]
+  rw [findAllocationComp_eq, unknownSpanFaultComp_eq place.offset size]
   cases findAllocation place.allocId m.allocations <;> rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.writeBytes`. -/
 @[expose] def writeBytesComp (m : MemoryState) (place : MemPlace) (alignLog2 : Nat)
     (bytes : List AllocByte) : Except FaultKind MemoryState :=
   match findAllocationComp place.allocId m.allocations with
-  | none => .error .undefined
+  | none => .error (unknownSpanFaultComp bytes.length)
   | some a =>
     if Nat.beq bytes.length 0 then
       if !isAlignedComp a place.offset alignLog2 then
@@ -1664,7 +1675,7 @@ theorem writeBytesComp_eq (m : MemoryState) (place : MemPlace) (alignLog2 : Nat)
     (bytes : List AllocByte) :
     writeBytesComp m place alignLog2 bytes = writeBytes m place alignLog2 bytes := by
   unfold writeBytesComp writeBytes isInBoundsComp isInBounds isAlignedComp isAligned
-  rw [findAllocationComp_eq]
+  rw [findAllocationComp_eq, unknownSpanFaultComp_eq place.offset bytes.length]
   cases findAllocation place.allocId m.allocations with
   | none => rfl
   | some a =>

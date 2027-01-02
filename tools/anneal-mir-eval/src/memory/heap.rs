@@ -535,12 +535,31 @@ fn all_disjoint(
     tys: &[Ty],
     vals: &[Val],
 ) -> bool {
-    let spans: Vec<_> = tys
-        .iter()
+    spans_pairwise_disjoint(&all_spans(mem, endian, iterators, tys, vals))
+}
+
+fn all_spans(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    iterators: bool,
+    tys: &[Ty],
+    vals: &[Val],
+) -> Vec<RefAccessSpan> {
+    tys.iter()
         .zip(vals)
         .flat_map(|(ty, val)| value_access_spans(mem, endian, iterators, ty, val))
-        .collect();
-    spans_pairwise_disjoint(&spans)
+        .collect()
+}
+
+/// Memory that the holder of the values may read or write through them
+/// (`valueAccessSpansListWithVTables`).
+pub(super) fn held_spans(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    tys: &[Ty],
+    vals: &[Val],
+) -> Vec<RefAccessSpan> {
+    all_spans(mem, endian, false, tys, vals)
 }
 
 /// One owner among the entry arguments: a reference with its allocation, or an

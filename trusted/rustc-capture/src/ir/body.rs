@@ -2314,6 +2314,11 @@ pub struct Body {
     /// it (`TbTypeMeta.cellVecs`). Omitted from `capture.json` when `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) tb_cell_vecs: bool,
+    /// Whether `unsafe` code of the body can give a reference a lifetime that
+    /// nothing checks ([`Self::makes_up_lifetimes`]). [`super::Program`] sets
+    /// it, for the receipt. Omitted from `capture.json` when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) unchecked_lifetimes: bool,
 }
 
 impl Body {
@@ -2523,6 +2528,7 @@ impl Body {
             tb_local_facts: Vec::new(),
             tb_struct_field_facts: Vec::new(),
             tb_cell_vecs: false,
+            unchecked_lifetimes: false,
         })
     }
     #[cfg(test)]
@@ -2846,6 +2852,7 @@ impl Body {
             tb_local_facts: Vec::new(),
             tb_struct_field_facts: Vec::new(),
             tb_cell_vecs: false,
+            unchecked_lifetimes: false,
         })
     }
 

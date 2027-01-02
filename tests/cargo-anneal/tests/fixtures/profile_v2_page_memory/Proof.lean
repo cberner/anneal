@@ -265,7 +265,7 @@ private theorem call (x : Val) (cm : CallerMemory)
         (StepResult.fault .unsupported : StepResult State TerminalOut)
       else if !refsValidInMemList m params [x] ||
           !spansPairwiseDisjoint (valueAccessSpansList m params [x]) then
-        .fault .undefined
+        .fault _
       else .step ⟨[f, saved], cm, m⟩) = _
     rw [args, refs, disj]
     rfl

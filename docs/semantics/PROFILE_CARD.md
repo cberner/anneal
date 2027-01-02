@@ -11,7 +11,7 @@ those terms. -->
        python3 -I -B ci/generate_semantics_profile_card.py --write
      Schema: anneal-semantics-profile-card/1
      Canonical-Content-SHA256:
-       d84a2d7670f8ed3b7fe3b7b91c1423256a39b3f5987f4d2589b0e19ec05f06ea -->
+       8da22fed5e9b231e3870dec49d3e0b3042810e9d2ade71cfe936cdaefef5b0b9 -->
 
 # Anneal Semantics Profile Card
 
@@ -40,7 +40,7 @@ specific verification run.
 | Field | Value |
 | :--- | :--- |
 | Schema | `anneal-semantics-profile-card/1` |
-| Canonical Content Hash (`SHA-256`) | `d84a2d7670f8ed3b7fe3b7b91c1423256a39b3f5987f4d2589b0e19ec05f06ea` |
+| Canonical Content Hash (`SHA-256`) | `8da22fed5e9b231e3870dec49d3e0b3042810e9d2ade71cfe936cdaefef5b0b9` |
 | Lean Toolchain (`trusted/lean/lean-toolchain`) | `leanprover/lean4:v4.35.0` |
 | Sysroot Foundation Manifest (`SHA-256`) | `8b5ba347abb4df0b4c0113ced81ba23099de6a420051b9aa2d8d693134fbceb9` |
 | Profile v1 Identifier | `mir-profile-v1` (`mirProfileVersion = 1`, locked Pass 2 correspondence) |
@@ -76,7 +76,7 @@ construct-by-construct support tables.
 | **Target ABI** | 64-bit scalar model (`pointerWidthBits = 64`) | ABI with the byte order, pointer width and alignments of the program's target (`targetByteOrder`, `CaptureTarget.layoutProfile`); `rustc` struct layouts |
 | **Types** | `bool`, `char`, `i8`..`i128`, `u8`..`u128`, `isize`, `usize`, `()`, `!`, `core::cmp::Ordering`, `(T, bool)` overflow pairs, non-generic inhabited fieldless enums | Adds `&T`/`&mut T`, also to places that hold only references and data without a heap buffer (`&&T`, `&StructWithRef`, `&mut Option<&T>`), single-level `*const T`/`*mut T`, `&str`, `[T]` slices, fixed arrays `[T; N]`, structs (incl. recursive via `Box`/`Vec`), payload enums, `core::num::NonZero<Int>` (primitive integer payloads only, excluding `NonZero<char>`), `Option`, `Result`, `Range*`, tuples, `Vec<T>`, `Box<P>`, `BTreeSet<T>` (only with 64-bit pointers, not in concurrent programs) |
 | **Memory & aliasing** | Value-level scalar locals + caller return allocation id reservation (no user pointers/refs) | Byte-level `CallerMemory` + stack/heap allocations, per-byte `Option AllocId` provenance, **no Tree Borrows or Stacked Borrows aliasing model yet** (mixed references and raw pointers are limited to metadata queries and `singleArrayAccessV2`) |
-| **Calls & stdlib contracts** | Non-generic intra-crate direct calls; closed `core::num` `wrapping_*`/`unchecked_*` `sysrootCall`s | Adds profile-dependent `CoreCallOp` contracts (the shared AST inventory below includes Tree Borrows operations), `AllocContracts` (`Vec`/`Box` with infallible `Global` allocator), `CollectionContracts` (`BTreeSet`, from its documentation rather than its code), `Drop` glue, `--panic abort` safe aborts |
+| **Calls & stdlib contracts** | Non-generic intra-crate direct calls; closed `core::num` `wrapping_*`/`unchecked_*` `sysrootCall`s | Adds profile-dependent `CoreCallOp` contracts (the shared AST inventory below includes Tree Borrows operations), `AllocContracts` (`Vec`/`Box` with infallible `Global` allocator), `CollectionContracts` (`BTreeSet`, from its documentation rather than its code), `Drop` glue, safe panics that abort or unwind |
 | **Correspondence status** | **Locked in Pass 2:** `25` locked `lean-miri` claims; **kernel-replayed (unlocked statements):** `39` MiniRust theorems (`58` spec anchors) | **Unlocked / domain-relativized:** `SafetyRefinementV2On` over canary & extended (conservative-edge) domains; `BiFaultEquivV2On` over canary domain only (provably false on the extended domain); little-endian machine only; no universal locked claim yet |
 
 ### Extracted `Trusted.MirAst` & `Trusted.MirModel` Surface
@@ -102,7 +102,7 @@ and `trusted/lean/Trusted/MirModel.lean`:
 | `IteratorOp` | 10 | `sizeHint`, `sliceNextBack`, `sliceNth`, `arrayIntoIter`, `arrayNext`, `vecIntoIter`, `vecNext`, `vecDrain`, `drainNext`, `drainDrop` |
 | `SliceOp` | 3 | `swap`, `reverse`, `binarySearch` |
 | `StructuralOp` | 3 | `clone`, `eq`, `cmp` |
-| `VecOp` | 12 | `isEmpty`, `clear`, `truncate`, `pop`, `insert`, `remove`, `swapRemove`, `extendVec`, `indexRange`, `fromElem`, `fromSlice`, `memTake` |
+| `VecOp` | 13 | `isEmpty`, `clear`, `truncate`, `pop`, `insert`, `pushDrop`, `remove`, `swapRemove`, `extendVec`, `indexRange`, `fromElem`, `fromSlice`, `memTake` |
 | `X86Op` | 10 | `set1Epi8`, `shuffleEpi8`, `mm256AndnotSi256`, `mm256CmpeqEpi8`, `mm512BroadcastI32x4`, `mm512MaskzMovEpi8`, `mm512Gf2p8affineEpi64Epi8`, `mm512MaskzLoaduEpi8`, `mm512MaskStoreuEpi8`, `bextr2U32` |
 
 ## 3. Memory Model, Provenance, and Aliasing Status

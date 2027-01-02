@@ -307,7 +307,20 @@ is handled by the caller `symExecTreeV2WithTrees`). -/
                 .error (f.err (.invalidLocal dst.localId))
               else
                 match symEvalCoreCallV2 f.mem op typedArgs dstTy with
-                | none => .error (f.err (.unsupportedTerm bb.terminator))
+                | none =>
+                  match symEvalAdtOptionCoreCallV2 f.mem op typedArgs dstTy with
+                  | none => .error (f.err (.unsupportedTerm bb.terminator))
+                  | some (resSv, mem', callObs) =>
+                    if !moveDefinitelyDisjoint args dst then
+                      .error (f.err (.unsupportedTerm bb.terminator))
+                    else
+                      match binTreeSet? slots1 dst.localId (.val resSv) with
+                      | none => .error (f.err (.invalidLocal dst.localId))
+                      | some slots2 =>
+                        execNext ⟨f.defId, target, 0, slots2, mem'⟩
+                          (appendObs accObs
+                            (appendObs argsObs
+                              (appendObs callObs [.checkVal resSv dstTy])))
                 | some (resSv, callObs) =>
                   match binTreeSet? slots1 dst.localId (.val resSv) with
                   | none => .error (f.err (.invalidLocal dst.localId))

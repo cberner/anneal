@@ -663,7 +663,7 @@ theorem push_noProv {m m' : MemoryState} {elem : MirTy} {selfPtr : PtrVal}
           have hO : ∀ b, vm.ptr.allocId = some b → NoProvAt m b :=
             fun b hb a hF => hN _ _ _ b a hLd hb hF
           cases hEn : ensureVecCapacityOutcome m lay vm (vm.len.toNat + 1) with
-          | none => rw [hEn] at h; cases h
+          | none => rw [hEn] at h; exact panicOwningV2_not_ok h
           | some r0 =>
             cases r0 with
             | error k => rw [hEn] at h; cases h

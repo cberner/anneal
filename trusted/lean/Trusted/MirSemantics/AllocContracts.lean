@@ -449,54 +449,6 @@ noncomputable def pushLoansOkV2 (m : MemoryState) (elem : MirTy)
     refsValidInMem m elem value && ownedTreeOkV2 m tys vs &&
       spansPairwiseDisjoint (valueAccessSpansList m tys vs)
 
-/-- `alloc::vec::Vec::<T>::push(&mut self, value: T)`, which calls `push_mut`
-(`library/alloc/src/vec/mod.rs:1035-1049`):
-
-> "let len = self.len;
-> ...
-> if len == self.buf.capacity() {
->     self.buf.grow_one();
-> }
-> unsafe {
->     let end = self.as_mut_ptr().add(len);
->     ptr::write(end, value);
->     self.len = len + 1;"
-
-`grow_one` is `grow_amortized(cap, 1)` (`raw_vec/mod.rs:490-494`), modeled by
-`ensureVecCapacityOutcome` with `minCap = len + 1`. -/
-noncomputable def evalVecPushOutcome (m : MemoryState) (elem : MirTy)
-    (selfPtr : PtrVal) (value : Val) : CoreCallOutcome :=
-  if !checkValV2 value elem then
-    .fault .unsupported
-  else if !pushLoansOkV2 m elem selfPtr value then
-    .fault .undefined
-  else
-    match readVecFromRef m true elem selfPtr, layoutOfTyV2 elem,
-        encodeValV2 profileV2TargetEndian elem value with
-    | .error k, _, _ => .fault k
-    | _, none, _ => .fault .unsupported
-    | _, _, .error k => .fault k
-    | .ok v, some lay, .ok valBytes =>
-      let newLen := v.len.toNat + 1
-      match ensureVecCapacityOutcome m lay v newLen with
-      | none => .panicked
-      | some (.error k) => .fault k
-      | some (.ok (m1, v1)) =>
-        let writeRes : Except FaultKind MemoryState :=
-          if Nat.beq lay.size 0 then
-            .ok m1
-          else
-            match v1.ptr.allocId with
-            | none => .error .undefined
-            | some aid =>
-              let off := v1.ptr.offsetBytes.toNat + v1.len.toNat * lay.size
-              writeBytes m1 ⟨aid, off⟩ lay.alignLog2 valBytes
-        match writeRes with
-        | .error k => .fault k
-        | .ok m2 =>
-          unitOutcomeOfExcept
-            (writeVecToRef m2 selfPtr { v1 with len := UInt64.ofNat newLen })
-
 /-- `alloc::vec::Vec::<T>::reserve(&mut self, additional: usize)`
 (`library/alloc/src/vec/mod.rs:1470-1472` and
 `library/alloc/src/raw_vec/mod.rs:766-768`):
@@ -536,13 +488,13 @@ noncomputable def evalVecReserveOutcome (m : MemoryState) (elem : MirTy)
 `extend_with` calls `self.reserve(n)` and then writes `n` copies of `value`;
 `truncate` sets `len` and runs `ptr::drop_in_place` on the tail, which is a
 no-op for the admitted data element types, so the tail bytes keep their
-values, and it never deallocates. Only data elements (`isSupportedV2DataTy`)
+values, and it never deallocates. Only data elements (`isCopiedDataTyV2`)
 are admitted: copying an owned handle's bytes would duplicate ownership of its
 buffer, and truncating one would skip its drop. Capture admits the call only
 for `TrivialClone` elements, whose `clone` is a copy. -/
 noncomputable def evalVecResizeOutcome (m : MemoryState) (elem : MirTy)
     (selfPtr : PtrVal) (newLen : UInt64) (value : Val) : CoreCallOutcome :=
-  if !isSupportedV2DataTy elem || !checkValV2 value elem then
+  if !isCopiedDataTyV2 elem || !checkValV2 value elem then
     .fault .unsupported
   else
     match readVecFromRef m true elem selfPtr, layoutOfTyV2 elem,
@@ -598,7 +550,7 @@ ownership and must release the source buffer on success. -/
 noncomputable def appendVecElementsV2 (transfer : Bool) (m : MemoryState)
     (elem : MirTy) (selfPtr srcPtr : PtrVal) (srcLen : UInt64) :
     CoreCallOutcome :=
-  if !(if transfer then isSplicedChild elem else isSupportedV2DataTy elem) then
+  if !(if transfer then isSplicedChild elem else isCopiedDataTyV2 elem) then
     .fault .unsupported
   else
     match readVecFromRef m true elem selfPtr,
@@ -845,7 +797,7 @@ noncomputable def evalBoxDeref (m : MemoryState) (reqMut : Mutability)
 Both allocate a fresh buffer of exactly the boxed size (the `into_boxed_slice`
 shrink is a no-op because `to_vec_in` allocates `len` elements) and copy the
 boxed bytes, so the clone never shares the original's allocation. Only data
-pointees and elements (`isSupportedV2DataTy`) are admitted, as for
+pointees and elements (`isCopiedDataTyV2`) are admitted, as for
 `evalVecResizeOutcome`. -/
 noncomputable def evalBoxClone (m : MemoryState) (pointee : MirTy)
     (selfPtr : PtrVal) : Except FaultKind (Val × MemoryState) :=
@@ -855,14 +807,14 @@ noncomputable def evalBoxClone (m : MemoryState) (pointee : MirTy)
     let elemAndCount : Except FaultKind (LayoutData × Nat) :=
       match b.pointee, b.len with
       | .slice elem, some len =>
-        if !isSupportedV2DataTy elem then
+        if !isCopiedDataTyV2 elem then
           .error .unsupported
         else
           match layoutOfTyV2 elem with
           | none => .error .unsupported
           | some lay => .ok (lay, len.toNat)
       | pt, none =>
-        if isUnsizedTy pt || !isSupportedV2DataTy pt then
+        if isUnsizedTy pt || !isCopiedDataTyV2 pt then
           .error .unsupported
         else
           match layoutOfTyV2 pt with
@@ -1382,6 +1334,67 @@ mutual
     | _ => .error .unsupported
 end
 
+/-! ## Panics That Own a Value -/
+
+/-- The outcome of a call that panics while it owns `v : ty`. When the panic
+unwinds, the call drops `v`, but `CoreCallOutcome.panicked` cannot say that this
+freed a buffer. So the panic is modeled only for a `v` that owns no buffer: one
+that can be dropped in a memory without allocations. -/
+noncomputable def panicOwningV2 (ty : MirTy) (v : Val) : CoreCallOutcome :=
+  match dropGlueV2 MemoryState.empty ty v with
+  | .ok _ => .panicked
+  | .error _ => .fault .unsupported
+
+/-- `alloc::vec::Vec::<T>::push(&mut self, value: T)`, which calls `push_mut`
+(`library/alloc/src/vec/mod.rs:1035-1049`):
+
+> "let len = self.len;
+> ...
+> if len == self.buf.capacity() {
+>     self.buf.grow_one();
+> }
+> unsafe {
+>     let end = self.as_mut_ptr().add(len);
+>     ptr::write(end, value);
+>     self.len = len + 1;"
+
+`grow_one` is `grow_amortized(cap, 1)` (`raw_vec/mod.rs:490-494`), modeled by
+`ensureVecCapacityOutcome` with `minCap = len + 1`. It panics if the new
+capacity is too large, and then the call drops `value` (`panicOwningV2`). -/
+noncomputable def evalVecPushOutcome (m : MemoryState) (elem : MirTy)
+    (selfPtr : PtrVal) (value : Val) : CoreCallOutcome :=
+  if !checkValV2 value elem then
+    .fault .unsupported
+  else if !pushLoansOkV2 m elem selfPtr value then
+    .fault (valuesFaultV2 [] m [.ref .mut (.vec elem), elem]
+      [.ptr selfPtr, value])
+  else
+    match readVecFromRef m true elem selfPtr, layoutOfTyV2 elem,
+        encodeValV2 profileV2TargetEndian elem value with
+    | .error k, _, _ => .fault k
+    | _, none, _ => .fault .unsupported
+    | _, _, .error k => .fault k
+    | .ok v, some lay, .ok valBytes =>
+      let newLen := v.len.toNat + 1
+      match ensureVecCapacityOutcome m lay v newLen with
+      | none => panicOwningV2 elem value
+      | some (.error k) => .fault k
+      | some (.ok (m1, v1)) =>
+        let writeRes : Except FaultKind MemoryState :=
+          if Nat.beq lay.size 0 then
+            .ok m1
+          else
+            match v1.ptr.allocId with
+            | none => .error .undefined
+            | some aid =>
+              let off := v1.ptr.offsetBytes.toNat + v1.len.toNat * lay.size
+              writeBytes m1 ⟨aid, off⟩ lay.alignLog2 valBytes
+        match writeRes with
+        | .error k => .fault k
+        | .ok m2 =>
+          unitOutcomeOfExcept
+            (writeVecToRef m2 selfPtr { v1 with len := UInt64.ofNat newLen })
+
 /-! ## `CoreCallOp` Dispatch Entrypoint -/
 
 /-- "Index::index(&**self, index)" for Index<RangeFull> on Vec<u8>
@@ -1774,7 +1787,8 @@ noncomputable def evalByteCowMove (m : MemoryState) (op : CoreCallOp)
   -- library/core/src/convert/mod.rs:767-791.
   | .cowIdentity, (ty, v) =>
     if !isByteCow dstTy || !MirTy.beq ty dstTy then .fault .unsupported
-    else if !checkValV2 v ty || !tryPayloadValidV2 m ty v then .fault .undefined
+    else if !checkValV2 v ty || !tryPayloadValidV2 m ty v then
+      .fault (valuesFaultV2 [] m [ty] [v])
     else .ok v m
   | .cowFromVec, (.vec (.int .i8 false), v) =>
     if !isByteCow dstTy then .fault .unsupported
@@ -1911,7 +1925,8 @@ noncomputable def ringIterV2 (m : MemoryState) (ty : MirTy) (p : PtrVal)
       | .ok q =>
         let parts := Val.tuple [.slicePtr q (UInt64.ofNat first),
           .slicePtr v.ptr (UInt64.ofNat (n - first))]
-        if !tryPayloadValidV2 m dstTy parts then .fault .undefined
+        if !tryPayloadValidV2 m dstTy parts then
+          .fault (valuesFaultV2 [] m [dstTy] [parts])
         else .ok parts m
 
 /-- Copy the shorter section when a wrapped buffer grows. The
@@ -1995,7 +2010,8 @@ noncomputable def updateDequeV2 (m : MemoryState) (ty : MirTy) (p : PtrVal)
       | .ok m2 => unitOutcomeOfExcept (writeRingV2 m2 w start data)
 
 /-- The source is a distinct owned vector with no pointer fields.
-The transfer consumes even an empty vector with spare capacity. -/
+The transfer consumes even an empty vector with spare capacity. If the
+destination cannot grow, the panic drops the source (`panicOwningV2`). -/
 noncomputable def extendDequeV2 (m : MemoryState) (ty : MirTy) (p : PtrVal)
     (e : MirTy) (q : PtrVal) (cap len : UInt64) : CoreCallOutcome :=
   let src := Val.vec q cap len
@@ -2015,6 +2031,7 @@ noncomputable def extendDequeV2 (m : MemoryState) (ty : MirTy) (p : PtrVal)
             if !unionBytesNoProv bs then .fault .unsupported
             else match updateDequeV2 m ty p len.toNat false bs with
               | .ok _ m1 => unitOutcomeOfExcept (retireHeapBuffer m1 q)
+              | .panicked => panicOwningV2 (.vec e) src
               | other => other
 
 /-- Execute an allocation `CoreCallOp` in `m`, returning `none` when `op` is
@@ -2111,6 +2128,7 @@ noncomputable def execAllocCoreCallOutcome (m : MemoryState) (op : CoreCallOp)
         else match retireHeapBuffer m1 q with
           | .error k => .fault k
           | .ok m2 => .ok v m2
+      | .panicked => panicOwningV2 (.vec f) (.vec q cap len)
       | other => other)
   -- "Some(x) => Some(f(x))," with the inherent to_vec on [u8].
   -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,

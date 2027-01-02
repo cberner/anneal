@@ -22,6 +22,9 @@ use crate::mir_shared::read_rodata_scalar_from_alloc;
 
 use super::{FnPtrCollector, Result};
 use super::atomic::mentions_core_atomic;
+use super::fn_ptrs::{
+    refuse_constant_of_other_sig, refuse_lost_bounds, refuse_transmuted_lifetimes,
+};
 use super::calls::{
     CoreRange, check_non_null_rvalue, core_def_path, core_or_alloc_def_path, core_range,
     is_core_option, is_global_allocator, is_nonnull_ptr_ty, is_unique_ptr_ty,
@@ -275,6 +278,7 @@ pub(super) fn operand_with_fn_ptrs<'tcx>(
                                     instance.args,
                                     collector.instances,
                                 )?;
+                                refuse_constant_of_other_sig(tcx, typing_env, instance, constant.const_)?;
                                 let slot = collector.push_callee(callee_ref);
                                 let lit = ConstLit::FnPtr { callee: slot };
                                 ir::validate_constant(&t, &lit)?;
@@ -516,6 +520,7 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
                     ty: ty(tcx, *target_ty)?,
                 }
             } else {
+                refuse_transmuted_lifetimes(tcx, typing_env, *target_ty)?;
                 ir::Rvalue::Cast {
                     cast_kind: cast_kind(mir::CastKind::Transmute)?,
                     operand: operand_with_fn_ptrs(tcx, typing_env, value, fn_ptrs.as_deref_mut())?,
@@ -614,6 +619,7 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
                     "ReifyFnPointer ABI mismatch: callee has {callee_abi:?}, target has {dst_abi:?}"
                 ));
             }
+            refuse_lost_bounds(tcx, typing_env, callee_did, generic_args, dst_norm)?;
             let slot = collector.push_callee(callee_ref);
             let operand_ir = operand_with_fn_ptrs(tcx, typing_env, value, None)?;
             ir::Rvalue::ReifyFnPtr {

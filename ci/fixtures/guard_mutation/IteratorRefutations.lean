@@ -204,8 +204,8 @@ theorem refute_page_plan_range :
   ⟨rfl, rfl⟩
 
 -- The two vectors have the right types when concatenated. Moving
--- the closure into the second cursor must still be refused before
--- the reference validity checks on the combined record.
+-- the closure into the second cursor must still be refused, also if
+-- every reference in the combined record is valid.
 theorem refute_m2_chain_boundary :
     let word := MirTy.int .isize false
     let reader := MirTy.struct_ ⟨901, 32, 3, [0, 8, 16]⟩
@@ -222,11 +222,18 @@ theorem refute_m2_chain_boundary :
     let it := Val.range 0 1
     let f := Val.ptr ⟨some 1, 0, .isize⟩
     let s := Val.slicePtr ⟨none, 8, .isize⟩ 0
-    let call := fun x y => execCoreContractOpOutcome MemoryState.empty .iterChain
+    let cell := fun (aid : AllocId) (align : Nat) (bytes : List AllocByte) =>
+      { allocId := aid, alignLog2 := align, mutability := .shared, bytes, live := true : Allocation }
+    let ptr := fun (aid : AllocId) => List.replicate 8 (AllocByte.init 0 (some aid))
+    let m : MemoryState :=
+      { allocations := [cell 1 3 (ptr 2),
+          cell 2 3 (ptr 3 ++ List.replicate 24 (.init 0 none)), cell 3 0 [.init 0 none]],
+        nextAllocId := 4 }
+    let call := fun x y => execCoreContractOpOutcome m .iterChain
       [(lhs, .tuple x), (rhs, .tuple y)] pair
     call [it] [f, s, .tuple []] = .fault .unsupported ∧
     call [it, f, s] [.tuple []] = .fault .unsupported ∧
-    call [it, f] [s, .tuple []] = .fault .undefined :=
+    call [it, f] [s, .tuple []] = .ok (.tuple [it, f, s, .tuple []]) m :=
   ⟨rfl, rfl, rfl⟩
 
 end GuardMutation

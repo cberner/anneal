@@ -257,6 +257,53 @@ pub fn sorted(v: &mut [(u32, u8)]) { sort(v) }
     );
 }
 
+/// The other two profiles cover the closures in the same way. Each instance of
+/// the function has a type of its own for the closure, and so a body of its
+/// own.
+#[test]
+fn crate_scope_covers_the_closures_of_generic_functions_in_every_profile() {
+    let source = "
+fn keep<T>(x: T) -> T { let f = |a: T| a; f(x) }
+fn pick<T: Copy, const N: usize>(x: T) -> usize { let f = move |_: T| N; f(x) }
+pub fn byte(x: u8) -> u8 { keep(x) }
+pub fn half(x: u16) -> u16 { keep(x) }
+pub fn sizes(x: u8) -> usize { pick::<u8, 3>(x) + pick::<u8, 5>(x) }
+pub fn open<T: Copy>(x: T) -> T { let f = |a: T| a; f(x) }
+pub fn opened(x: u8) -> u8 { open(x) }
+";
+    for mode in [&[][..], &["--experimental-tree-borrows"], &["--concurrent"]] {
+        let (bodies, generics) = capture_crate(source, mode);
+        for closure in [
+            "keep::<u8>::{closure#0}",
+            "keep::<u16>::{closure#0}",
+            "pick::<u8, 3>::{closure#0}",
+            "pick::<u8, 5>::{closure#0}",
+            "open::<u8>::{closure#0}",
+        ] {
+            assert_eq!(bodies.iter().filter(|b| *b == closure).count(), 1, "{mode:?}: {bodies:?}");
+        }
+        assert_eq!(
+            generics,
+            [
+                covered("keep", &["keep::<u16>", "keep::<u8>"]),
+                covered(
+                    "keep::{closure#0}",
+                    &["keep::<u16>::{closure#0}", "keep::<u8>::{closure#0}"]
+                ),
+                covered("pick", &["pick::<u8, 3>", "pick::<u8, 5>"]),
+                covered(
+                    "pick::{closure#0}",
+                    &["pick::<u8, 3>::{closure#0}", "pick::<u8, 5>::{closure#0}"]
+                ),
+                // A downstream crate can choose another `T`.
+                open("open", &["open::<u8>"]),
+                open("open::{closure#0}", &["open::<u8>::{closure#0}"]),
+            ],
+            "{mode:?}"
+        );
+    }
+}
+
 /// Each crate has a definition that downstream crates can instantiate only
 /// indirectly.
 #[test]
@@ -633,6 +680,64 @@ pub fn plain() -> usize {{ helper(3u32) }}
         let helpers = ["helper::<u16>", "helper::<u32>", "helper::<u8>"];
         assert!(generics.contains(&covered("helper", &helpers)), "{item}: {generics:?}");
         assert!(generics.iter().all(|item| !item.downstream), "{item}: {generics:?}");
+    }
+}
+
+/// A downstream crate can also call what a constant of such a trait points to,
+/// although no captured function reads it. So the pointer must promise the
+/// lifetimes of the function (rust-lang/rust#25860). With the first refused
+/// constant, `(T::F)(&&(), x)` makes `x` live longer.
+#[test]
+fn crate_scope_checks_the_fn_pointers_of_sealed_traits() {
+    let capture = |item: &str| {
+        let source = format!(
+            "
+fn longer<'a, 'b>(_: &'a &'b (), x: &'b mut u8) -> &'a mut u8 {{ x }}
+fn hidden<'b>(x: &'b mut u8) -> (&'static mut u8, core::marker::PhantomData<&'static &'b ()>) {{
+    (x, core::marker::PhantomData)
+}}
+fn byte(x: u8) -> u8 {{ x }}
+mod hidden_trait {{ pub trait Sealed: 'static {{ {item} }} }}
+impl hidden_trait::Sealed for u8 {{}}
+pub trait Api: hidden_trait::Sealed {{}}
+impl Api for u8 {{}}
+"
+        );
+        let output =
+            Capture::new(source.as_bytes()).command().arg("--scope=crate").output().unwrap();
+        (output.status.code(), status(&output).to_string())
+    };
+    for item in [
+        "const F: for<'a, 'b> fn(&'a &'b (), &'b mut u8) -> &'a mut u8 = super::longer;",
+        "const F: Option<fn(u8) -> u8> = Some(super::byte);",
+    ] {
+        let (code, report) = capture(item);
+        assert_eq!(code, Some(0), "{item}: {report}");
+    }
+    let (signature, lifetimes) =
+        ("may point to a function with another signature", "may promise other lifetimes");
+    for (item, reason) in [
+        (
+            "const F: for<'b> fn(&'static &'static (), &'b mut u8) -> &'static mut u8 =
+                 super::longer;",
+            signature,
+        ),
+        (
+            "const F: Option<for<'b> fn(&'static &'static (), &'b mut u8) -> &'static mut u8> =
+                 Some(super::longer);",
+            lifetimes,
+        ),
+        (
+            "const F: &'static dyn for<'b> Fn(&'b mut u8) -> (
+                 &'static mut u8,
+                 core::marker::PhantomData<&'static &'b ()>,
+             ) = &super::hidden;",
+            lifetimes,
+        ),
+    ] {
+        let (code, report) = capture(item);
+        assert_eq!(code, Some(1), "{item}: {report}");
+        assert!(report.contains(reason), "{item}: {report}");
     }
 }
 

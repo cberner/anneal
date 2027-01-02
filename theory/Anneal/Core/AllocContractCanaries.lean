@@ -809,7 +809,7 @@ theorem evalBoxClone_disjoint_and_frame {m m' : MemoryState} {pt : MirTy}
       | some len =>
         rw [hPt, hLen] at hCall
         dsimp only at hCall
-        cases hD : isSupportedV2DataTy elem with
+        cases hD : isCopiedDataTyV2 elem with
         | false => rw [hD] at hCall; cases hCall
         | true =>
         rw [hD] at hCall
@@ -839,7 +839,7 @@ theorem evalBoxClone_disjoint_and_frame {m m' : MemoryState} {pt : MirTy}
           | true => rw [hUn] at hCall; cases hCall
           | false =>
             rw [hUn] at hCall
-            cases hD : isSupportedV2DataTy _ with
+            cases hD : isCopiedDataTyV2 _ with
             | false => rw [hD] at hCall; cases hCall
             | true =>
             rw [hD] at hCall
@@ -2679,7 +2679,7 @@ theorem canary_ref_self_aliasing_vec_box_rejected :
     ptrValidInMemFromV2 selfVecMem true [] (.vec u64Ty)
         ⟨some 1, 0, .isize⟩ = .error .undefined ∧
     refValidInMem twoCycleNestedVecMem .shared (.ref .mut (.vec u64Ty))
-        (.ptr ⟨some 2, 0, .isize⟩) = .error .undefined ∧
+        (.ptr ⟨some 2, 0, .isize⟩) = .error .unsupported ∧
     refValidInMem okVecMem .mut (.vec u64Ty)
         (.ptr ⟨some 1, 0, .isize⟩) = .ok () ∧
     refValidInMem okVecMem .mut (.vec u64Ty)

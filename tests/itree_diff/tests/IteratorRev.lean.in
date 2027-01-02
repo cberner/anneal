@@ -117,7 +117,7 @@ theorem last (span : Span bs 0 n) {q : PtrVal}
   change (if !Nat.blt ((n.toNat - 1) * 8) isizeMaxBytes
     then Except.error FaultKind.undefined
     else if !true || !Nat.ble ((0 : UInt64).toNat + (n.toNat - 1) * 8) bs.length
-    then Except.error FaultKind.undefined
+    then Except.error _
     else Except.ok (ptr (UInt64.ofNat ((0 : UInt64).toNat + (n.toNat - 1) * 8)))) =
       _ at at_
   rw [show (0 : UInt64).toNat = 0 from rfl, Nat.zero_add, nat_blt_true small,
@@ -190,7 +190,7 @@ theorem make (span : Span bs 0 n) :
     (bool_and_iff _ _).mpr
       ⟨(bool_and_iff _ _).mpr ⟨span.refAt 1 rfl .shared, rfl⟩, rfl⟩
   change (if !checkValV2 (cur n) iter || !tryPayloadValidV2 (entryMem bs) iter (cur n)
-    then CoreCallOutcome.fault .undefined else .ok (cur n) (entryMem bs)) = _
+    then CoreCallOutcome.fault _ else .ok (cur n) (entryMem bs)) = _
   rw [valid]; rfl
 
 theorem setup (span : Span bs 0 n) :

@@ -61,7 +61,7 @@ private theorem read_only (x y : Val) (cm : CallerMemory)
         (StepResult.fault .unsupported : StepResult State TerminalOut)
       else if !refsValidInMemList m params [x,y] ||
           !spansPairwiseDisjoint (valueAccessSpansList m params [x,y]) then
-        .fault .undefined
+        .fault _
       else .step ⟨[f, saved], cm, m⟩) = _
     rw [hArgs, hRefs, hDisj]
     rfl

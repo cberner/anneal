@@ -921,7 +921,7 @@ pub fn ok_tm_raw_ptr(p: *mut [u8]) -> *const str { unsafe { transmute(p) } }
 pub fn ok_tm_ref_bytes(r: &u32) -> &[u8; 4] { unsafe { transmute(r) } }
 pub fn ok_tm_ref_str(s: &[u8]) -> &str { unsafe { transmute(s) } }
 pub fn ok_tm_fn_usize(f: fn()) -> usize { unsafe { transmute(f) } }
-pub fn ok_tm_fn_fn(f: fn()) -> fn(u8) { unsafe { transmute(f) } }
+pub fn bad_tm_fn_fn(f: fn()) -> fn(u8) { unsafe { transmute(f) } }
 pub fn bad_tm_const_to_mut(p: *const u8) -> *mut u8 { unsafe { transmute(p) } }
 pub fn bad_tm_ref_mut(r: &mut u32) -> &mut [u8; 4] { unsafe { transmute(r) } }
 pub fn bad_tm_ref_size(r: &u8) -> &u16 { unsafe { transmute(r) } }
@@ -943,7 +943,6 @@ pub fn bad_tm_ref_fn(n: &usize) -> &Option<fn()> { unsafe { transmute(n) } }
         "ok_tm_ref_bytes",
         "ok_tm_ref_str",
         "ok_tm_fn_usize",
-        "ok_tm_fn_fn",
     ] {
         assert!(tm_get(n).direct_blockers.is_empty(), "{n}: {:?}", tm_get(n).direct_blockers);
         assert!(
@@ -957,6 +956,7 @@ pub fn bad_tm_ref_fn(n: &usize) -> &Option<fn()> { unsafe { transmute(n) } }
     }
     for n in [
         "bad_tm_const_to_mut",
+        "bad_tm_fn_fn",
         "bad_tm_ref_mut",
         "bad_tm_ref_size",
         "bad_tm_vec",

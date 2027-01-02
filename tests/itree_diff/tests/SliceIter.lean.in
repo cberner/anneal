@@ -85,7 +85,7 @@ theorem make (span : Span bs 0 n) :
     (bool_and_iff _ _).mpr
       ⟨(bool_and_iff _ _).mpr ⟨span.refAt 1 rfl .shared, rfl⟩, rfl⟩
   change (if !checkValV2 (cur 0 n) aTy || !tryPayloadValidV2 (entryMem bs) aTy (cur 0 n)
-    then CoreCallOutcome.fault .undefined else .ok (cur 0 n) (entryMem bs)) = _
+    then CoreCallOutcome.fault _ else .ok (cur 0 n) (entryMem bs)) = _
   rw [valid]; rfl
 
 theorem setup (span : Span bs 0 n) : RunsToV2 prog (start bs n)
@@ -113,7 +113,7 @@ theorem setup (span : Span bs 0 n) : RunsToV2 prog (start bs n)
     refine evalStepV2_assign_local (body := aBody) (l1 := l₁) (m1 := entryMem bs)
       (v := cur 0 n) rfl rfl rfl rfl ?_ rfl
     change (if !refsValidInMem (entryMem bs) aTy (cur 0 n)
-      then Except.error FaultKind.undefined else .ok (cur 0 n, l₁, entryMem bs)) = _
+      then Except.error _ else .ok (cur 0 n, l₁, entryMem bs)) = _
     have h : refsValidInMem (entryMem bs) aTy (cur 0 n) = true :=
       (bool_and_iff _ _).mpr ⟨span.refAt 1 rfl .shared, rfl⟩
     rw [h]; rfl
@@ -297,12 +297,12 @@ theorem setup (span : Span bs 0 n) :
   have make : execCoreCallOpWithMemOutcome m .sliceIter [(.ref .mut (.slice U), view 0 n)]
       cTy = .ok (cur 0 n) m := by
     change (if !checkValV2 (cur 0 n) cTy || !tryPayloadValidV2 m cTy (cur 0 n)
-      then CoreCallOutcome.fault .undefined else .ok (cur 0 n) m) = _
+      then CoreCallOutcome.fault _ else .ok (cur 0 n) m) = _
     rw [valid]; rfl
   have into : execCoreCallOpWithMemOutcome m .sliceIntoIter [(cTy, cur 0 n)] cTy =
       .ok (cur 0 n) m := by
     change (if !tryPayloadValidV2 m cTy (cur 0 n)
-      then CoreCallOutcome.fault .undefined else .ok (cur 0 n) m) = _
+      then CoreCallOutcome.fault _ else .ok (cur 0 n) m) = _
     rw [valid]; rfl
   let e := entry bs n
   refine .step (s' := e 0 1 un .dead .dead .dead) rfl ?_
@@ -325,7 +325,7 @@ theorem setup (span : Span bs 0 n) :
     refine evalStepV2_assign_local (body := cBody) (l1 := l) (m1 := m)
       (v := cur 0 n) rfl rfl rfl rfl ?_ rfl
     change (if !refsValidInMem m cTy (cur 0 n)
-      then Except.error FaultKind.undefined else .ok (cur 0 n, l, m)) = _
+      then Except.error _ else .ok (cur 0 n, l, m)) = _
     rw [ref]; rfl
   let pre (i : Nat) (s7 s8 s9 s10 : LocalSlot) :=
     st bs 3 i [unit, arg n, un, .dead, .dead, x, unit,

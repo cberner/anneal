@@ -39,6 +39,7 @@ use super::{
         is_core_maybe_uninit_adt, is_core_option, is_global_allocator, top_level_non_null_ty,
     },
     canonical_def_path,
+    fn_ptrs::refuse_hidden_bounds,
     generics::{
         canonical_def_path_with_args, check_shadowed_def_id,
         find_shadowed_local_def_in_args_visited,
@@ -402,7 +403,8 @@ fn fn_ptr_id<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> u32 {
 
 /// Decode a concrete zero-sized function item (`ty::FnDef`) into
 /// [`ir::Ty::FnDef`], cross-checking `rustc`'s layout as an inhabited
-/// 1-aligned ZST and refusing unmonomorphized or shadowed definitions.
+/// 1-aligned ZST and refusing unmonomorphized or shadowed definitions, and
+/// those that only a call by name checks ([`refuse_hidden_bounds`]).
 fn fn_def_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
     let typing_env = TypingEnv::fully_monomorphized();
     let norm = tcx
@@ -427,6 +429,7 @@ fn fn_def_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
             "fn item `{path}` shadows external crate `{ext}`: {t:?}"
         ));
     }
+    refuse_hidden_bounds(tcx, norm_def_id, norm_args)?;
     let layout = tcx
         .layout_of(typing_env.as_query_input(norm))
         .map_err(|err| format!("failed to compute fn item layout for {t:?}: {err}"))?;

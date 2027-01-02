@@ -1010,7 +1010,8 @@ fn exec_slice_next(
         return Err(signature_mismatch());
     }
     let (place, val) = load_receiver(mem, moved, endian, Mutability::Mut, ty, ptr)?;
-    check_cursor(mem, endian, &args[0], ty, &val).map_err(|err| iterator_fault(ty, err))?;
+    check_cursor(mem, endian, &args[0], ty, &val)
+        .map_err(|err| iterator_fault(mem, endian, ty, &val, err))?;
     let Val::Tuple(vals) = &val else { return Err(signature_mismatch()) };
     let mut next = vals.clone();
     let incremented = |count: &Val| {
@@ -1308,7 +1309,7 @@ fn exec_make_iterator(
     let val = Val::Tuple(vals);
     if !check_val(&val, dst_ty, true) {
         let err = FaultDetail::undefined("slice iterator state disagrees with its type");
-        return Err(iterator_fault(dst_ty, err));
+        return Err(iterator_fault(mem, endian, dst_ty, &val, err));
     }
     check_payload_valid(mem, endian, dst_ty, &val)?;
     if zero_width {
@@ -1330,7 +1331,7 @@ pub(super) fn check_payload_valid(
             true => Ok(()),
             false => Err(FaultDetail::undefined("slice iterator references overlap")),
         })
-        .map_err(|err| iterator_fault(ty, err))
+        .map_err(|err| iterator_fault(mem, endian, ty, val, err))
 }
 
 #[cfg(test)]

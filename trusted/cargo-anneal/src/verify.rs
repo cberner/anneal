@@ -984,8 +984,13 @@ const CONCURRENT_MIR_V2_SEMANTICS_ASSUMPTION: &str = "\
     threads over shared caller memory under an operational ORC11 weak-memory \
     model with C++20 SeqCst rules and happens-before data-race detection, \
     Profile v2 sequential steps with no aliasing model (Stacked or Tree \
-    Borrows), raw pointers confined to UnsafeCell and atomic interiors, no \
-    trait-object or raw-pointer thread entry parameters, reference validity, \
+    Borrows) and no lifetimes, which are left to the borrow checker of the \
+    pinned rustc and its known defects (rust-lang/rust#84591, types \
+    under a `for<..>`, which it does not check to be well-formed, and bounds \
+    that a method takes from an associated type in its signature and that \
+    its callers do not prove), raw pointers \
+    confined to UnsafeCell and atomic interiors, no trait-object or \
+    raw-pointer thread entry parameters, reference validity, \
     cross-thread mutable-reference disjointness, and the Vec/Box unique \
     heap-ownership forest assumed of thread entry arguments, and no threads \
     outside the harness; Pass 2 correspondence against a reference \
@@ -1049,18 +1054,29 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     checked at its end, but only if the run uses a raw pointer, \
     slice::from_raw_parts, or a transmute to a type with references, Box, Vec \
     or function pointers; for other runs the claim relies on the borrow \
-    checker of the pinned rustc; a safe function that accesses memory through \
+    checker of the pinned rustc, which is known to accept some safe code that \
+    it should refuse (rust-lang/rust#84591, a trait method that relies on a \
+    lifetime bound of a type under a `for<..>`, which rustc does not check to be \
+    well-formed, and a method that takes a bound from an associated type in \
+    its signature which its callers do not prove); a safe function that \
+    accesses memory through \
     a raw pointer of its caller is refused, also if its module guarantees that \
     the pointer is valid; which bytes an unsafe function may use through raw \
     pointers of its caller is left to its contract; the lifetime of a \
     reference that a function returns or stores in caller memory is not \
-    checked; what a run leaves when it aborts is not checked, and nothing is \
+    checked, so it rests on the borrow checker, except in functions whose \
+    unsafe code can make up a lifetime, which a receipt names where the types \
+    in that code show it; \
+    what a run leaves when it aborts is not checked, and nothing is \
     checked of a run whose arguments lead to the same byte through a mutable \
     reference and in another way, which no safe caller has; a law that a \
     specification states with the relations of the machine itself, such as \
-    WellFormedTbWith, is about runs of which none of this is checked; a claim \
-    does not cover the signature of a function pointer that a function returns \
-    or stores; \
+    WellFormedTbWith, does not say what a run that never ends does to the \
+    memory of its caller, and if it is about another program than that of the \
+    claim, what a run of that program leaves its caller is checked only if \
+    the program of the claim needs this check; a claim \
+    does not cover the lifetimes in the signature of a function pointer that a \
+    function returns or stores; \
     a run that uses raw pointers has no claim if its first function has a Vec \
     with an UnsafeCell inside or around it, which rests on the capture \
     marking every such function; \
@@ -1101,9 +1117,21 @@ const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     a reference that a call stores in caller memory is checked only \
     to point to memory that the caller can still use after the call; \
     its lifetime is not checked, nor is that of a reference that a \
-    function returns; \
+    function returns, so both rest on the borrow checker, except in \
+    functions whose unsafe code can make up a lifetime, which a receipt \
+    names; \
+    the model has no lifetimes, so that no reference is used after its \
+    lifetime has ended rests on the borrow checker of the pinned rustc, \
+    which is known to accept some safe code that breaks this \
+    (rust-lang/rust#84591, a trait method that relies on a lifetime \
+    bound of a type under a `for<..>`, which rustc does not check to be \
+    well-formed, and a method that takes a bound from an associated type in \
+    its signature which its callers do not prove; capture refuses only the \
+    functions as values that rely on \
+    a bound which a call through the value does not prove, as in \
+    rust-lang/rust#25860); \
     a claim does not cover the signature of a function pointer that a \
-    function returns or stores; \
+    function writes to the memory of its caller through a raw pointer; \
     raw-pointer arguments are assumed to carry provenance that \
     permits the accesses made through them, and Vec/Box heap \
     allocation is assumed never to fail (out-of-memory is not \
@@ -2996,6 +3024,10 @@ struct CapturedBodyMeta {
     is_unsafe: bool,
     #[serde(default)]
     is_external: bool,
+    /// Whether `unsafe` code of the body can give a reference a lifetime that
+    /// nothing checks.
+    #[serde(default)]
+    unchecked_lifetimes: bool,
     #[serde(default)]
     abi: CapturedBodyAbi,
 }
@@ -3013,6 +3045,27 @@ impl CapturedBodyMeta {
             self.target_feature.join(", ")
         ))
     }
+}
+
+/// The assumption that names the `bodies` whose `unsafe` code can give a
+/// reference a lifetime that nothing checks. `None` if there are none.
+fn unchecked_lifetimes_assumption(bodies: &[CapturedBodyMeta]) -> Option<String> {
+    let names: Vec<&str> = bodies
+        .iter()
+        .filter(|body| body.unchecked_lifetimes)
+        .map(|body| body.identity.as_str())
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "unsafe code can give a reference a lifetime that neither the borrow checker nor the \
+             model checks in these functions: {}; they have a transmute, a borrow of what a raw \
+             pointer leads to, or a raw pointer to a type that holds references; the claim does \
+             not say that a reference that one of them, or a function that calls one, returns or \
+             stores can be used for as long as its type promises, and if it cannot, a safe \
+             caller can have undefined behavior",
+            names.join(", ")
+        )
+    })
 }
 
 #[derive(Default, Deserialize)]
@@ -8259,6 +8312,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     // Entry features are independent of safety specifications. In particular
     // safe target-feature functions still need this disclosure.
     assumptions.extend(manifest.program.bodies.iter().filter_map(CapturedBodyMeta::hardware_assumption));
+    assumptions.extend(unchecked_lifetimes_assumption(&manifest.program.bodies));
     assumptions.extend(captured_baseline.iter().flat_map(|baseline| baseline.assumptions()));
     // The build feature is a requirement of the captured crate: the compiler
     // may use it in every function, and compile-time dispatch relies on it.
@@ -12329,7 +12383,9 @@ mod tests {
             "every reference stored behind one, at any depth, is assumed to be non-null",
             "every other mutable reference argument and every one stored behind mutable references",
             "is checked only to point to memory that the caller can still use after the call; its \
-             lifetime is not checked, nor is that of a reference that a function returns",
+             lifetime is not checked, nor is that of a reference that a function returns, so \
+             both rest on the borrow checker, except in functions whose unsafe code can make up \
+             a lifetime, which a receipt names",
             "the remaining elements of a slice iterator argument, also of one behind a reference, \
              are assumed to be valid and to be disjoint from every other argument, unless both \
              are only read",
@@ -12534,11 +12590,15 @@ mod tests {
             "a safe function that accesses memory through a raw pointer of its caller is refused",
             "through raw pointers of its caller is left to its contract",
             "the lifetime of a reference that a function returns or stores in caller memory is \
-             not checked",
+             not checked, so it rests on the borrow checker, except in functions whose unsafe \
+             code can make up a lifetime, which a receipt names where the types in that code \
+             show it",
             "what a run leaves when it aborts is not checked",
             "whose arguments lead to the same byte through a mutable reference and in another way",
             "a law that a specification states with the relations of the machine itself",
-            "is about runs of which none of this is checked",
+            "does not say what a run that never ends does to the memory of its caller",
+            "if it is about another program than that of the claim",
+            "is checked only if the program of the claim needs this check",
         ] {
             assert!(PROFILE_V3_TB_SEMANTICS_ASSUMPTION.contains(requirement), "{requirement}");
         }
@@ -12579,11 +12639,57 @@ mod tests {
     }
 
     #[test]
-    fn receipts_disclose_that_function_pointers_keep_any_signature() {
+    fn profile_v2_receipt_discloses_function_pointers_written_through_raw_pointers() {
         let limit = "a claim does not cover the signature of a function pointer that a function \
-                     returns or stores";
-        for assumption in [PROFILE_V2_SEMANTICS_ASSUMPTION, PROFILE_V3_TB_SEMANTICS_ASSUMPTION] {
-            assert!(assumption.contains(limit), "{assumption}");
+                     writes to the memory of its caller through a raw pointer";
+        assert!(PROFILE_V2_SEMANTICS_ASSUMPTION.contains(limit));
+    }
+
+    #[test]
+    fn profile_v3_receipt_discloses_that_function_pointers_can_have_other_lifetimes() {
+        let limit = "a claim does not cover the lifetimes in the signature of a function pointer \
+                     that a function returns or stores";
+        assert!(PROFILE_V3_TB_SEMANTICS_ASSUMPTION.contains(limit));
+    }
+
+    #[test]
+    fn a_receipt_names_the_functions_that_can_make_up_lifetimes() {
+        let body = |name: &str, unchecked: Option<bool>| -> CapturedBodyMeta {
+            let mut body = json!({"arg_count": 0, "is_unsafe": false, "identity": name});
+            if let Some(unchecked) = unchecked {
+                body["unchecked_lifetimes"] = json!(unchecked);
+            }
+            serde_json::from_value(body).unwrap()
+        };
+        let checked = [body("demo::f", None), body("demo::g", Some(false))];
+        assert_eq!(unchecked_lifetimes_assumption(&checked), None);
+        let bodies = [body("demo::f", Some(true)), body("demo::g", None), body("h", Some(true))];
+        let assumption = unchecked_lifetimes_assumption(&bodies).unwrap();
+        for part in [
+            "in these functions: demo::f, h;",
+            "the claim does not say that a reference that one of them, or a function that calls \
+             one, returns or stores can be used for as long as its type promises",
+            "a safe caller can have undefined behavior",
+        ] {
+            assert!(assumption.contains(part), "{part}: {assumption}");
+        }
+    }
+
+    #[test]
+    fn receipts_disclose_known_defects_of_the_borrow_checker() {
+        for assumption in [
+            PROFILE_V2_SEMANTICS_ASSUMPTION,
+            PROFILE_V3_TB_SEMANTICS_ASSUMPTION,
+            CONCURRENT_MIR_V2_SEMANTICS_ASSUMPTION,
+        ] {
+            for limit in [
+                "the borrow checker of the pinned rustc",
+                "rust-lang/rust#84591",
+                "under a `for<..>`, which",
+                "an associated type in its signature",
+            ] {
+                assert!(assumption.contains(limit), "{limit}: {assumption}");
+            }
         }
     }
 

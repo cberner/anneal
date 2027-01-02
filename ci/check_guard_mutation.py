@@ -853,6 +853,14 @@ VALID_TARGET_BOUNDARY_FIXTURE_IDS: frozenset[str] = frozenset(
         "target_spec_other_machine",
         "target_spec_any_machine",
         "target_spec_default_machine",
+        "target_spec_unchecked_runs",
+        "target_spec_runs_of_other_program",
+        "target_spec_runs_of_program_in_value",
+        "target_spec_runs_of_body",
+        "target_spec_runs_of_missing_program",
+        "target_spec_runs_of_program_in_result",
+        "target_spec_runs_in_definition",
+        "target_spec_runs_in_inductive",
         "target_cap_alias_trusted_root",
         "target_cap_alias_reserved_root",
         "target_cap_alias_anneal_root",
@@ -2592,13 +2600,17 @@ def _build_boundary_fixtures(
 
     # Cases for `verifySpecMachine`: the program is for a big-endian target, and
     # the specification is about the default little-endian machine, about any
-    # one, or uses a definition that is fixed to the default one.
+    # one, or uses a definition that is fixed to the default one. The program
+    # also has raw pointers, and the specification is about runs whose end the
+    # machine does not check.
     model_order_o, order_odir = compile_target_mod(
         "Model",
         "prelude\nimport Init.Core\n"
         "namespace Trusted.MirAst\n"
         "inductive CaptureTarget where\n  | little\n  | big\n"
+        "structure Body where\n  arity : Nat\n"
         "structure Program where\n  id : Nat\n  target : CaptureTarget\n"
+        "  hasRawPtr : Bool\n  main : Body\n"
         "end Trusted.MirAst\n"
         "namespace Trusted.MirSemantics\n"
         "open Trusted.MirAst\n"
@@ -2613,27 +2625,84 @@ def _build_boundary_fixtures(
         "  @runs (targetByteOrder c.program.target) c.program ∧ c.specs c.program\n"
         "attribute [instance] littleEndian\n"
         "def runsOnDefaultMachine (p : Program) : Prop := runs p\n"
+        "class RunWatch where\n  watched : Bool\n"
+        "def unwatchedRuns : RunWatch := ⟨false⟩\n"
+        "def kept [RunWatch] (p : Program) : Prop := p.id = 7\n"
+        "def keptOf [RunWatch] (c : Crate) : Prop := kept c.program\n"
+        "def keptBody [RunWatch] (b : Body) : Prop := b = b\n"
+        "structure Model where\n  kept : Program → Prop\n"
+        "def model [RunWatch] : Model := ⟨kept⟩\n"
+        "def runsOfTb (p : Program) : RunWatch := ⟨p.hasRawPtr⟩\n"
+        "attribute [instance] unwatchedRuns\n"
         "end Trusted.MirSemantics\n",
         "spec_machine",
     )
     cap_order_o, _ = compile_target_mod(
         "Captured",
         "prelude\nimport Model\n"
-        "def Captured.program : Trusted.MirAst.Program := ⟨7, .big⟩\n",
+        "def Captured.program : Trusted.MirAst.Program :=\n"
+        "  ⟨7, .big, true, ⟨0⟩⟩\n",
         "spec_machine",
     )
-    for machine_case, spec_body, spec_proof in [
-        ("target_spec_other_machine", "runs p", "rfl"),
+    for machine_case, spec_helper, spec_body, spec_proof in [
+        ("target_spec_other_machine", "", "runs p", "rfl"),
         (
             "target_spec_any_machine",
+            "",
             "Exists fun order => @runs order p",
             "⟨Trusted.MirSemantics.littleEndian, rfl⟩",
         ),
-        ("target_spec_default_machine", "runsOnDefaultMachine p", "rfl"),
+        ("target_spec_default_machine", "", "runsOnDefaultMachine p", "rfl"),
+        ("target_spec_unchecked_runs", "", "kept p", "rfl"),
+        (
+            "target_spec_runs_of_other_program",
+            "",
+            "∀ q : Program, @kept (runsOfTb q) p",
+            "fun _ => rfl",
+        ),
+        (
+            "target_spec_runs_of_program_in_value",
+            "",
+            "∀ q : Program, @keptOf (runsOfTb q) ⟨p, fun _ => True⟩",
+            "fun _ => rfl",
+        ),
+        (
+            "target_spec_runs_of_body",
+            "",
+            "∀ q : Program, @keptBody (runsOfTb q) p.main",
+            "fun _ => rfl",
+        ),
+        (
+            "target_spec_runs_of_program_in_result",
+            "",
+            "∀ q : Program, (@model (runsOfTb q)).kept p",
+            "fun _ => rfl",
+        ),
+        (
+            "target_spec_runs_of_missing_program",
+            "",
+            "∀ q : Program, id (@kept (runsOfTb q)) p",
+            "fun _ => rfl",
+        ),
+        (
+            "target_spec_runs_in_definition",
+            "def Spec.on [RunWatch] (_ p : Program) : Prop := kept p\n",
+            "∀ q : Program, @Spec.on (runsOfTb q) q p",
+            "fun _ => rfl",
+        ),
+        (
+            "target_spec_runs_in_inductive",
+            "inductive Spec.On [RunWatch] (p : Program) : Prop where\n"
+            "  | intro (h : kept p) : Spec.On p\n",
+            "∀ q : Program, @Spec.On (runsOfTb q) p",
+            "fun q => @Spec.On.intro (Trusted.MirSemantics.runsOfTb q) "
+            "Captured.program rfl",
+        ),
     ]:
         spec_order_o, spec_order_odir = compile_target_mod(
             "Spec",
             "prelude\nimport Model\nopen Trusted.MirAst Trusted.MirSemantics\n"
+            f"{spec_helper}"
             f"def Spec.specs (p : Program) : Prop := {spec_body}\n",
             machine_case,
             deps_olean_dirs=[order_odir],

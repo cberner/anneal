@@ -207,7 +207,7 @@ theorem profileV2_not_biFaultEquiv_universal :
 /-- Profile v2 conservative-edge witness 1: zero-offset OOB `BinOp.offset`. -/
 theorem profileV2_edge1_zeroOffsetOob_separation :
     ReachesResultV2 progV2Edge1ZeroOffsetOob queryV2Edge1ZeroOffsetOob
-      (.fault .undefined) ∧
+      (.fault .unsupported) ∧
     ¬ WellFormedV2 progV2Edge1ZeroOffsetOob queryV2Edge1ZeroOffsetOob ∧
     RefWellFormedV2 (encodeProg progV2Edge1ZeroOffsetOob)
       queryV2Edge1ZeroOffsetOob ∧
@@ -215,7 +215,7 @@ theorem profileV2_edge1_zeroOffsetOob_separation :
       queryV2Edge1ZeroOffsetOob
       (.returned ⟨.ptr ⟨some 2, 8, .isize⟩, callerMemEdge1⟩) ∧
     (∀ ms, ¬ RefReachesOutcomeV2 (encodeProg progV2Edge1ZeroOffsetOob)
-      queryV2Edge1ZeroOffsetOob ms .ub) :=
+      queryV2Edge1ZeroOffsetOob ms .blocked) :=
   conservative_edge1_zero_offset_oob_separation
 
 /-- Profile v2 conservative-edge witness 2: null ZST dereference. -/

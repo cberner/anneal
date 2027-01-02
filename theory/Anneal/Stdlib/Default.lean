@@ -366,7 +366,8 @@ theorem defaultOption_exec (cm : CallerMemory) (inner : MirTy)
                  valueAccessSpansWithVTables (defaultOptionBody inner).vtables
                    (entryMemoryWithCaller cm) (.option inner)
                    (.optionVal none))) = true then
-          StepResult.fault .undefined
+          StepResult.fault (returnFaultV2 (defaultOptionBody inner).vtables cm
+            (entryMemoryWithCaller cm) (.option inner) (.optionVal none))
         else
           StepResult.done (TerminalOut.returned ⟨.optionVal none,
             extractReturnMemoryV2 cm (entryMemoryWithCaller cm)

@@ -46,7 +46,8 @@ preserve every `Anneal.MirSymExec.V2.Canaries.*` declaration verbatim:
    load-after-store, `StructVal`/`.zeroSized`/`.move` reject, and struct
    aggregate construction (Canaries 10, 11, 16).
 5. `Anneal.MirSymExec.V2.Canaries.SwitchAndEnum` — integer `SwitchInt`,
-   `.discriminant`, `.sliceLen`, and `.sysrootCall` (Canary 12).
+   `.discriminant`, `.sliceLen`, and `.sysrootCall` (Canary 12), and
+   `.optionIsSome` and `.optionTake` on a payload enum (Canary 12b).
 6. `Anneal.MirSymExec.V2.Canaries.PointersAndSlices` — pointer arithmetic,
    casts, `.fakeAddressOf`, slice-element derefs, and promoted-indirect /
    aliasing negative controls (Canary 13).

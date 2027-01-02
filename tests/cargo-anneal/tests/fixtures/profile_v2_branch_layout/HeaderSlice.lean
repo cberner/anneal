@@ -223,7 +223,7 @@ theorem unpack (m : MemoryState) (a b : UInt8) :
       [(ty_4, success a b)] pairTy = .ok (pair a b) m := by
   change (if !checkValV2 (pair a b) pairTy ||
       !refsValidInMem m pairTy (pair a b)
-    then CoreCallOutcome.fault .undefined else .ok (pair a b) m) = _
+    then CoreCallOutcome.fault _ else .ok (pair a b) m) = _
   rw [pair_ok]
   rfl
 

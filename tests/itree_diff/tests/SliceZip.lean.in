@@ -125,7 +125,7 @@ theorem setup (left : Span bs 0 n) (right : Span rs 0 r) :
       cTy = .ok (SliceProof.cur 0 n) m := by
     change (if !checkValV2 (SliceProof.cur 0 n) cTy ||
         !tryPayloadValidV2 m cTy (SliceProof.cur 0 n)
-      then CoreCallOutcome.fault .undefined else .ok (SliceProof.cur 0 n) m) = _
+      then CoreCallOutcome.fault _ else .ok (SliceProof.cur 0 n) m) = _
     rw [plain]; rfl
   have ref := refs (m := m) left right rfl rfl
   have valid : tryPayloadValidV2 m fTy (cur 0 n 0 r) = true :=
@@ -133,12 +133,12 @@ theorem setup (left : Span bs 0 n) (right : Span rs 0 r) :
   have zip : execCoreCallOpWithMemOutcome m .sliceZip [(cTy, SliceProof.cur 0 n),
       (.ref .shared (.slice U), viewAt 2 0 r)] fTy = .ok (cur 0 n 0 r) m := by
     change (if !checkValV2 (cur 0 n 0 r) fTy || !tryPayloadValidV2 m fTy (cur 0 n 0 r)
-      then CoreCallOutcome.fault .undefined else .ok (cur 0 n 0 r) m) = _
+      then CoreCallOutcome.fault _ else .ok (cur 0 n 0 r) m) = _
     rw [valid]; rfl
   have into : execCoreCallOpWithMemOutcome m .sliceIntoIter [(fTy, cur 0 n 0 r)] fTy =
       .ok (cur 0 n 0 r) m := by
     change (if !tryPayloadValidV2 m fTy (cur 0 n 0 r)
-      then CoreCallOutcome.fault .undefined else .ok (cur 0 n 0 r) m) = _
+      then CoreCallOutcome.fault _ else .ok (cur 0 n 0 r) m) = _
     rw [valid]; rfl
   let e := entry bs rs n r
   refine .step (s' := e 0 1 un .dead .dead .dead .dead .dead) rfl ?_
@@ -170,7 +170,7 @@ theorem setup (left : Span bs 0 n) (right : Span rs 0 r) :
     refine evalStepV2_assign_local (body := fBody) (l1 := l) (m1 := m)
       (v := cur 0 n 0 r) rfl rfl rfl rfl ?_ rfl
     change (if !refsValidInMem m fTy (cur 0 n 0 r)
-      then Except.error FaultKind.undefined else .ok (cur 0 n 0 r, l, m)) = _
+      then Except.error _ else .ok (cur 0 n 0 r, l, m)) = _
     rw [ref]; rfl
   let pre (i : Nat) (a b c d : LocalSlot) :=
     st bs rs 4 i [unit, arg n, argR r, un, .dead, .dead, .dead, .dead, y, unit,

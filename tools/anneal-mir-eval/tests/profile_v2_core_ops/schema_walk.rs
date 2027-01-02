@@ -2335,7 +2335,7 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             writes(no_fields(), &[arg], vec_of(USIZE), copied(1), NEW, &[1, 2, 3, 4, 5, 6, 7, 8])
         }
         "VecLen" => returned(no_fields(), &[vec_ref(SHARED)], USIZE, Val::usize_val(3)),
-        "VecPush" => {
+        "VecPush" | "Vec::PushDrop" => {
             let args = [vec_ref(MUT), byte(9)];
             writes(no_fields(), &args, Ty::Unit, Val::Unit, 4, &[21, 22, 23, 9])
         }

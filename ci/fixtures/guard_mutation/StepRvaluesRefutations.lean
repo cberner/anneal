@@ -513,8 +513,8 @@ theorem refute_step_v2_use_retag_invalid_ref :
 
 /-- Guards `ref_holders_use_fault` and `ref_holders_use_fault_dyn`: the same of
 a `&mut &bool` is unsupported if only the inner reference is invalid. A `&dyn`
-without a vtable of the program is not valid itself, also next to an `&&bool`
-that is. -/
+to freed memory is unsupported only if its vtable says that the value has no
+size. -/
 theorem refute_use_retag_refs_fault :
     let at_ (aid : AllocId) : Val := .ptr ⟨some aid, 0, .isize⟩
     let slot (target : AllocId) : Allocation := {
@@ -524,16 +524,17 @@ theorem refute_use_retag_refs_fault :
       allocations := [slot target,
         { allocId := 3, alignLog2 := 0, mutability := .mut, bytes := [.init 1] }]
       nextAllocId := 4 }
-    let use (ty : MirTy) (v : Val) (target : AllocId) :=
+    let use (ty : MirTy) (v : Val) (target : AllocId) (size : Nat) :=
       evalRvalueV2 [ty, ty] [.immediate none, .immediate (some v)] (mem target)
         ty (.useRetag (.copy ⟨1, []⟩))
+        [{ traitId := 1, concreteTy := .array (.int .i8 false) size
+           size := size, alignLog2 := 0, methods := [] }]
     let unique : MirTy := .ref .mut (.ref .shared .bool)
-    let pair : MirTy := .tuple
-      [.ref .shared (.ref .shared .bool), .ref .shared (.dynTrait 1)]
-    (match use unique (at_ 2) 9, use unique (at_ 9) 3,
-      use pair (.tuple [at_ 2, .dynPtr ⟨some 3, 0, .isize⟩ 0]) 3 with
-     | .error .unsupported, .error .undefined, .error .undefined => True
-     | _, _, _ => False) :=
+    let object := use (.ref .shared (.dynTrait 1)) (.dynPtr ⟨some 9, 0, .isize⟩ 0) 3
+    (match use unique (at_ 2) 9 0, use unique (at_ 9) 3 0, object 0, object 1 with
+     | .error .unsupported, .error .undefined, .error .unsupported,
+         .error .undefined => True
+     | _, _, _, _ => False) :=
   trivial
 
 /-- Guard `step_box_as_ref_validity`: `&*b` for a `Box<u8>` whose pointer has
@@ -1655,8 +1656,8 @@ theorem refute_step_v2_bits_transmute_fnptr_width :
 
 /-- Guards `step_v2_transmute_makes_fn_ptr` and
 `step_v2_shared_ref_shows_fn_ptr`: a `transmute` may not make a function pointer
-out of an integer, not even inside another type or behind a shared reference. It
-may give a function pointer another signature. -/
+out of an integer, not even inside another type or behind a shared reference.
+Nor may it give a function pointer another signature. -/
 theorem refute_step_v2_transmute_makes_fn_ptr :
     let word : MirTy := .int .isize false
     let bits : Val := .scalar ⟨.isize, false, BitVec.ofNat 128 0x1000⟩
@@ -1667,7 +1668,8 @@ theorem refute_step_v2_transmute_makes_fn_ptr :
       .error .unsupported ∧
     evalBitsTransmuteV2 (.array word 2) words (.array (.fnPtr 7) 2) =
       .error .unsupported ∧
-    evalBitsTransmuteV2 (.fnPtr 7) bits (.fnPtr 8) = .ok bits ∧
+    evalBitsTransmuteV2 (.fnPtr 7) bits (.fnPtr 8) = .error .unsupported ∧
+    evalBitsTransmuteV2 (.fnPtr 7) bits (.fnPtr 7) = .ok bits ∧
     evalBitsTransmuteV2 (.array (.fnPtr 7) 2) words (.array (.fnPtr 7) 2) =
       .ok words ∧
     isSharedRefTransmutePairV2 (shared word) (shared (.fnPtr 7)) = false ∧
@@ -1675,7 +1677,7 @@ theorem refute_step_v2_transmute_makes_fn_ptr :
       (shared (.slice (.fnPtr 7))) = false ∧
     isSharedRefTransmutePairV2 (shared (.slice (.fnPtr 7)))
       (shared (.slice (.fnPtr 7))) = true :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Test union `union U32OrU64 { small: u32, wide: u64 }` (size 8, align 8). -/
 noncomputable def rvUnionU32U64Ty : MirTy :=
@@ -1816,4 +1818,66 @@ theorem refute_tb_mut_borrow_niche :
     mutBorrowOnlySequentialV2 (nfSlotTy 16 outer)
       (full outer ++ .field 0 slot :: full bytes) = true :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Allocation 2, which is dead, has two bytes. -/
+private noncomputable def esMem : MemoryState :=
+  { allocations := [⟨2, 0, .mut, [.init 1 none, .init 1 none], false⟩]
+    nextAllocId := 3 }
+
+private noncomputable def esLocals : List LocalSlot :=
+  [.immediate none, .immediate (some (.ptr ⟨some 2, 0, .isize⟩))]
+
+private noncomputable def esFault {α : Type} : Except FaultKind α → Option FaultKind
+  | .ok _ => none
+  | .error k => some k
+
+/-- Guards `empty_spans_borrow` and `empty_spans_borrow_tb`: a borrow of a place
+of zero bytes in a dead allocation has no verdict, because Rust accepts it. -/
+theorem refute_empty_span_borrow :
+    let byte := MirTy.int .i8 false
+    let tys (elem : MirTy) : List MirTy := [.unit, .ref .shared (.array elem 2)]
+    let second : List ProjectionElem := [.deref, .constantIndex 1 2 false]
+    let borrow (elem : MirTy) := placeAddrV2 (tys elem) esLocals esMem true 1 second
+    let borrowTb (elem : MirTy) :=
+      placeAddrTb (tys elem) esLocals [.none, .none]
+        { frames := [], nextFrameId := 0, nextTag := 1, tbState := ⟨[], []⟩,
+          memTags := [], allocRootTags := [], mem := esMem } 1 second
+    esFault (borrow .unit) = some .unsupported ∧
+    esFault (borrow byte) = some .undefined ∧
+    esFault (borrowTb .unit) = some .unsupported ∧
+    esFault (borrowTb byte) = some .undefined :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guards `empty_spans_borrow_unknown` and `empty_spans_borrow_tb_unknown`: the
+same if no allocation has the identifier. Guards
+`empty_spans_read_discriminant*`: so has a read of the discriminant of an enum
+without bytes in such a place. -/
+theorem refute_empty_span_unknown_borrow :
+    let byte := MirTy.int .i8 false
+    let only : MirTy :=
+      .adtEnum ⟨91, 0, 0, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+        [.struct_ ⟨92, 0, 0, []⟩ []]
+    let tys (pointee : MirTy) : List MirTy := [.unit, .ref .shared pointee]
+    let locals (aid : AllocId) : List LocalSlot :=
+      [.immediate none, .immediate (some (.ptr ⟨some aid, 0, .isize⟩))]
+    let second : List ProjectionElem := [.deref, .constantIndex 1 2 false]
+    let borrow (elem : MirTy) :=
+      placeAddrV2 (tys (.array elem 2)) (locals 9) esMem true 1 second
+    let borrowTb (elem : MirTy) :=
+      placeAddrTb (tys (.array elem 2)) (locals 9) [.none, .none]
+        { frames := [], nextFrameId := 0, nextTag := 1, tbState := ⟨[], []⟩,
+          memTags := [], allocRootTags := [], mem := esMem } 1 second
+    let discriminant (pointee : MirTy) (elem : ProjectionElem) (aid : AllocId) :=
+      esFault (readProjMemDiscriminantV2 (tys pointee) (locals aid) esMem
+        (.int .isize true) ⟨1, [.deref, elem]⟩)
+    let array := discriminant (.array only 2) (.constantIndex 1 2 false)
+    let sized := discriminant (.struct_ ⟨93, 1, 0, [0, 0]⟩ [only, byte]) (.field 0 only)
+    esFault (borrow .unit) = some .unsupported ∧
+    esFault (borrow byte) = some .undefined ∧
+    esFault (borrowTb .unit) = some .unsupported ∧
+    esFault (borrowTb byte) = some .undefined ∧
+    [array 2, array 9] = [some .unsupported, some .unsupported] ∧
+    [sized 2, sized 9] = [some .undefined, some .undefined] :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

@@ -22,7 +22,7 @@ use std::{
 };
 
 use anneal_mir_eval::{
-    CallerMemory, TraceLocation, UbClass,
+    CallerMemory, FaultKind, TraceLocation, UbClass,
     ir::{
         AssertKind, BinOp, Block, Body, CaptureInput, ConstLit, IntTy, IntWidth, Mutability,
         Operand, PanicStrategy, Program, Rvalue, Scope, Statement, Terminator, Ty, UnwindAction,
@@ -153,11 +153,11 @@ fn ir_unwind_action_capture_input_and_zst_read_bytes_edges() {
     .expect_err("missing pointer_width_bits must fail");
     assert!(no_ptr_bits.contains("pointer_width_bits"), "got: {no_ptr_bits}");
 
-    // Zero-sized read from an unknown allocation gets dedicated ZST UB class.
+    // Rust accepts a zero-sized read from any allocation.
     let zst_err = MemoryState::empty()
         .read_bytes(MemPlace { alloc_id: 99, offset: 0 }, 0, 0)
         .expect_err("unknown alloc ZST read must fail");
-    assert_eq!(zst_err.ub_class, Some(UbClass::ZstProvenanceDeadOrOob));
+    assert_eq!((zst_err.kind, zst_err.ub_class), (FaultKind::Unsupported, None));
 
     let nonzero_err = MemoryState::empty()
         .read_bytes(MemPlace { alloc_id: 99, offset: 0 }, 4, 0)

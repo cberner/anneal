@@ -526,11 +526,10 @@ def mirProfileV3ClaimShapeGaps : ClaimShape → List DisclosedGap
   | .termination => [.panicRuntimeAbstraction "mir_profile_v3_tb"]
   | _ => []
 
-/-- `claim` about the runs that the claims about `p` speak of. These are watched
-(`RunWatch`) if `p` has a body that can break the references of a caller
-(`programMayBreakRefsTb`). If not, the borrow checker has checked everything
-that a run does with references, and by reduction this is `claim` for runs that
-are not watched. -/
+/-- `claim` about the runs of `runsOfTb p`. If `p` has no body that can break
+the references of a caller, the borrow checker has checked everything that a run
+does with references, and by reduction this is `claim` for runs that are not
+watched. -/
 @[reducible] def ofRunsTb (p : Program)
     (claim : RunWatch → Prop) : Prop :=
   match programMayBreakRefsTb p with
@@ -574,7 +573,11 @@ without rewriting `Body.tbMeta` can still use `ValidEntryArgsTbWith`,
 `ValidMirReturnValTbWith`, `WellFormedTbWith`, `BehaviorTbWith`,
 `DivergesTbWith`, `ReachesResultTbWith`, and `CallSiteSafetyTbWith`
 directly. The last five are about the machine in scope, which by default checks
-no end of a run (`RunWatch`, #238). -/
+no end of a run (`RunWatch`). In a specification, this must be `runsOfTb p` for
+the program `p` of the claim. A law about another program can use the same
+instance, so the end of its runs is checked only if that of the runs of `p` is.
+A law of this form does not say what a run that never ends does to the memory
+of its caller (`EndlessRunsKeptTb`). -/
 @[reducible] noncomputable def MirProfileV3Tb :
     ExecutionModel Program Body MirSignature Query Val CallerMemory :=
   mkMirExecutionModel

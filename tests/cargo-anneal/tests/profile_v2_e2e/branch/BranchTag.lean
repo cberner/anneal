@@ -77,7 +77,7 @@ theorem mention_width (h : Width s.mem aid off 0 w 32) (arg : b.ac = argument ai
   change (match (match readPlaceV2 body_6.locals (tagSlots b unset) s.mem false (widthPlace 2) with
       | .error k => Except.error k
       | .ok (ty,_,_,_) => .ok ty) with
-    | .error k => (StepResult.fault k : StepResult StateTb TerminalOut)
+    | .error _ => (StepResult.fault _ : StepResult StateTb TerminalOut)
     | .ok ty => match placeMentionZstDerefV2 (widthPlace 2) ty with
       | true => .fault .unsupported
       | false => .step (before b s)) = _

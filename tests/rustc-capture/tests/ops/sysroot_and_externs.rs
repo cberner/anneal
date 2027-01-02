@@ -863,6 +863,8 @@ fn selected_unit_refuses_runtime_calls_types_and_drop_glue_from_pinned_externs()
         pub fn reifies() -> u64 { let f: fn(u64) -> u64 = dep::helper; f(1) }\n\
         fn wraps(x: u64) -> u64 { dep::helper(x) }\n\
         pub fn via_stub(x: u64) -> u64 { wraps(x) }\n\
+        pub fn returns() -> impl Fn(u64) -> u64 { dep::helper }\n\
+        pub fn returns_drop() -> impl Copy { core::mem::drop::<dep::DepDrop> }\n\
         pub fn diverges(x: u64) -> u64 { if x == 0 { dep::die() } x }\n";
     for (root, reason) in [
         ("calls", "calls to external function `dep::helper` are unsupported"),
@@ -871,6 +873,8 @@ fn selected_unit_refuses_runtime_calls_types_and_drop_glue_from_pinned_externs()
         ("drops", "unsupported type: dep::DepDrop"),
         ("reifies", "reifying external function `dep::helper` into a fn pointer is unsupported"),
         ("via_stub", "calls to external function `dep::helper` are unsupported"),
+        ("returns", "external function item `dep::helper`, which is no function of core or alloc"),
+        ("returns_drop", "with a type argument from outside core and alloc"),
     ] {
         let (fixture, out) = capture_with_externs(src, root, &flag);
         assert_eq!(out.status.code(), Some(1), "{root} must be refused: {}", stdout(&out));

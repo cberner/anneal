@@ -1115,6 +1115,13 @@ mutual
     | t :: ts => tyHasHeapHandleV2 t || tyListHasHeapHandleV2 ts
 end
 
+/-- Return `true` when `ty` is owned data (`isOwnedDataTyV2`) that owns no heap
+buffer. So a copy of its bytes does not give a buffer a second owner. This
+includes `Option` of plain sized data, for which `isSupportedV2DataTy` has no
+case. -/
+noncomputable def isCopiedDataTyV2 (ty : MirTy) : Bool :=
+  isOwnedDataTyV2 ty && !tyHasHeapHandleV2 ty
+
 /-- Return `true` when `pt` may be the pointee of the inner reference of an
 intra-body `&&T` local: a sized type with no reference or raw pointer at its
 top, so the local is exactly two references deep, that `isSupportedV2LocalTy`
@@ -1372,6 +1379,23 @@ mutual
   noncomputable def tyListHasRefLeafV2 : List MirTy → Bool
     | [] => false
     | t :: ts => tyHasRefLeafV2 t || tyListHasRefLeafV2 ts
+end
+
+mutual
+  /-- Return `true` when a value of type `ty` leads to a place that holds
+  references (`tyHasRefLeafV2`), through a reference or through the buffer of a
+  `Box` or `Vec`. Such a stored reference need not be valid for Rust to copy the
+  value, and no fault says that it has to be (`refsFaultV2`). -/
+  noncomputable def tyLeadsToRefsV2 : MirTy → Bool
+    | .ref _ t | .box t | .vec t => tyHasRefLeafV2 t
+    | .array t _ | .option t | .unsafeCell t | .recAdt _ t => tyLeadsToRefsV2 t
+    | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>
+      tyListLeadsToRefsV2 fs
+    | _ => false
+
+  noncomputable def tyListLeadsToRefsV2 : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyLeadsToRefsV2 t || tyListLeadsToRefsV2 ts
 end
 
 mutual

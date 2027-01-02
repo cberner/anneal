@@ -827,23 +827,24 @@ fn is_coerce_shared_field_pair_v2(src_field: &Ty, dst_field: &Ty) -> bool {
 }
 
 /// Refuses a transmute that makes function pointers out of something else, such
-/// as an integer, or shows something else as function pointers behind a
-/// reference (matching `Trusted.MirSemantics.transmuteMakesFnPtrV2` and
+/// as an integer or ones with another signature, or shows something else as
+/// function pointers behind a reference (matching
+/// `Trusted.MirSemantics.transmuteMakesFnPtrV2` and
 /// `isSharedRefTransmutePairV2`). Safe code can call every function pointer
-/// that it has, and nothing shows that these point to a function.
+/// that it has, and nothing shows that these point to a function with that
+/// signature.
 fn refuse_made_fn_ptr(src_ty: &Ty, cast_ty: &Ty) -> Result<(), String> {
-    let has_fn_ptr = match (src_ty, cast_ty) {
-        (Ty::FnPtr { .. }, Ty::FnPtr { .. }) => false,
-        (_, Ty::Ref { pointee, .. }) => match &**pointee {
+    let has_fn_ptr = match cast_ty {
+        Ty::Ref { pointee, .. } => match &**pointee {
             Ty::Slice { elem } => elem.has_fn_ptr_v2(),
             pointee => pointee.has_fn_ptr_v2(),
         },
-        (_, ty) => ty.has_fn_ptr_v2(),
+        ty => ty.has_fn_ptr_v2(),
     };
     if has_fn_ptr && src_ty != cast_ty {
         return Err(format!(
             "unsupported cast Transmute from {src_ty:?} to {cast_ty:?}: it makes a function \
-             pointer out of something that need not point to a function"
+             pointer out of something that need not point to a function with that signature"
         ));
     }
     Ok(())

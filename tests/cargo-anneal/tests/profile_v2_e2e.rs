@@ -57,6 +57,8 @@ mod mut_slices_and_rodata;
 mod narrow_targets;
 #[path = "profile_v2_e2e/neon_targets.rs"]
 mod neon_targets;
+#[path = "profile_v2_e2e/option_ops.rs"]
+mod option_ops;
 #[path = "profile_v2_e2e/overflow.rs"]
 mod overflow;
 #[path = "profile_v2_e2e/panic_abort.rs"]
@@ -108,6 +110,11 @@ fn verifies_profile_v2_box_clone_and_rejects_wrong_bytes() {
 #[test]
 fn verifies_vec_operations_and_rejects_a_changed_body() {
     vec_ops::verifies_vec_operations_and_rejects_a_changed_body();
+}
+
+#[test]
+fn verifies_option_operations_and_rejects_a_changed_body() {
+    option_ops::verifies_option_operations_and_rejects_a_changed_body();
 }
 
 #[test]

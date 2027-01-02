@@ -397,12 +397,12 @@ fn shared_transactions_keep_the_four_live_loans() {
                 continue;
             }
             check(access, allocations.clone()).unwrap();
-            // Omitting the root, allocator, queue, tracker or backing
-            // storage invalidates even an unused lease.
+            // Without the root, allocator, queue, tracker or backing storage,
+            // the model does not follow even an unused lease.
             for id in 1..=6 {
                 let mut incomplete = allocations.clone();
                 incomplete.retain(|a| a.alloc_id != id);
-                assert_eq!(check(access, incomplete).unwrap_err().kind, FaultKind::Undefined);
+                assert_eq!(check(access, incomplete).unwrap_err().kind, FaultKind::Unsupported);
             }
         }
     });
@@ -482,4 +482,79 @@ fn reader_and_planner_locals_stay_in_their_signatures() {
     assert!(!admits(3, &plan));
     plan[3] = view;
     assert!(!admits(4, &plan));
+}
+
+/// The rows of `refute_step_v2_assign_moved`, a theorem of the Lean guards:
+/// `rustc` copies a moved pointer to mention a place behind it, so there is no
+/// verdict about the copy. A copy of anything else from a place without a value
+/// is undefined behavior.
+#[test]
+fn a_copy_of_a_moved_pointer_has_no_verdict() {
+    let held = reference(MUT, U8);
+    let outer = reference(MUT, held.clone());
+    let copied = |ty: &Ty, dst: &Ty, projs: &[Value]| {
+        let stmts = [assign(2, usage(copy_place(1, projs))), assign(0, usage(constant(&U8, 7)))];
+        let tys = [U8, ty.clone(), dst.clone()];
+        run(body(0, &tys, &[block(&stmts, ret())]), &[], &[]).0
+    };
+    assert_eq!(copied(&held, &held, &[]), Unsupported);
+    assert_eq!(copied(&outer, &held, &[deref()]), Unsupported);
+    assert_eq!(copied(&tuple(&[held.clone(), U8]), &held, &[field(0, &held)]), Unsupported);
+    assert_eq!(copied(&U8, &U8, &[]), Undefined(Some(UbClass::UninitLocalRead)));
+}
+
+/// A mention evaluates a place and reads nothing from it. So a place that only
+/// cannot be read has no verdict, and an offset or a pointer that Rust does
+/// check is undefined behavior.
+#[test]
+fn a_mention_is_undefined_only_if_its_place_is() {
+    let index = |offset: u64| {
+        json!({
+            "kind": "constant_index", "offset": offset, "min_length": offset + 1, "from_end": false,
+        })
+    };
+    let mention = |pointee: &Ty, proj: &[Value], args: &[Val], mem: &[Allocation]| {
+        let mut projection = vec![deref()];
+        projection.extend_from_slice(proj);
+        let place = json!({ "local": 1, "projection": projection });
+        let stmts = [
+            json!({ "kind": "place_mention_place", "place": place }),
+            assign(0, usage(constant(&U8, 7))),
+        ];
+        let tys = [U8, raw(SHARED, pointee.clone())];
+        run(body(args.len(), &tys, &[block(&stmts, ret())]), args, mem).0
+    };
+    let returned = Returned(Val::u8(7));
+    let out_of_bounds = Undefined(Some(UbClass::PtrOffsetOverflowOrOob));
+    let mem = [alloc(1, SHARED, &[1, 3])];
+    let null = Val::Ptr(PtrVal { alloc_id: None, offset_bytes: 0, width: IntWidth::Isize });
+
+    // No `bool` is 3.
+    assert_eq!(mention(&Ty::Bool, &[], &[ptr(1, 0)], &mem), returned);
+    assert_eq!(mention(&Ty::Bool, &[], &[ptr(1, 1)], &mem), Unsupported);
+    assert_eq!(mention(&U8, &[], std::slice::from_ref(&null), &mem), Unsupported);
+    assert_eq!(mention(&U8, &[], &[ptr(1, 2)], &mem), Unsupported);
+    assert_eq!(mention(&U8, &[], &[ptr(2, 0)], &mem), Unsupported);
+    // The pointer has no value, as after a move.
+    assert_eq!(mention(&U8, &[], &[], &mem), Unsupported);
+
+    // The third element starts where the allocation ends.
+    let wide = array(U8, 4);
+    for (offset, want) in [(1, &returned), (2, &Unsupported), (3, &out_of_bounds)] {
+        assert_eq!(&mention(&wide, &[index(offset)], &[ptr(1, 0)], &mem), want, "{offset}");
+        let of_slice = mention(&slice(U8), &[index(offset)], &[slice_at(1, 0, 4)], &mem);
+        assert_eq!(&of_slice, want, "{offset} of a slice");
+    }
+    assert_eq!(mention(&wide, &[index(1)], std::slice::from_ref(&null), &mem), out_of_bounds);
+    assert_eq!(mention(&wide, &[index(0)], &[null], &mem), Unsupported);
+    let past_the_len = mention(&slice(U8), &[index(1)], &[slice_at(1, 0, 1)], &mem);
+    assert_eq!(past_the_len, Undefined(Some(UbClass::OutOfBoundsMemoryAccess)));
+
+    // A subslice moves the element.
+    let rest = json!({ "kind": "subslice", "from": 1, "to": 0, "from_end": true });
+    for (offset, want) in [(0, &returned), (1, &Unsupported), (2, &out_of_bounds)] {
+        let projs = [rest.clone(), index(offset)];
+        let got = mention(&slice(U8), &projs, &[slice_at(1, 0, 4)], &mem);
+        assert_eq!(&got, want, "{offset} of a subslice");
+    }
 }

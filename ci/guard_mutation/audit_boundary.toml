@@ -461,6 +461,78 @@ replacement = "          pure ()"
 fixture_id = "target_spec_default_machine"
 
 [[guards]]
+guard_id = "target_audit_reject_spec_unchecked_runs"
+target_file = "trusted/audit/TrustedBoundary/SpecLint.lean"
+mode = "target-audit"
+description = "verifySpecMachine rejects a Spec about runs that the claims check and it does not"
+anchor = "    { cls := `Trusted.MirSemantics.RunWatch"
+replacement = "    { cls := `Trusted.MirSemantics.Unknown"
+fixture_id = "target_spec_unchecked_runs"
+
+[[guards]]
+guard_id = "target_audit_reject_spec_runs_of_other_program"
+target_file = "trusted/audit/TrustedBoundary/SpecLint.lean"
+mode = "target-audit"
+description = "verifySpecMachine rejects a Spec that runs one program on the machine of another"
+anchor = "          !(Kernel.isDefEq m.env lctx arg p matches .ok true)"
+replacement = "          false && !(Kernel.isDefEq m.env lctx arg p matches .ok true)"
+fixture_id = "target_spec_runs_of_other_program"
+
+[[guards]]
+guard_id = "target_audit_reject_spec_runs_of_program_in_value"
+target_file = "trusted/audit/TrustedBoundary/SpecLint.lean"
+mode = "target-audit"
+description = "verifySpecMachine rejects a program in a value on the machine of another program"
+anchor = "        else m.canHoldProgram lctx dom"
+replacement = "        else false && m.canHoldProgram lctx dom"
+fixture_id = "target_spec_runs_of_program_in_value"
+
+[[guards]]
+guard_id = "target_audit_reject_spec_runs_of_body"
+target_file = "trusted/audit/TrustedBoundary/SpecLint.lean"
+mode = "target-audit"
+description = "verifySpecMachine rejects a body on the machine of another program"
+anchor = "      if c == `Trusted.MirAst.Program || c == `Trusted.MirAst.Body then true"
+replacement = "      if c == `Trusted.MirAst.Program then true"
+fixture_id = "target_spec_runs_of_body"
+
+[[guards]]
+guard_id = "target_audit_reject_spec_runs_of_program_in_result"
+target_file = "trusted/audit/TrustedBoundary/SpecLint.lean"
+mode = "target-audit"
+description = "verifySpecMachine rejects a result on the machine of a program that can still get another one"
+anchor = "  | result => m.canHoldProgram lctx result"
+replacement = "  | _ => false"
+fixture_id = "target_spec_runs_of_program_in_result"
+
+[[guards]]
+guard_id = "target_audit_reject_spec_runs_of_missing_program"
+target_file = "trusted/audit/TrustedBoundary/SpecLint.lean"
+mode = "target-audit"
+description = "verifySpecMachine rejects a function on the machine of a program that can still get another one"
+anchor = "      | none => m.canHoldProgram lctx dom"
+replacement = "      | none => false"
+fixture_id = "target_spec_runs_of_missing_program"
+
+[[guards]]
+guard_id = "target_audit_reject_spec_runs_in_definition"
+target_file = "trusted/audit/TrustedBoundary/SpecLint.lean"
+mode = "target-audit"
+description = "verifySpecMachine checks what a definition of a Spec runs on the machine of a program"
+anchor = "        body? := some (v.value.instantiateLevelParams v.levelParams us)"
+replacement = "        body? := none"
+fixture_id = "target_spec_runs_in_definition"
+
+[[guards]]
+guard_id = "target_audit_reject_spec_runs_in_inductive"
+target_file = "trusted/audit/TrustedBoundary/SpecLint.lean"
+mode = "target-audit"
+description = "verifySpecMachine rejects an inductive type of a Spec on the machine of a variable program"
+anchor = "        let .defnInfo v := ci | throw (other inst)"
+replacement = "        let .defnInfo v := ci | continue"
+fixture_id = "target_spec_runs_in_inductive"
+
+[[guards]]
 guard_id = "target_audit_reject_replacement_name"
 target_file = "trusted/audit/TrustedBoundary/SpecLint.lean"
 mode = "target-audit"

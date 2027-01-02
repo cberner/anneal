@@ -2322,16 +2322,16 @@ fn zero_sized_memory_ops_check_allocation_and_alignment_only() {
         ],
     );
 
-    // `Trusted.MirSemantics.Memory` (`Memory.lean:215-289`) resolves
-    // `findAllocation` before the `size == 0` branch, so an unknown `alloc_id`
-    // faults `Undefined` even when `size == 0 && align_log2 == 0`.
+    // The model finds the allocation before it looks at the size, so it refuses
+    // an unknown `alloc_id` even for zero bytes. Rust does not, so there is no
+    // verdict (`spanFaultV2`).
     let missing = MemPlace { alloc_id: 99, offset: 0 };
-    assert_eq!(mem.read_bytes(missing, 0, 0).unwrap_err().kind, FaultKind::Undefined);
-    assert_eq!(mem.write_bytes(missing, 0, &[]).unwrap_err().kind, FaultKind::Undefined);
-    assert_eq!(mem.write_uninit(missing, 0, 0).unwrap_err().kind, FaultKind::Undefined);
-    assert_eq!(mem.read_bytes(missing, 0, 2).unwrap_err().kind, FaultKind::Undefined);
-    assert_eq!(mem.write_bytes(missing, 2, &[]).unwrap_err().kind, FaultKind::Undefined);
-    assert_eq!(mem.write_uninit(missing, 0, 2).unwrap_err().kind, FaultKind::Undefined);
+    assert_eq!(mem.read_bytes(missing, 0, 0).unwrap_err().kind, FaultKind::Unsupported);
+    assert_eq!(mem.write_bytes(missing, 0, &[]).unwrap_err().kind, FaultKind::Unsupported);
+    assert_eq!(mem.write_uninit(missing, 0, 0).unwrap_err().kind, FaultKind::Unsupported);
+    assert_eq!(mem.read_bytes(missing, 0, 2).unwrap_err().kind, FaultKind::Unsupported);
+    assert_eq!(mem.write_bytes(missing, 2, &[]).unwrap_err().kind, FaultKind::Unsupported);
+    assert_eq!(mem.write_uninit(missing, 0, 2).unwrap_err().kind, FaultKind::Unsupported);
 
     // Misaligned `size == 0` must fail on live, dead, under-aligned, and OOB
     // allocations across read_bytes, write_bytes, and write_uninit.
@@ -3602,8 +3602,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
         FaultKind::Unsupported,
     );
     // Zero-offset `PtrAdd(0)`: provenance-free ptr succeeds (`ptrAddInMem`),
-    // while a dead provenance-backed pointer faults conservative
-    // `ModelOnlyUnreplayed` (`ZeroOffsetDeadOrOobPtr`).
+    // while a dead provenance-backed pointer, which Rust accepts, is refused.
     let dangling = Val::Ptr(PtrVal { alloc_id: None, offset_bytes: 4, width: IntWidth::Isize });
     assert_returned(
         &eval_body_with_config(&ptr_arith_prog, 2, std::slice::from_ref(&dangling), 32, &cfg),
@@ -3619,14 +3618,10 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
         }],
     };
     let dead_ptr = Val::Ptr(PtrVal { alloc_id: Some(2), offset_bytes: 0, width: IntWidth::Isize });
-    match &eval_body_with_caller_mem(&ptr_arith_prog, 2, &[dead_ptr], dead_cm, 32, &cfg).outcome {
-        Outcome::Fault(f) => {
-            assert_eq!(f.kind, FaultKind::Undefined);
-            assert_eq!(f.ub_class, Some(UbClass::ZeroOffsetDeadOrOobPtr));
-            assert_eq!(f.witness_class(), Some(WitnessClass::ModelOnlyUnreplayed));
-        }
-        other => panic!("expected ZeroOffsetDeadOrOobPtr, got {other:?}"),
-    }
+    assert_fault(
+        &eval_body_with_caller_mem(&ptr_arith_prog, 2, &[dead_ptr], dead_cm, 32, &cfg),
+        FaultKind::Unsupported,
+    );
 
     // 5. `Ref` stack promotion + escaping stack reference (`StackRefEscaped`),
     //    `&mut` from `&` refusal (`Unsupported`), `OverlappingMutRefsReturned`,
@@ -8039,9 +8034,9 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
     assert!(ref_ref_str.has_nested_ref_v2());
 
     // 2. Direct `ref_valid_in_mem` checks mirror `BytesRefutations.lean`:
-    //    valid 16-byte slots pass; 8-byte slot, OOB inner slice, immutable
-    //    inner alloc for `& &mut [u8]` or `& &mut str` fault Undefined;
-    //    `&mut &[u8]` fails closed Unsupported.
+    //    valid 16-byte slots pass; an 8-byte slot faults Undefined; an OOB
+    //    inner slice, an immutable inner alloc for `& &mut [u8]` or
+    //    `& &mut str`, and `&mut &[u8]` fail closed Unsupported.
     let mut wide_slot_mut = vec![AllocByte::Init { byte: 0, prov: Some(1) }; 8];
     wide_slot_mut.push(AllocByte::Init { byte: 2, prov: None });
     wide_slot_mut.extend(vec![AllocByte::Init { byte: 0, prov: None }; 7]);
@@ -8140,18 +8135,18 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
         memory::ref_valid_in_mem(&mem, TargetEndian::Little, Mutability::Shared, &mut_str, &ptr(3))
             .is_ok()
     );
-    for (pt, aid) in [
-        (&shared_str, 5),
-        (&shared_str, 6),
-        (&shared_slice, 5),
-        (&shared_slice, 6),
-        (&mut_slice, 4),
-        (&mut_str, 4),
+    for (pt, aid, kind) in [
+        (&shared_str, 5, FaultKind::Unsupported),
+        (&shared_str, 6, FaultKind::Undefined),
+        (&shared_slice, 5, FaultKind::Unsupported),
+        (&shared_slice, 6, FaultKind::Undefined),
+        (&mut_slice, 4, FaultKind::Unsupported),
+        (&mut_str, 4, FaultKind::Unsupported),
     ] {
         let err =
             memory::ref_valid_in_mem(&mem, TargetEndian::Little, Mutability::Shared, pt, &ptr(aid))
                 .unwrap_err();
-        assert_eq!(err.kind, FaultKind::Undefined, "{pt:?} alloc {aid}: {err:?}");
+        assert_eq!(err.kind, kind, "{pt:?} alloc {aid}: {err:?}");
     }
     let err_mut_outer = memory::ref_valid_in_mem(
         &mem,

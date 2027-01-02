@@ -689,6 +689,40 @@ theorem binTreeToListMapOpt_get? {α β : Type} {f : α → Option β}
   rw [← BinChunkTree.getElem?_toList_eq_get? hWf idx] at hGet
   exact listMapOpt_getElem? f hMap hGet
 
+private theorem of_listMapOpt_getElem? {α β : Type} (f : α → Option β) :
+    ∀ {xs : List α} {bs : List β} {idx : Nat} {b : β},
+      listMapOpt f xs = some bs →
+      Trusted.MirSemantics.getElem? bs idx = some b →
+      ∃ a : α, f a = some b
+  | [], _, _, _, hMap, hGet => by cases hMap; cases hGet
+  | x :: xs, bs, idx, b, hMap, hGet => by
+    change (match f x with
+      | none => none
+      | some b =>
+        match listMapOpt f xs with
+        | none => none
+        | some rest => some (b :: rest)) = some bs at hMap
+    cases hX : f x with
+    | none => rw [hX] at hMap; cases hMap
+    | some b0 =>
+      rw [hX] at hMap
+      cases hR : listMapOpt f xs with
+      | none => rw [hR] at hMap; cases hMap
+      | some rest =>
+        rw [hR] at hMap; cases hMap
+        cases idx with
+        | zero => cases hGet; exact ⟨x, hX⟩
+        | succ k => exact of_listMapOpt_getElem? f hR hGet
+
+/-- Each element of the mapped list is the image of a leaf. -/
+theorem of_binTreeToListMapOpt_getElem? {α β : Type} {f : α → Option β}
+    {t : BinTree α} {bs : List β} {idx : Nat} {b : β}
+    (hMap : binTreeToListMapOpt f t = some bs)
+    (hGet : Trusted.MirSemantics.getElem? bs idx = some b) :
+    ∃ a : α, f a = some b := by
+  rw [binTreeToListMapOpt_eq_listMapOpt] at hMap
+  exact of_listMapOpt_getElem? f hMap hGet
+
 /-- Leaf update through `binTreeToListMapOpt` and `binTreeSet?`. -/
 theorem binTreeToListMapOpt_set? {α β : Type} {f : α → Option β}
     {t t' : BinTree α} {bs : List β} {idx : Nat} {newA : α} {newB : β}

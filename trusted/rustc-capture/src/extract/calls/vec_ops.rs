@@ -63,7 +63,8 @@ pub(super) fn has_library_ops() -> bool {
 /// Some of these functions drop elements: `clear` and `truncate` the ones that
 /// they remove, `from_elem` its argument if the new `Vec` is empty, and
 /// `insert` its argument if it panics. They are refused for an element type
-/// whose drop glue the model does not run ([`check_callee_drop_glue`]).
+/// whose drop glue the model does not run ([`check_callee_drop_glue`]). `push`
+/// has a rule of its own ([`push_op`]).
 pub(in crate::extract) fn vec_core_call_op<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
@@ -158,6 +159,31 @@ pub(in crate::extract) fn vec_core_call_op<'tcx>(
         }
         _ => return Ok(None),
     }))
+}
+
+/// The operation for a call of `Vec::<elem>::push`, whose path is `path`.
+///
+/// The call drops its argument only when it panics because the `Vec` cannot
+/// grow. So an element type whose drop glue the model does not run
+/// ([`check_callee_drop_glue`]) does not rule the call out, as it does for
+/// `Vec::insert`: it has the operation [`ir::VecOp::PushDrop`], for which that
+/// panic is unsupported. Only the default model knows this operation.
+pub(super) fn push_op<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    elem: ty::Ty<'tcx>,
+    path: &str,
+) -> Result<ir::CoreCallOp> {
+    // A path element moves a page owner into the buffer. Distinguish that
+    // operation before the interpreter consumes the operands.
+    if ty(tcx, elem).is_ok_and(|elem| elem.is_path_element()) {
+        return Ok(ir::CoreCallOp::VecPushPath);
+    }
+    match check_callee_drop_glue(tcx, typing_env, elem, path) {
+        Ok(()) => Ok(ir::CoreCallOp::VecPush),
+        Err(_) if has_library_ops() => Ok(ir::CoreCallOp::Vec { op: ir::VecOp::PushDrop }),
+        Err(reason) => Err(reason),
+    }
 }
 
 /// The [`ir::VecOp::IndexRange`] for `Vec::index` or `Vec::index_mut` if the

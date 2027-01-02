@@ -93,7 +93,7 @@ theorem PointerAt.valid {x : UInt8} (h : PointerAt s id off p) (data : p.Data s 
   dsimp only
   erw [r.live, r.aligned, show isInBounds a off.toNat 8 = true from nat_ble_true r.bound,
     e, p.decode (.inl rfl)]
-  exact Address.valid data
+  exact congrArg storedRefValidV2 (Address.valid data)
 
 theorem Local.Stored.outer (h : (Local.field p).Stored s id)
     (live : Shared s two (Local.pointer id) (.ptrTag (some loan))) :

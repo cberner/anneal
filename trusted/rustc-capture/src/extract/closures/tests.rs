@@ -85,13 +85,6 @@ fn the_other_modes_keep_their_limits_on_closures() {
             "pub fn f(y: u32) -> u32 { let p = (move || y, 1u8); (p.0)() }",
             "holds a closure inside another type",
         ),
-        (
-            "pub fn f(i: usize) -> u8 {
-                 let g = move || { let t: &[u8; 3] = &[1, 2, 3]; t[i] };
-                 g()
-             }",
-            "uninstantiated or erroneous constant",
-        ),
     ] {
         let options = |opts: &mut rustc_session::config::Options| {
             opts.unstable_features = rustc_feature::UnstableFeatures::Allow;
@@ -106,7 +99,7 @@ fn the_other_modes_keep_their_limits_on_closures() {
                 bodies
                     .map(|def| {
                         let body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
-                        let body = with_closure_args(tcx, def, &body, mode);
+                        let body = with_closure_args(tcx, def, &body);
                         extract_body_with_aliasing(tcx, def, &body, Normal(&allowed), false, mode)
                     })
                     .collect::<Result<Vec<_>>>()
@@ -127,10 +120,10 @@ fn the_other_modes_keep_their_limits_on_closures() {
     });
 }
 
-/// Tree Borrows captures a closure in a generic function only for a function
-/// that `--instantiate` names. So a closure is no instance of its own there.
+/// A closure in a generic function has an instance for each one of the
+/// function.
 #[test]
-fn a_closure_is_an_instance_only_in_the_default_profile() {
+fn a_closure_is_an_instance_in_every_profile() {
     let src = "pub fn f() -> u8 { g(3) } fn g<T: Copy>(x: T) -> T { let h = |y: T| y; h(x) }";
     run_unit_tcx("closures", src, |tcx| {
         let closure = tcx.hir_body_owners().find(|d| tcx.def_kind(*d) == DefKind::Closure).unwrap();
@@ -143,8 +136,7 @@ fn a_closure_is_an_instance_only_in_the_default_profile() {
             ir::AliasingMode::ConcurrentV2,
         ] {
             let _scope = mode.enter();
-            let expected = mode == ir::AliasingMode::NoAliasingV2;
-            assert_eq!(is_closure_instance(tcx, instance), expected, "{mode:?}");
+            assert!(is_closure_instance(tcx, instance), "{mode:?}");
         }
     });
 }

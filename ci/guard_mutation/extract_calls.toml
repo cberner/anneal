@@ -373,6 +373,21 @@ replacement = "    true || current_aliasing_mode() == ir::AliasingMode::NoAliasi
 unit_test_name = "extract::calls::vec_ops::tests::only_the_sequential_model_has_library_operations"
 
 [[guards]]
+guard_id = "extract_push_drop_glue"
+target_file = "trusted/rustc-capture/src/extract/calls/vec_ops.rs"
+mode = "capture"
+description = "push_op names an element type whose drop glue calls a user Drop impl"
+anchor = "        Err(_) if has_library_ops() => Ok(ir::CoreCallOp::Vec { op: ir::VecOp::PushDrop }),"
+replacement = "        Err(_) if has_library_ops() => Ok(ir::CoreCallOp::VecPush),"
+negative_source = """
+pub struct D(pub u32);
+impl Drop for D { fn drop(&mut self) {} }
+pub fn selected(v: &mut Vec<D>, x: D) { v.push(x) }
+"""
+panic_strategy = "abort"
+mutant_lean_needle = "CoreCallOp.vecPush"
+
+[[guards]]
 guard_id = "capture_neon_unlisted_intrinsic"
 target_file = "trusted/rustc-capture/src/extract/calls/core_ops.rs"
 mode = "capture"

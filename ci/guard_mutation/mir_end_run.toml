@@ -2272,7 +2272,7 @@ target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "The function pointers that the caller has now count"
 anchor = '''
-    kept false (memory (tbWithConstants st after)) 1 run.args
+    kept has false (memory (tbWithConstants st after)) 1 run.args
         (tbKeptTyList run.argTys) &&
 '''
 replacement = ""
@@ -2288,7 +2288,7 @@ target_module = "Trusted/MirSemantics/RunEndTb"
 description = "The returned function pointers count"
 anchor = '''
         (tbKeptTyList run.argTys) &&
-      kept false st.mem 0 retVals retTys'''
+      kept has false st.mem 0 retVals retTys'''
 replacement = "        (tbKeptTyList run.argTys)"
 fixture_module = "RunEndTbRefutations"
 theorem_name = "refute_end_run_returned_fn_ptr"
@@ -2301,7 +2301,7 @@ target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "The function pointers in a returned value count"
 anchor = '''
-    tbFieldFnPtrsCallable unknown tys vs &&
+    tbFieldFnPtrsCallable has unknown tys vs &&
       (tbPlaces'''
 replacement = '''
     true &&
@@ -2316,7 +2316,7 @@ guard_id = "end_run_promises_places"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "The function pointers behind a returned reference count"
-anchor = "        (tbPlaceAsPromised unknown m)"
+anchor = "        (tbPlaceAsPromised has unknown m)"
 replacement = "        (fun _ => true)"
 fixture_module = "RunEndTbRefutations"
 theorem_name = "refute_end_run_returned_fn_ptr"
@@ -2352,8 +2352,8 @@ guard_id = "end_run_promises_unknown"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "What the model does not know at the end is no function"
-anchor = "    kept false (memory (tbWithConstants st after)) 1 run.args"
-replacement = "    kept true (memory (tbWithConstants st after)) 1 run.args"
+anchor = "    kept has false (memory (tbWithConstants st after)) 1 run.args"
+replacement = "    kept has true (memory (tbWithConstants st after)) 1 run.args"
 fixture_module = "RunEndTbRefutations"
 theorem_name = "refute_end_run_unknown_fn_ptr"
 sanity_module = "RunEndTbSanity"
@@ -2364,8 +2364,8 @@ guard_id = "end_run_promises_unknown_start"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "What the model does not know at the start may be a function"
-anchor = "    !kept true (memory st.callerMem) 1 run.args run.argTys ||"
-replacement = "    !kept false (memory st.callerMem) 1 run.args run.argTys ||"
+anchor = "    kept has true (memory st.callerMem) 1 run.args run.argTys"
+replacement = "    kept has false (memory st.callerMem) 1 run.args run.argTys"
 fixture_module = "RunEndTbRefutations"
 theorem_name = "refute_end_run_unknown_fn_ptr"
 sanity_module = "RunEndTbSanity"
@@ -2436,10 +2436,10 @@ target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "An integer is not the address of a function"
 anchor = '''
-      | .ptr ⟨some aid, _, _⟩ => Nat.beq aid 0
+      | .ptr ⟨some aid, f, _⟩ => Nat.beq aid 0 && has id f.toNat
       | _ => false'''
 replacement = '''
-      | .ptr ⟨some aid, _, _⟩ => Nat.beq aid 0
+      | .ptr ⟨some aid, f, _⟩ => Nat.beq aid 0 && has id f.toNat
       | _ => true'''
 fixture_module = "RunEndTbRefutations"
 theorem_name = "refute_end_run_fn_ptr"
@@ -2451,10 +2451,94 @@ guard_id = "end_run_callable_data"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "The address of data is not that of a function"
-anchor = "      | .ptr ⟨some aid, _, _⟩ => Nat.beq aid 0"
-replacement = "      | .ptr _ => true"
+anchor = "      | .ptr ⟨some aid, f, _⟩ => Nat.beq aid 0 && has id f.toNat"
+replacement = "      | .ptr ⟨_, f, _⟩ => has id f.toNat"
 fixture_module = "RunEndTbRefutations"
 theorem_name = "refute_end_run_returned_fn_ptr"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "end_run_callable_signature"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "A function pointer needs a function with its signature"
+anchor = "      | .ptr ⟨some aid, f, _⟩ => Nat.beq aid 0 && has id f.toNat"
+replacement = "      | .ptr ⟨some aid, _, _⟩ => Nat.beq aid 0"
+fixture_module = "RunEndTbRefutations"
+theorem_name = "refute_end_run_fn_ptr_signature"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "end_run_made_fn_ptr_type"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "A function pointer that the program makes has one type"
+anchor = "    Nat.beq id made.1 && Nat.beq f made.2"
+replacement = "    Nat.beq f made.2"
+fixture_module = "RunEndTbRefutations"
+theorem_name = "refute_end_run_fn_ptr_signature"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "end_run_made_fn_ptr_function"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "A function pointer that the program makes points to one function"
+anchor = "    Nat.beq id made.1 && Nat.beq f made.2"
+replacement = "    Nat.beq id made.1"
+fixture_module = "RunEndTbRefutations"
+theorem_name = "refute_end_run_fn_ptr_signature"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "end_run_made_fn_ptrs"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "The caller may get a function pointer that the program makes"
+anchor = "    run.madeFnPtrs.any (same id f) || !before (fun i g => !same id f (i, g))"
+replacement = "    !before (fun i g => !same id f (i, g))"
+fixture_module = "RunEndTbRefutations"
+theorem_name = "refute_end_run_fn_ptr_signature"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "end_run_had_fn_ptrs"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "The caller may keep its function pointers"
+anchor = "    run.madeFnPtrs.any (same id f) || !before (fun i g => !same id f (i, g))"
+replacement = "    run.madeFnPtrs.any (same id f)"
+fixture_module = "RunEndTbRefutations"
+theorem_name = "refute_end_run_fn_ptr_signature"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "end_run_unsafe_fn_ptr_to"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "A conversion gives a function pointer one type"
+anchor = "(fun c => Nat.beq id c.2 && had c.1 f)"
+replacement = "(fun c => had c.1 f)"
+fixture_module = "RunEndTbRefutations"
+theorem_name = "refute_end_run_fn_ptr_signature"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "end_run_unsafe_fn_ptr_from"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "A conversion takes a function pointer of one type"
+anchor = "(fun c => Nat.beq id c.2 && had c.1 f)"
+replacement = "(fun c => Nat.beq id c.2)"
+fixture_module = "RunEndTbRefutations"
+theorem_name = "refute_end_run_fn_ptr_signature"
 sanity_module = "RunEndTbSanity"
 needs_wf_helper = false
 
@@ -2463,8 +2547,8 @@ guard_id = "end_run_callable_array"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "Each element of an array counts"
-anchor = "    | .array t _, .array vs => vs.all (tbFnPtrsCallable unknown t)"
-replacement = "    | .array t _, .array vs => vs.any (tbFnPtrsCallable unknown t)"
+anchor = "    | .array t _, .array vs => vs.all (tbFnPtrsCallable has unknown t)"
+replacement = "    | .array t _, .array vs => vs.any (tbFnPtrsCallable has unknown t)"
 fixture_module = "RunEndTbRefutations"
 theorem_name = "refute_end_run_fn_ptr_in_value"
 sanity_module = "RunEndTbSanity"
@@ -2475,8 +2559,8 @@ guard_id = "end_run_callable_field"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "Each field counts"
-anchor = "      tbFnPtrsCallable unknown t v && tbFieldFnPtrsCallable unknown ts vs"
-replacement = "      tbFnPtrsCallable unknown t v || tbFieldFnPtrsCallable unknown ts vs"
+anchor = "      tbFnPtrsCallable has unknown t v && tbFieldFnPtrsCallable has unknown ts vs"
+replacement = "      tbFnPtrsCallable has unknown t v || tbFieldFnPtrsCallable has unknown ts vs"
 fixture_module = "RunEndTbRefutations"
 theorem_name = "refute_end_run_fn_ptr_in_value"
 sanity_module = "RunEndTbSanity"
@@ -2487,7 +2571,7 @@ guard_id = "end_run_callable_option"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "The value in an Option counts"
-anchor = "    | .option t, .optionVal (some v) => tbFnPtrsCallable unknown t v"
+anchor = "    | .option t, .optionVal (some v) => tbFnPtrsCallable has unknown t v"
 replacement = "    | .option _, .optionVal (some _) => true"
 fixture_module = "RunEndTbRefutations"
 theorem_name = "refute_end_run_fn_ptr_in_value"
@@ -2499,8 +2583,8 @@ guard_id = "end_run_callable_variant"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "The value in a variant counts"
-anchor = "    | .adtEnum _ ts, .adtVal i v => tbVariantFnPtrsCallable unknown ts i v"
-replacement = "    | .adtEnum _ ts, .adtVal _ v => tbVariantFnPtrsCallable unknown ts 0 v"
+anchor = "    | .adtEnum _ ts, .adtVal i v => tbVariantFnPtrsCallable has unknown ts i v"
+replacement = "    | .adtEnum _ ts, .adtVal _ v => tbVariantFnPtrsCallable has unknown ts 0 v"
 fixture_module = "RunEndTbRefutations"
 theorem_name = "refute_end_run_fn_ptr_in_value"
 sanity_module = "RunEndTbSanity"
@@ -2511,7 +2595,7 @@ guard_id = "end_run_callable_cell"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "The value in a cell counts"
-anchor = "    | .unsafeCell t, v => tbFnPtrsCallable unknown t v"
+anchor = "    | .unsafeCell t, v => tbFnPtrsCallable has unknown t v"
 replacement = "    | .unsafeCell _, _ => true"
 fixture_module = "RunEndTbRefutations"
 theorem_name = "refute_end_run_fn_ptr_in_value"

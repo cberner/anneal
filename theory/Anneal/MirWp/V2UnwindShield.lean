@@ -429,10 +429,142 @@ allocation of its own. -/
         mutability := .shared
         live := true } :: m.allocations }
 
+/-- The pointer of a reference to part of a string constant in allocation
+`id`. -/
+@[expose] def constantStrPtr (id : AllocId) (off : Nat) : PtrVal :=
+  ⟨some id, UInt64.ofNat off, .isize⟩
+
+/-- A reference to a string constant is valid while the constant is in memory.
+The other hypotheses are checks of `evalRodataRefConstV2`, which are closed
+terms for a constant. -/
+theorem constantStr_valid {m : MemoryState} {id : AllocId}
+    {bytes : List RodataByte} {align off len : Nat}
+    (hFind : findAllocation id m.allocations = some {
+      allocId := id, bytes := bytes.map rodataByteToAllocByte,
+      alignLog2 := align, mutability := .shared, live := true })
+    (hTot : Nat.blt ((UInt64.ofNat len).toNat * 1) isizeMaxBytes = true)
+    (hInB : Nat.ble ((UInt64.ofNat off).toNat + (UInt64.ofNat len).toNat * 1)
+      (bytes.map rodataByteToAllocByte).length = true)
+    (hInit : isSliceAllInit (((bytes.map rodataByteToAllocByte).drop
+      (UInt64.ofNat off).toNat).take ((UInt64.ofNat len).toNat * 1)) = true)
+    (hUtf8 : (if Nat.beq (UInt64.ofNat len).toNat 0 then true else
+      let sl := ((bytes.map rodataByteToAllocByte).drop
+        (UInt64.ofNat off).toNat).take (UInt64.ofNat len).toNat
+      if !Nat.beq sl.length (UInt64.ofNat len).toNat then false
+      else match initBytes? sl with
+        | none => false
+        | some raw => validUtf8Bytes raw) = true) :
+    refValidInMem m .shared .str
+        (.slicePtr (constantStrPtr id off) (UInt64.ofNat len)) = .ok () ∧
+      strSliceUtf8InMem m (constantStrPtr id off) (UInt64.ofNat len) =
+        true := by
+  let roAlloc : Allocation := {
+    allocId := id, bytes := bytes.map rodataByteToAllocByte,
+    alignLog2 := align, mutability := .shared, live := true }
+  let len64 : UInt64 := UInt64.ofNat len
+  have hFind : findAllocation id m.allocations = some roAlloc := hFind
+  have hAlign : isAligned roAlloc (UInt64.ofNat off).toNat 0 = true := by
+    unfold isAligned
+    have hMod : Nat.mod (UInt64.ofNat off).toNat (Nat.pow 2 0) = 0 :=
+      Nat.mod_one _
+    rw [hMod]; rfl
+  constructor
+  · unfold refValidInMem sliceFromRawPartsCheck sliceRefRawCheck
+    dsimp only [constantStrPtr]
+    rw [ite_bool_false (by rw [hTot]; rfl), hFind]
+    dsimp only
+    have hInB' : isInBounds roAlloc (UInt64.ofNat off).toNat
+        (len64.toNat * 1) = true := hInB
+    rw [ite_bool_false (by rw [hInB', hAlign]; rfl)]
+    rw [ite_bool_false (b := Mutability.beq .shared .mut &&
+      Nat.blt 0 (len64.toNat * 1) &&
+      !Mutability.beq roAlloc.mutability .mut) rfl]
+    dsimp only
+    rw [ite_bool_false (by rw [hInit]; rfl)]
+  · unfold strSliceUtf8InMem
+    dsimp only [constantStrPtr]
+    cases hZ : Nat.beq (UInt64.ofNat len).toNat 0 with
+    | true => rfl
+    | false =>
+      rw [ite_bool_false rfl, hFind]
+      rw [hZ, ite_bool_false rfl] at hUtf8
+      exact hUtf8
+
+/-- The constant is in the memory that `evalRodataRefConstV2` returns. -/
+theorem find_messageMemoryV2 (m : MemoryState) (bytes : List RodataByte)
+    (align : Nat) :
+    findAllocation m.nextAllocId (messageMemoryV2 m bytes align).allocations =
+      some { allocId := m.nextAllocId
+             bytes := bytes.map rodataByteToAllocByte
+             alignLog2 := align
+             mutability := .shared
+             live := true } := by
+  unfold messageMemoryV2 findAllocation
+  dsimp only
+  rw [Nat.beq_refl]
+  rfl
+
+/-- `evalOperandToSlotV2` of a string constant, as an argument of a panic. The
+hypotheses are those of `constantStr_valid`, and the other checks of
+`evalRodataRefConstV2`. -/
+theorem evalOperandToSlotV2_constantStr {localsDecl : List MirTy}
+    {locals : List LocalSlot} {m : MemoryState} {bytes : List RodataByte}
+    {align off len : Nat}
+    (hHdr : (!Nat.blt bytes.length isizeMaxBytes || !Nat.ble align 29 ||
+      !Nat.blt off (Nat.pow 2 (TargetLayoutProfile.ptrBits inferInstance))) =
+      false)
+    (hLenLt : Nat.blt len
+      (Nat.pow 2 (TargetLayoutProfile.ptrBits inferInstance)) = true)
+    (hValid : refValidInMem (messageMemoryV2 m bytes align) .shared .str
+      (.slicePtr (constantStrPtr m.nextAllocId off) (UInt64.ofNat len)) =
+      .ok ())
+    (hStr : strSliceUtf8InMem (messageMemoryV2 m bytes align)
+      (constantStrPtr m.nextAllocId off) (UInt64.ofNat len) = true) :
+    evalOperandToSlotV2 localsDecl locals m
+        (.constant ⟨.ref .shared .str, .rodataRef bytes align off (some len)⟩) =
+      .ok (.ref .shared .str, some (.slicePtr
+        (constantStrPtr m.nextAllocId off) (UInt64.ofNat len)), locals,
+        messageMemoryV2 m bytes align) := by
+  let m1 := messageMemoryV2 m bytes align
+  let ptr := constantStrPtr m.nextAllocId off
+  let len64 : UInt64 := UInt64.ofNat len
+  unfold evalOperandToSlotV2 evalRodataRefConstV2
+  dsimp only
+  rw [ite_bool_false hHdr]
+  dsimp only [allocRodataMemory, MemoryState.reserveAllocId]
+  rw [ite_bool_false (by rw [hLenLt]; rfl)]
+  change (match refValidInMem m1 .shared .str (.slicePtr ptr len64) with
+    | .error k => Except.error k
+    | .ok () =>
+      if !strSliceUtf8InMem m1 ptr len64 then
+        Except.error FaultKind.unsupported
+      else
+        Except.ok (MirTy.ref Mutability.shared MirTy.str,
+          some (Val.slicePtr ptr len64), locals, m1)) = _
+  rw [hValid]
+  dsimp only
+  rw [ite_bool_false (by rw [hStr]; rfl)]
+
+/-- A valid `&str` is a valid message of `CoreCallOp.panicAbort`. -/
+theorem validatePanicAbortArgs_ok {m : MemoryState} {id : AllocId}
+    {off len : Nat}
+    (hValid : refValidInMem m .shared .str
+      (.slicePtr (constantStrPtr id off) (UInt64.ofNat len)) = .ok ())
+    (hStr : strSliceUtf8InMem m (constantStrPtr id off) (UInt64.ofNat len) =
+      true) :
+    validatePanicAbortArgs m [(.ref .shared .str, .slicePtr
+      (constantStrPtr id off) (UInt64.ofNat len))] = .ok () := by
+  unfold validatePanicAbortArgs
+  dsimp only
+  rw [ite_bool_false (b := !IntWidth.beq (constantStrPtr id off).width .isize)
+    rfl, hValid]
+  dsimp only
+  rw [ite_bool_false (by rw [hStr]; rfl)]
+
 /-- A string constant is a valid argument of `CoreCallOp.panicAbort`. The
 hypotheses are the checks of `evalRodataRefConstV2`, which are closed terms for
 a constant. -/
-private theorem panicMessage_ok {localsDecl : List MirTy}
+theorem panicMessage_ok {localsDecl : List MirTy}
     {locals : List LocalSlot} {m : MemoryState} {bytes : List RodataByte}
     {align off len : Nat}
     (hHdr : (!Nat.blt bytes.length isizeMaxBytes || !Nat.ble align 29 ||
@@ -458,71 +590,12 @@ private theorem panicMessage_ok {localsDecl : List MirTy}
         .ok (typedArgs, locals, messageMemoryV2 m bytes align) ∧
       validatePanicAbortArgs (messageMemoryV2 m bytes align) typedArgs =
         .ok () := by
-  let roAlloc : Allocation := {
-    allocId := m.nextAllocId, bytes := bytes.map rodataByteToAllocByte,
-    alignLog2 := align, mutability := .shared, live := true }
-  let m1 := messageMemoryV2 m bytes align
-  let ptr : PtrVal := ⟨some m.nextAllocId, UInt64.ofNat off, .isize⟩
-  let len64 : UInt64 := UInt64.ofNat len
-  have hFind : findAllocation m.nextAllocId m1.allocations = some roAlloc := by
-    change (if Nat.beq m.nextAllocId m.nextAllocId = true then some roAlloc
-      else findAllocation m.nextAllocId m.allocations) = some roAlloc
-    rw [Nat.beq_refl]; rfl
-  have hAlign : isAligned roAlloc (UInt64.ofNat off).toNat 0 = true := by
-    unfold isAligned
-    have hMod : Nat.mod (UInt64.ofNat off).toNat (Nat.pow 2 0) = 0 :=
-      Nat.mod_one _
-    rw [hMod]; rfl
-  have hRef : refValidInMem m1 .shared .str (.slicePtr ptr len64) = .ok () := by
-    unfold refValidInMem sliceFromRawPartsCheck sliceRefRawCheck
-    dsimp only [ptr, len64]
-    rw [ite_bool_false (by rw [hTot]; rfl), hFind]
-    dsimp only
-    have hInB' : isInBounds roAlloc (UInt64.ofNat off).toNat
-        (len64.toNat * 1) = true := hInB
-    rw [ite_bool_false (by rw [hInB', hAlign]; rfl)]
-    rw [ite_bool_false (b := Mutability.beq .shared .mut &&
-      Nat.blt 0 (len64.toNat * 1) &&
-      !Mutability.beq roAlloc.mutability .mut) rfl]
-    dsimp only
-    rw [ite_bool_false (by rw [hInit]; rfl)]
-  have hStr : strSliceUtf8InMem m1 ptr len64 = true := by
-    unfold strSliceUtf8InMem
-    dsimp only [ptr, len64]
-    cases hZ : Nat.beq (UInt64.ofNat len).toNat 0 with
-    | true => rfl
-    | false =>
-      rw [ite_bool_false rfl, hFind]
-      rw [hZ, ite_bool_false rfl] at hUtf8
-      exact hUtf8
-  refine ⟨[(.ref .shared .str, .slicePtr ptr len64)], ?_, ?_⟩
-  · have hOp : evalOperandToSlotV2 localsDecl locals m
-        (.constant ⟨.ref .shared .str, .rodataRef bytes align off (some len)⟩) =
-        .ok (.ref .shared .str, some (.slicePtr ptr len64), locals, m1) := by
-      unfold evalOperandToSlotV2 evalRodataRefConstV2
-      dsimp only
-      rw [ite_bool_false hHdr]
-      dsimp only [allocRodataMemory, MemoryState.reserveAllocId]
-      rw [ite_bool_false (by rw [hLenLt]; rfl)]
-      change (match refValidInMem m1 .shared .str (.slicePtr ptr len64) with
-        | .error k => Except.error k
-        | .ok () =>
-          if !strSliceUtf8InMem m1 ptr len64 then
-            Except.error FaultKind.unsupported
-          else
-            Except.ok (MirTy.ref Mutability.shared MirTy.str,
-              some (Val.slicePtr ptr len64), locals, m1)) = _
-      rw [hRef]
-      dsimp only
-      rw [ite_bool_false (by rw [hStr]; rfl)]
-    unfold evalArgOperandsV2
-    rw [hOp]
-    rfl
-  · unfold validatePanicAbortArgs
-    dsimp only
-    rw [ite_bool_false (b := !IntWidth.beq ptr.width .isize) rfl, hRef]
-    dsimp only
-    rw [ite_bool_false (by rw [hStr]; rfl)]
+  let ⟨hValid, hStr⟩ := constantStr_valid
+    (find_messageMemoryV2 m bytes align) hTot hInB hInit hUtf8
+  refine ⟨_, ?_, validatePanicAbortArgs_ok hValid hStr⟩
+  unfold evalArgOperandsV2
+  rw [evalOperandToSlotV2_constantStr hHdr hLenLt hValid hStr]
+  rfl
 
 /-- `evalStepV2_panicAbort_panic` for a message that is a string constant, as
 in the MIR of `assert!`. -/

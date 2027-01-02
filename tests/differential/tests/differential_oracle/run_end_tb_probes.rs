@@ -54,12 +54,12 @@ pub fn store_holder<'a>(p: &mut Holder<'a>, x: u8) {
     *p = unsafe { transmute::<Holder<'_>, Holder<'a>>(Holder(&x)) };
 }
 
-fn same(x: &u8) -> &u8 {
-    x
+fn forever(x: &u8) -> &'static u8 {
+    unsafe { &*(&raw const *x) }
 }
 
 pub fn store_by_fn(p: &mut &u8, x: u8) {
-    let make = unsafe { transmute::<fn(&u8) -> &u8, fn(&u8) -> &'static u8>(same) };
+    let make: fn(&u8) -> &'static u8 = forever;
     *p = make(&x);
 }
 
@@ -735,6 +735,37 @@ pub fn copy_fn(slot: &mut fn() -> u8, function: &fn() -> u8) {
 pub fn pick_fn(table: &[fn() -> u8; 1]) -> fn() -> u8 {
     let p = &raw const *table;
     unsafe { (*p)[0] }
+}
+
+pub fn retype_fn(f: &fn() -> u8) -> fn(u8) -> u8 {
+    let p = &raw const *f;
+    unsafe { *(p as *const fn(u8) -> u8) }
+}
+
+pub fn store_other_fn(slot: &mut fn() -> u8, f: &fn(u8) -> u8) {
+    let p = &raw mut *slot;
+    unsafe { *(p as *mut fn(u8) -> u8) = *f };
+}
+
+fn seven() -> u8 {
+    7
+}
+
+const SEVEN: fn() -> u8 = seven;
+
+pub fn store_own_fn(slot: &mut fn() -> u8) {
+    let p = &raw mut *slot;
+    unsafe { *p = seven };
+}
+
+pub fn store_const_fn(slot: &mut fn() -> u8) {
+    let p = &raw mut *slot;
+    unsafe { *p = SEVEN };
+}
+
+pub fn store_unsafe_fn(slot: &mut unsafe fn() -> u8, f: &fn() -> u8) {
+    let p = &raw mut *slot;
+    unsafe { *p = *f };
 }
 
 // Text, which the caller expects to be UTF-8.
@@ -1820,6 +1851,32 @@ pub fn miri_copy_fn() -> u8 {
 pub fn miri_pick_fn() -> u8 {
     pick_fn(&[five])()
 }
+fn add_one(x: u8) -> u8 {
+    x + 1
+}
+pub fn miri_retype_fn_ub() -> u8 {
+    retype_fn(&(five as fn() -> u8))(1)
+}
+pub fn miri_store_other_fn_ub() -> u8 {
+    let mut f: fn() -> u8 = five;
+    store_other_fn(&mut f, &(add_one as fn(u8) -> u8));
+    f()
+}
+pub fn miri_store_own_fn() -> u8 {
+    let mut f: fn() -> u8 = five;
+    store_own_fn(&mut f);
+    f()
+}
+pub fn miri_store_const_fn() -> u8 {
+    let mut f: fn() -> u8 = five;
+    store_const_fn(&mut f);
+    f()
+}
+pub fn miri_store_unsafe_fn() -> u8 {
+    let mut f: unsafe fn() -> u8 = five;
+    store_unsafe_fn(&mut f, &(six as fn() -> u8));
+    unsafe { f() }
+}
 fn first_char(s: &str) -> u8 {
     s.chars().next().unwrap() as u32 as u8
 }
@@ -2392,7 +2449,7 @@ fn run_end_tb_differential_probes_pass_live() {
             allocation(10, 3, &[1, 0, 0, 0, 0, 0, 0, 0], None),
             allocation(11, 3, &[0, 0x10, 0, 0, 0, 0, 0, 0], None),
             allocation(12, 3, &[1, 0, 0, 0, 0, 0, 0, 0], Some(0)),
-            allocation(13, 3, &[1, 0, 0, 0, 0, 0, 0, 0], Some(0)),
+            allocation(13, 3, &[2, 0, 0, 0, 0, 0, 0, 0], Some(0)),
             allocation(14, 0, &[0xC3], None),
         ];
         on(pointers, byte, caller_mem)
@@ -2801,6 +2858,11 @@ fn run_end_tb_differential_probes_pass_live() {
         ("store_fn_ub", "store_fn", with(&[12, 11], None), Undefined, Refused),
         ("copy_fn", "copy_fn", with(&[12, 13], None), Reads(6), Returns),
         ("pick_fn", "pick_fn", with(&[12], None), Reads(5), Returns),
+        ("retype_fn_ub", "retype_fn", with(&[12], None), Undefined, Refused),
+        ("store_other_fn_ub", "store_other_fn", with(&[12, 13], None), Undefined, Refused),
+        ("store_own_fn", "store_own_fn", with(&[12], None), Reads(7), Returns),
+        ("store_const_fn", "store_const_fn", with(&[12], None), Reads(7), Returns),
+        ("store_unsafe_fn", "store_unsafe_fn", with(&[12, 13], None), Reads(6), Returns),
         // The first byte of a character with two bytes, alone.
         ("store_in_str", "store_in_str", text(2, Some(0x41)), Reads(0x41), Returns),
         ("store_in_str_ub", "store_in_str", text(2, Some(0xC3)), Undefined, Refused),

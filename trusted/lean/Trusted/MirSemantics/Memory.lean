@@ -209,6 +209,34 @@ noncomputable def isAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
   Nat.ble alignLog2 a.alignLog2 &&
     Nat.beq (Nat.mod offset (Nat.pow 2 alignLog2)) 0
 
+/-- Whether a pointer with provenance into the allocation `a?` leads to zero
+bytes (`size = 0`) at an `offset` where no live memory is: the allocation is
+unknown or dead, or it ends before `offset`. Rust accepts such a pointer
+(`src/behavior-considered-undefined.md:142-143`, `rust-lang/reference`
+`ad35aca481751a06afeb23820a672b0f3b11a476`):
+
+> "If the [size is 0][zero-sized], then the pointer is trivially never
+> "dangling" (even if it is a null pointer)."
+
+`check_and_deref_ptr` also accepts every range of zero bytes (see
+`readBytes`). -/
+noncomputable def isStaleEmptySpanV2 (a? : Option Allocation)
+    (offset size : Nat) : Bool :=
+  Nat.beq size 0 &&
+    match a? with
+    | none => true
+    | some a => !a.live || !isInBounds a offset 0
+
+/-- The fault of a pointer with provenance into the allocation `a?` that a check
+of the model rejects for the `size` bytes at `offset`. It is `.undefined`,
+except if Rust accepts the pointer and the model does not
+(`isStaleEmptySpanV2`). Then it is `.unsupported`: no claim about safety may
+rely on the pointer, and no proof may show that the program has undefined
+behavior. -/
+noncomputable def spanFaultV2 (a? : Option Allocation) (offset size : Nat) :
+    FaultKind :=
+  if isStaleEmptySpanV2 a? offset size then .unsupported else .undefined
+
 /-- Read the `size` bytes at `place` for an access with alignment
 `alignLog2`. Matches `check_and_deref_ptr`
 (`compiler/rustc_const_eval/src/interpret/memory.rs:519-566`) composed with
@@ -227,15 +255,16 @@ both at `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 
 The place's `misaligned` flag comes from `is_ptr_misaligned`, which reads
 allocation alignment metadata even for dead allocations. When `size == 0`,
-`readBytes` resolves the allocation record (faulting with `.undefined` if
-unknown) and checks `isAligned a place.offset alignLog2` without checking
-`a.live` or `isInBounds`. When `size > 0`, a missing or deallocated allocation
-(`PointerUseAfterFree`), out-of-bounds span (`PointerOutOfBounds`), or
-misaligned place (`AlignmentCheckFailed`) faults with `.undefined`. -/
+`readBytes` resolves the allocation record (faulting with `.unsupported` if
+unknown, see `spanFaultV2`) and checks `isAligned a place.offset alignLog2`
+without checking `a.live` or `isInBounds`. When `size > 0`, a missing or
+deallocated allocation (`PointerUseAfterFree`), out-of-bounds span
+(`PointerOutOfBounds`), or misaligned place (`AlignmentCheckFailed`) faults
+with `.undefined`. -/
 noncomputable def readBytes (m : MemoryState) (place : MemPlace)
     (size alignLog2 : Nat) : Except FaultKind (List AllocByte) :=
   match findAllocation place.allocId m.allocations with
-  | none => .error .undefined
+  | none => .error (spanFaultV2 none place.offset size)
   | some a =>
     if Nat.beq size 0 then
       if !isAligned a place.offset alignLog2 then
@@ -265,7 +294,8 @@ noncomputable def readBytes (m : MemoryState) (place : MemPlace)
 > "let misalign_res = self.check_misalign(mplace.mplace.misaligned,
 > CheckAlignMsg::BasedOn);"
 
-When `bytes.length == 0`, `writeBytes` resolves the allocation record and checks
+When `bytes.length == 0`, `writeBytes` resolves the allocation record (faulting
+with `.unsupported` if unknown, see `spanFaultV2`) and checks
 `isAligned a place.offset alignLog2` (even when `a.live == false`) without
 checking `a.live`, `isInBounds`, or `a.mutability` (`WriteToReadOnly` runs only
 for non-empty writes). When `bytes.length > 0`, it performs all checks of
@@ -274,7 +304,7 @@ noncomputable def writeBytes (m : MemoryState) (place : MemPlace)
     (alignLog2 : Nat) (bytes : List AllocByte) :
     Except FaultKind MemoryState :=
   match findAllocation place.allocId m.allocations with
-  | none => .error .undefined
+  | none => .error (spanFaultV2 none place.offset bytes.length)
   | some a =>
     if Nat.beq bytes.length 0 then
       if !isAligned a place.offset alignLog2 then
@@ -615,10 +645,10 @@ This is the safety contract of `<*const T>::add` and `<*mut T>::add`
 Both methods are `unsafe { intrinsics::offset(self, count) }`
 (`library/core/src/ptr/const_ptr.rs:863`, `mut_ptr.rs:961`), the
 `BinOp::Offset` primitive. Its interpreter implementation (see
-`evalPtrOffsetV2`) also requires the allocation to be live. Conservative
-divergence: a zero offset from a provenance pointer into a dead or
-out-of-bounds allocation is `.undefined` here, although
-`check_and_deref_ptr` accepts every size-0 range. -/
+`evalPtrOffsetV2`) also requires the allocation to be live. A zero offset from a
+provenance pointer into a dead or out-of-bounds allocation is `.unsupported`
+here (`spanFaultV2`), although `check_and_deref_ptr` accepts every size-0
+range. -/
 noncomputable def ptrAddInMem (m : MemoryState) (elemSize : Nat) (p : PtrVal)
     (count : Nat) : Except FaultKind PtrVal :=
   let delta := count * elemSize
@@ -633,10 +663,10 @@ noncomputable def ptrAddInMem (m : MemoryState) (elemSize : Nat) (p : PtrVal)
         .error .undefined
     | some aid =>
       match findAllocation aid m.allocations with
-      | none => .error .undefined
+      | none => .error (spanFaultV2 none p.offsetBytes.toNat delta)
       | some a =>
         if !a.live || !Nat.ble (p.offsetBytes.toNat + delta) a.bytes.length then
-          .error .undefined
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat delta)
         else
           .ok { p with offsetBytes := UInt64.ofNat (p.offsetBytes.toNat + delta) }
 
@@ -662,8 +692,8 @@ This is the safety contract of `<*const T>::sub` and `<*mut T>::sub`
 >   that allocation. In particular, this range must not "wrap around" the edge
 >   of the address space."
 
-Conservative divergence (matching `ptrAddInMem`): a zero offset from a
-provenance pointer into a dead or out-of-bounds allocation is `.undefined`. -/
+As in `ptrAddInMem`, a zero offset from a provenance pointer into a dead or
+out-of-bounds allocation is `.unsupported` (`spanFaultV2`). -/
 noncomputable def ptrSubInMem (m : MemoryState) (elemSize : Nat) (p : PtrVal)
     (count : Nat) : Except FaultKind PtrVal :=
   let byteDelta := count * elemSize
@@ -678,11 +708,11 @@ noncomputable def ptrSubInMem (m : MemoryState) (elemSize : Nat) (p : PtrVal)
         .error .undefined
     | some aid =>
       match findAllocation aid m.allocations with
-      | none => .error .undefined
+      | none => .error (spanFaultV2 none p.offsetBytes.toNat byteDelta)
       | some a =>
         if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
             !Nat.ble byteDelta p.offsetBytes.toNat then
-          .error .undefined
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat byteDelta)
         else
           .ok { p with offsetBytes := UInt64.ofNat (p.offsetBytes.toNat - byteDelta) }
 
@@ -724,7 +754,9 @@ and mutability invariants for `&[T]` / `&mut [T]` in `m`, without requiring
 every byte in `[offset, offset + len * elemSize)` to be initialized (so
 non-integer slice elements with padding or inactive enum payloads such as
 `Option<u64>::None` can validate initialization per active field via
-`validateSliceElemsV2`). -/
+`validateSliceElemsV2`). A pointer with provenance still needs a live, in-bounds
+allocation if `len * elemSize == 0`. Rust has no such rule, so the fault is then
+`.unsupported` (`spanFaultV2`). -/
 noncomputable def sliceRefRawCheck (m : MemoryState) (isMut : Bool)
     (elemSize elemAlignLog2 : Nat) (p : PtrVal) (len : UInt64) :
     Except FaultKind (Option Allocation) :=
@@ -743,11 +775,11 @@ noncomputable def sliceRefRawCheck (m : MemoryState) (isMut : Bool)
         .ok none
     | some aid =>
       match findAllocation aid m.allocations with
-      | none => .error .undefined
+      | none => .error (spanFaultV2 none p.offsetBytes.toNat totalBytes)
       | some a =>
         if !a.live || !isInBounds a p.offsetBytes.toNat totalBytes ||
             !isAligned a p.offsetBytes.toNat elemAlignLog2 then
-          .error .undefined
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat totalBytes)
         else if isMut && Nat.blt 0 totalBytes &&
             !Mutability.beq a.mutability .mut then
           .error .undefined
@@ -794,9 +826,9 @@ a valid integer, so for `[uN]` "properly initialized" reduces to
 
 The remaining bullets, "must not be mutated" for `&[T]` and "must not be
 accessed through any other pointer" for `&mut [T]`, belong to the aliasing
-model. This check does not enforce them; see `BodyVerifiedV2`. Conservative
-divergence: a provenance pointer with `totalBytes == 0` still requires a live,
-in-bounds allocation, although zero-size ranges never dangle. -/
+model. This check does not enforce them; see `BodyVerifiedV2`. A provenance
+pointer with `totalBytes == 0` into a dead or out-of-bounds allocation is
+`.unsupported` (`sliceRefRawCheck`), because zero-size ranges never dangle. -/
 noncomputable def sliceFromRawPartsCheck (m : MemoryState) (isMut : Bool)
     (elemSize elemAlignLog2 : Nat) (p : PtrVal) (len : UInt64) :
     Except FaultKind Val :=

@@ -176,7 +176,7 @@ private theorem checkAndLoad {id size : Nat} {ty : MirTy} {v : Val}
     unfold checkRefAllocTb
     rw [found]
     change (if !true || !Nat.ble (0 + size) bs.length || !true then
-      Except.error FaultKind.undefined else .ok _) = _
+      Except.error _ else .ok _) = _
     rw [Nat.zero_add, len, nat_ble_true (Nat.le_refl _)]
     rfl
   constructor

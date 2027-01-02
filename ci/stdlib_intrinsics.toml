@@ -3201,6 +3201,7 @@ ops = [
   "truncate",
   "pop",
   "insert",
+  "pushDrop",
   "remove",
   "swapRemove",
   "extendVec",

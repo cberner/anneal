@@ -54,7 +54,7 @@ theorem unwrap_ok (m : MemoryState) {n : Nat} (h : n < 65536) :
     execCoreCallOpWithMemOutcome m (.resultUnwrap countTy ty_1)
       [(ty_5, success n)] countTy = .ok (half n) m := by
   change (if !checkValV2 (half n) countTy || !true then
-      CoreCallOutcome.fault .undefined else .ok (half n) m) = _
+      CoreCallOutcome.fault _ else .ok (half n) m) = _
   rw [half_ok h]
   rfl
 

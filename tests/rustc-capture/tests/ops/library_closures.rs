@@ -14,8 +14,13 @@ use serde_json::{Value, json};
 use crate::common::*;
 
 fn capture(source: &[u8]) -> Capture {
+    capture_with(source, &[])
+}
+
+fn capture_with(source: &[u8], profile: &[&str]) -> Capture {
     let fixture = Capture::new(source);
-    let out = fixture.command().args(["--scope=crate", "--panic", "abort"]).output().unwrap();
+    let args = ["--scope=crate", "--panic", "abort"];
+    let out = fixture.command().args(args).args(profile).output().unwrap();
     assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
     fixture
 }
@@ -29,10 +34,9 @@ fn body<'a>(manifest: &'a Value, name: &str) -> &'a Value {
 /// belongs to the closure that it is in.
 #[test]
 fn a_closure_reads_a_constant_table() {
-    let fixture = capture(
-        br#"
+    let source = br#"
         pub fn table(i: usize, k: u32) -> u32 {
-            let f = |i: usize| { let t: &[u32; 3] = &[1, 2, 3]; t[i] ^ k };
+            let f = move |i: usize| { let t: &[u32; 3] = &[1, 2, 3]; t[i] ^ k };
             f(i)
         }
         pub fn nested(i: usize) -> u32 {
@@ -44,20 +48,22 @@ fn a_closure_reads_a_constant_table() {
             f(x)
         }
         pub fn in_generic(x: u8) -> u32 { generic(x) }
-        "#,
-    );
-    let manifest = fixture.manifest();
-    for (closure, words) in [
-        ("table::{closure#0}", vec![1, 2, 3]),
-        ("nested::{closure#0}::{closure#0}", vec![4, 5]),
-        ("generic::<u8>::{closure#0}", vec![6, 7]),
-    ] {
-        let bytes = words.iter().flat_map(|n: &u32| n.to_le_bytes());
-        let table: Value = bytes.map(|b| json!({ "kind": "init", "byte": b })).collect();
-        let text = body(&manifest, closure).to_string();
-        assert!(text.contains(&table.to_string()), "{closure}: {text}");
+        "#;
+    for profile in [&[][..], &["--experimental-tree-borrows"], &["--concurrent"]] {
+        let fixture = capture_with(source, profile);
+        let manifest = fixture.manifest();
+        for (closure, words) in [
+            ("table::{closure#0}", vec![1, 2, 3]),
+            ("nested::{closure#0}::{closure#0}", vec![4, 5]),
+            ("generic::<u8>::{closure#0}", vec![6, 7]),
+        ] {
+            let bytes = words.iter().flat_map(|n: &u32| n.to_le_bytes());
+            let table: Value = bytes.map(|b| json!({ "kind": "init", "byte": b })).collect();
+            let text = body(&manifest, closure).to_string();
+            assert!(text.contains(&table.to_string()), "{profile:?} {closure}: {text}");
+        }
+        compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
     }
-    compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
 }
 
 /// Each of these runs the closure of the crate as a captured body, once per

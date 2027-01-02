@@ -11,7 +11,7 @@
 guard_id = "extract_closure_refuse_generic_parent"
 target_file = "trusted/rustc-capture/src/extract/closures.rs"
 mode = "unit"
-description = "Whole-crate capture outside the default profile refuses a generic closure with no parent substitution"
+description = "check_static_closure_def refuses a closure in a generic function, which has no single body"
 anchor = "    if !is_uninstantiated_callable(tcx, parent.to_def_id()) {"
 replacement = "    if false && !is_uninstantiated_callable(tcx, parent.to_def_id()) {"
 unit_test_name = "extract::closures::tests::the_other_modes_keep_their_limits_on_closures"
@@ -310,12 +310,12 @@ target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
 description = "a selected function brings the closures that it returns, whose bodies are checked like any other"
 anchor = """
-    for callee in closures::held_closures(tcx, body.return_ty())? {
+    for callee in closures::held_callables(tcx, typing_env, body.return_ty())? {
         match callee {
             LocalCallTarget::Def(callee) => {
                 if seen_callees.insert(callee.local_def_index.as_u32()) {"""
 replacement = """
-    for callee in closures::held_closures(tcx, body.return_ty())? {
+    for callee in closures::held_callables(tcx, typing_env, body.return_ty())? {
         match callee {
             LocalCallTarget::Def(callee) => {
                 if false && seen_callees.insert(callee.local_def_index.as_u32()) {"""
@@ -350,6 +350,113 @@ expected_baseline_diagnostic = "unsupported terminator: asm!"
 panic_strategy = "abort"
 
 [[guards]]
+guard_id = "extract_fn_item_returned"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "a selected function brings the function items that it returns, whose bodies are checked like any other"
+anchor = """
+            ty::FnDef(def, args) => targets.extend(fn_item_target(tcx, typing_env, def, args)?),
+            _ => {}"""
+replacement = """
+            _ => {}"""
+negative_source = """
+fn stop() {
+    unsafe { core::arch::asm!("nop") }
+}
+pub fn selected() -> (u8, impl Fn()) {
+    (0, stop)
+}
+"""
+expected_baseline_diagnostic = "unsupported terminator: asm!"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_fn_item_returned_method"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "fn_item_target selects the impl of a trait method"
+anchor = """
+    if let Some(callee) = local_trait_impl_callee(tcx, typing_env, def, args)? {
+        return Ok(Some(callee));
+    }
+    let path = canonical_def_path(tcx, def);"""
+replacement = """
+    if let Some(_callee) = local_trait_impl_callee(tcx, typing_env, def, args)? {
+        return Ok(None);
+    }
+    let path = canonical_def_path(tcx, def);"""
+negative_source = """
+pub trait Stop {
+    fn stop(&self);
+}
+impl Stop for u8 {
+    fn stop(&self) {
+        unsafe { core::arch::asm!("nop") }
+    }
+}
+pub fn selected() -> impl Fn(&u8) {
+    <u8 as Stop>::stop
+}
+"""
+expected_baseline_diagnostic = "unsupported terminator: asm!"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_fn_item_returned_library"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "fn_item_target refuses a library function that can run an impl of the crate"
+anchor = """
+        if args.iter().flat_map(|arg| arg.walk()).any(|arg| names_other_item(tcx, arg)) {"""
+replacement = """
+        if false && args.iter().flat_map(|arg| arg.walk()).any(|arg| names_other_item(tcx, arg)) {"""
+negative_source = """
+pub struct Guard(pub u8);
+pub fn selected() -> impl Fn(Vec<Guard>) {
+    core::mem::drop::<Vec<Guard>>
+}
+"""
+expected_baseline_diagnostic = "with a type argument from outside core and alloc"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_fn_item_returned_external"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "fn_item_target refuses a function of a crate that no claim covers"
+anchor = """
+        if core_or_alloc_def_path(tcx, def).is_none() {"""
+replacement = """
+        if false && core_or_alloc_def_path(tcx, def).is_none() {"""
+negative_source = """
+pub fn selected() -> impl Fn() -> std::time::Instant {
+    std::time::Instant::now
+}
+"""
+expected_baseline_diagnostic = "is no function of core or alloc"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_fn_item_returned_coroutine"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "names_other_item knows the state of a coroutine, which can own values of the crate"
+anchor = "        ty::Coroutine(..) | ty::CoroutineClosure(..) | ty::CoroutineWitness(..) => true,"
+replacement = "        ty::Coroutine(..) | ty::CoroutineClosure(..) | ty::CoroutineWitness(..) => false,"
+negative_source = """
+pub fn selected() -> impl Copy {
+    let item = core::mem::drop;
+    loop {
+        return item;
+        #[allow(unreachable_code)]
+        item(async {})
+    }
+}
+"""
+expected_baseline_diagnostic = "with a type argument from outside core and alloc"
+panic_strategy = "abort"
+
+[[guards]]
 guard_id = "extract_closure_return_sequential_model"
 target_file = "trusted/rustc-capture/src/extract/closures.rs"
 mode = "unit"
@@ -372,33 +479,6 @@ replacement = """
     match uses.other.filter(|_| false) {
         Some((ctx, loc)) => Err("""
 unit_test_name = "extract::closures::tests::an_argument_tuple_is_never_borrowed"
-
-[[guards]]
-guard_id = "extract_closure_promoted_constant_by_mode"
-target_file = "trusted/rustc-capture/src/extract/closures.rs"
-mode = "unit"
-description = "with_closure_args leaves a closure body without its own type arguments outside the default profile, so capture refuses a promoted constant there"
-anchor = "tcx.def_kind(def) != DefKind::Closure || mode != ir::AliasingMode::NoAliasingV2"
-replacement = "tcx.def_kind(def) != DefKind::Closure || false && mode != ir::AliasingMode::NoAliasingV2"
-unit_test_name = "extract::closures::tests::the_other_modes_keep_their_limits_on_closures"
-
-[[guards]]
-guard_id = "extract_closure_instance_mode"
-target_file = "trusted/rustc-capture/src/extract/closures.rs"
-mode = "unit"
-description = "a closure in a generic function is an instance of its own only in the default profile"
-anchor = "    current_aliasing_mode() == ir::AliasingMode::NoAliasingV2\n        && tcx.def_kind(def) == DefKind::Closure"
-replacement = "    tcx.def_kind(def) == DefKind::Closure"
-unit_test_name = "extract::closures::tests::a_closure_is_an_instance_only_in_the_default_profile"
-
-[[guards]]
-guard_id = "extract_closure_generic_item_mode"
-target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
-mode = "unit"
-description = "the claim covers a closure through the instances of a generic function only in the default profile"
-anchor = "        if ir::AliasingMode::current() != ir::AliasingMode::NoAliasingV2 {"
-replacement = "        if false && ir::AliasingMode::current() != ir::AliasingMode::NoAliasingV2 {"
-unit_test_name = "capture::scope::generics::tests::closures_are_covered_only_in_the_default_profile"
 
 [[guards]]
 guard_id = "extract_slice_iterator_drop_mode"

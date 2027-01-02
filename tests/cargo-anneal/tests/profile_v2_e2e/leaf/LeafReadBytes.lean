@@ -256,7 +256,7 @@ private theorem unwrapResult (fmt : Format n result) (m : MemoryState) {xs : Lis
   have normal : execCoreCallOpWithMemOutcome m (.resultUnwrap (chunk n) arrayError)
       [(result,arrayResult xs)] (chunk n) =
       (if !checkValV2 (arrayBytes xs) (chunk n) || !refsValidInMem m (chunk n) (arrayBytes xs)
-    then CoreCallOutcome.fault .undefined else .ok (arrayBytes xs) m) := by
+    then CoreCallOutcome.fault (refFaultV2 m (chunk n) (arrayBytes xs)) else .ok (arrayBytes xs) m) := by
     let ⟨_,_,_,eq⟩ := fmt.shape
     rw [eq]
     cases fmt.width with

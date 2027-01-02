@@ -12,8 +12,8 @@
 
 use super::{
     has_heap_handle_v2, has_ptr_or_ref_leaf_v2, has_ref_leaf_v2, is_borrowed_bound,
-    is_borrowed_key, is_iterator_receiver_v2, is_iterator_ty_v2, is_key_enum_receiver,
-    is_owned_data_ty_v2, is_ptr_or_ref_struct_field_v2, is_ref_enum_ty_v2, is_slice_iterator_state,
+    is_iterator_receiver_v2, is_iterator_ty_v2, is_key_enum_receiver, is_owned_data_ty_v2,
+    is_ptr_or_ref_struct_field_v2, is_ref_enum_ty_v2, is_slice_iterator_state,
     is_supported_nested_ref_v2,
 };
 use crate::ir::{Mutability, Ty};
@@ -63,6 +63,25 @@ pub fn is_ref_place_ty_v2(ty: &Ty) -> bool {
     is_ref_holder_ty_v2(ty) || is_slice_iterator_state(ty)
 }
 
+/// Whether a value of type `ty` leads to a place that holds references
+/// (`Trusted.MirSemantics.tyLeadsToRefsV2`).
+pub(crate) fn leads_to_refs_v2(ty: &Ty) -> bool {
+    match ty {
+        Ty::Ref { pointee: t, .. } | Ty::Box { pointee: t } | Ty::Vec { elem: t } => {
+            has_ref_leaf_v2(t)
+        }
+        Ty::Array { elem: t, .. }
+        | Ty::Option { elem: t }
+        | Ty::UnsafeCell { inner: t }
+        | Ty::RecAdt { defn: t, .. } => leads_to_refs_v2(t),
+        Ty::Tuple { fields } => fields.iter().any(leads_to_refs_v2),
+        Ty::Struct(sty) => sty.fields.iter().any(leads_to_refs_v2),
+        Ty::Union(uty) => uty.fields.iter().any(leads_to_refs_v2),
+        Ty::AdtEnum(aty) => aty.variants.iter().any(leads_to_refs_v2),
+        _ => false,
+    }
+}
+
 /// Whether `ty` holds, by value, a reference to a place that holds references
 /// (`Trusted.MirSemantics.tyHasRefToHolderV2`).
 pub fn has_ref_to_holder_v2(ty: &Ty) -> bool {
@@ -105,38 +124,6 @@ pub fn needs_ref_holder_v2(ty: &Ty) -> bool {
         Ty::Tuple { fields } => fields.iter().any(needs_ref_holder_v2),
         Ty::AdtEnum(_) => is_ref_holder_ty_v2(ty) && !is_ref_enum_ty_v2(ty),
         _ => false,
-    }
-}
-
-/// `ty` without the places that stored references lead to: a reference that is
-/// stored behind another one is a raw pointer. `behind` says whether `ty`
-/// itself is stored there (`Trusted.MirSemantics.storedRefsAsRawV2`).
-pub fn stored_refs_as_raw(ty: &Ty, behind: bool) -> Ty {
-    let mut out = ty.clone();
-    match &mut out {
-        Ty::Ref { mutability, pointee } if behind => {
-            return Ty::RawPtr { mutability: *mutability, pointee: pointee.clone() };
-        }
-        Ty::Ref { pointee, .. } => {
-            if is_ref_holder_ty_v2(pointee) && !is_borrowed_key(pointee) {
-                **pointee = stored_refs_as_raw(pointee, true);
-            }
-        }
-        Ty::Option { elem } | Ty::Array { elem, .. } | Ty::UnsafeCell { inner: elem } => {
-            **elem = stored_refs_as_raw(elem, behind);
-        }
-        Ty::Tuple { fields } => hide_all(fields, behind),
-        Ty::Struct(sty) => hide_all(&mut sty.fields, behind),
-        Ty::Union(uty) => hide_all(&mut uty.fields, behind),
-        Ty::AdtEnum(aty) => hide_all(&mut aty.variants, behind),
-        _ => {}
-    }
-    out
-}
-
-fn hide_all(tys: &mut [Ty], behind: bool) {
-    for ty in tys {
-        *ty = stored_refs_as_raw(ty, behind);
     }
 }
 

@@ -322,6 +322,11 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
         "scope_kind": "selected_unit",
         "roots": ("tree_store::btree_base::LeafAccessor::<'a>::new",),
     },
+    "profile_v2_option_ops": {
+        "crate_name": "option_ops_demo",
+        "edition": "2024",
+        "panic": "abort",
+    },
     "profile_v2_redb_compare": {
         "crate_name": "redb",
         "edition": "2024",

@@ -921,7 +921,7 @@ impl Program {
         target: CaptureTarget,
         target_feature: Option<X86Feature>,
         aliasing_mode: AliasingMode,
-        bodies: Vec<Body>,
+        mut bodies: Vec<Body>,
         vtables: Vec<VTableDesc>,
     ) -> Result<Self, String> {
         let _scope = aliasing_mode.enter();
@@ -975,6 +975,9 @@ impl Program {
             }
         }
         check_ref_sources(&bodies)?;
+        for body in &mut bodies {
+            body.unchecked_lifetimes = body.makes_up_lifetimes();
+        }
         // Only the claims about sequential programs check the requirements of
         // every body (`targetCallsAdmittedV2`) and quantify over the answers
         // of detectors (`everyX86Machine`).

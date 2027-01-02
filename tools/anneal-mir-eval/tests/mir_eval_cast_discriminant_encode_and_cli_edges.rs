@@ -401,27 +401,17 @@ fn memory_encode_val_ref_valid_and_stack_escape_edges() {
         .expect_err("null ZST reference must fail");
     assert_eq!(null_ref_err.ub_class, Some(UbClass::InvalidReferenceProduced));
 
-    // Escaping non-ZST non-empty slice reference returns `StackRefEscaped`,
-    // whereas empty slice reference returns `ZstStackRefEscape`.
+    // No slice reference leads to the caller's memory, whatever its length.
     let cm = CallerMemory::default();
     let slice_u8 = Ty::Slice { elem: Box::new(U8_TY) };
     let stack_ptr = PtrVal { alloc_id: Some(77), offset_bytes: 0, width: IntWidth::Isize };
-    assert_eq!(
-        refs_stay_in_caller_mem(
+    for len in [2, 0] {
+        assert!(!refs_stay_in_caller_mem(
             &cm,
             &ref_ty(Mutability::Shared, slice_u8.clone()),
-            &Val::slice_ptr(stack_ptr, 2),
-        ),
-        Err(UbClass::StackRefEscaped)
-    );
-    assert_eq!(
-        refs_stay_in_caller_mem(
-            &cm,
-            &ref_ty(Mutability::Shared, slice_u8.clone()),
-            &Val::slice_ptr(stack_ptr, 0),
-        ),
-        Err(UbClass::ZstStackRefEscape)
-    );
+            &Val::slice_ptr(stack_ptr, len),
+        ));
+    }
     let cm_with_77 = CallerMemory {
         allocations: vec![Allocation {
             alloc_id: 77,
@@ -431,14 +421,11 @@ fn memory_encode_val_ref_valid_and_stack_escape_edges() {
             live: true,
         }],
     };
-    assert_eq!(
-        refs_stay_in_caller_mem(
-            &cm_with_77,
-            &ref_ty(Mutability::Shared, slice_u8),
-            &Val::slice_ptr(stack_ptr, 2),
-        ),
-        Ok(())
-    );
+    assert!(refs_stay_in_caller_mem(
+        &cm_with_77,
+        &ref_ty(Mutability::Shared, slice_u8),
+        &Val::slice_ptr(stack_ptr, 2),
+    ));
 }
 
 #[test]

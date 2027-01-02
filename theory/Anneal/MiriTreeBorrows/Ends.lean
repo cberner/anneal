@@ -642,7 +642,7 @@ theorem slice_valid {m m' : MemoryState} {req : Mutability} {w : IntWidth}
   let check (a : Allocation) : Except FaultKind Unit :=
     match (if !a.live || !isInBounds a p.offsetBytes.toNat size ||
         !isAligned a p.offsetBytes.toNat (intLayout w).alignLog2 then
-        .error .undefined
+        .error (spanFaultV2 (some a) p.offsetBytes.toNat size)
       else if Mutability.beq req .mut && Nat.blt 0 size &&
           !Mutability.beq a.mutability .mut then .error .undefined
       else .ok (some a) : Except FaultKind (Option Allocation)) with
@@ -718,7 +718,7 @@ theorem slice_valid {m m' : MemoryState} {req : Mutability} {w : IntWidth}
         rw [in_bounds hl]
         change (match (if !a.live || !isInBounds a p.offsetBytes.toNat size ||
             !isAligned a p.offsetBytes.toNat (intLayout w).alignLog2 then
-            .error .undefined
+            .error (spanFaultV2 (some { a with bytes }) p.offsetBytes.toNat size)
           else if Mutability.beq req .mut && Nat.blt 0 size &&
               !Mutability.beq a.mutability .mut then .error .undefined
           else .ok (some { a with bytes }) :

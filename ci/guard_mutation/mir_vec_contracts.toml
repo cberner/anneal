@@ -512,8 +512,8 @@ needs_wf_helper = false
 
 [[guards]]
 guard_id = "vec_panic_owned_value"
-target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
-target_module = "Trusted/MirSemantics/VecContracts"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
 description = "panicOwningV2 refuses a panic that would have to free a buffer"
 anchor = """
   match dropGlueV2 MemoryState.empty ty v with
@@ -523,8 +523,71 @@ replacement = """
   match dropGlueV2 MemoryState.empty ty v with
   | .ok _ => .panicked
   | .error _ => .panicked"""
-fixture_module = "VecRefutations"
+fixture_module = "AllocRefutations"
 theorem_name = "refute_vec_panic_owned_value"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_insert_owned_value"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecInsertOutcome has no verdict when the index is out of bounds and the value owns a buffer"
+anchor = """
+      if !Nat.ble idx.toNat v.len.toNat then
+        panicOwningV2 elem value"""
+replacement = """
+      if !Nat.ble idx.toNat v.len.toNat then
+        .panicked"""
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_insert_owned_value"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_push_drop_overflow"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecPushDropOutcome has no verdict when the Vec cannot grow"
+anchor = '''
+  match evalVecPushOutcome m elem selfPtr value with
+  | .panicked => .fault .unsupported'''
+replacement = '''
+  match evalVecPushOutcome m elem selfPtr value with
+  | .panicked => .panicked'''
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_push_drop_overflow"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_push_drop_value_type"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "VecOp.pushDrop checks the type of the pushed value"
+anchor = '''
+    if !MirTy.beq dstTy .unit || !MirTy.beq valTy elem ||
+        isPathElement elem then'''
+replacement = '''
+    if !MirTy.beq dstTy .unit ||
+        isPathElement elem then'''
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_push_drop_value_type"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_push_drop_path_elem"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "VecOp.pushDrop refuses a path element"
+anchor = '''
+    if !MirTy.beq dstTy .unit || !MirTy.beq valTy elem ||
+        isPathElement elem then'''
+replacement = '''
+    if !MirTy.beq dstTy .unit || !MirTy.beq valTy elem then'''
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_push_drop_path_elem"
 sanity_module = "VecContractsSanity"
 needs_wf_helper = false
 

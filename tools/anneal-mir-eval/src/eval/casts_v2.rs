@@ -70,10 +70,9 @@ fn wide_elem_size(pointee: &Ty) -> Option<u64> {
 }
 
 /// Whether a transmute makes function pointers out of something else, such as
-/// an integer (`transmuteMakesFnPtrV2`).
+/// an integer, or ones with another signature (`transmuteMakesFnPtrV2`).
 fn makes_fn_ptr(src: &Ty, dst: &Ty) -> bool {
-    let both_fn_ptrs = matches!((src, dst), (Ty::FnPtr { .. }, Ty::FnPtr { .. }));
-    !both_fn_ptrs && has_fn_ptr_v2(dst) && !src.structural_eq(dst)
+    has_fn_ptr_v2(dst) && !src.structural_eq(dst)
 }
 
 /// Whether a transmute makes a `str` out of bytes that are not UTF-8

@@ -623,15 +623,20 @@ result:
   `core`/`alloc` contracts (out-of-bounds slice and array ranges and `Vec`
   indices, `slice::{split_at, split_at_mut}` past length, `Option::unwrap` on
   `None`, and `Vec` capacity overflow), and failing overflow checks under
-  `--overflow-checks` are panics that do not fault. Under `--panic abort` they
-  terminate as `.aborted` carrying post-mutation caller memory. Under default
+  `--overflow-checks` are panics. Under `--panic abort` they terminate as
+  `.aborted` carrying post-mutation caller memory. Under default
   `--panic unwind` they run the cleanup blocks of each frame and terminate as
-  `.unwound`, or as `.aborted` if the panic cannot unwind. This satisfies
+  `.unwound`, or as `.aborted` if the panic may not unwind out of a frame
+  (`UnwindAction::Terminate`). Under `--panic unwind`, a panic faults
+  `.undefined` at an `UnwindAction::Unreachable`, and under either strategy it
+  faults `.unsupported` at a cleanup edge that does not lead to a captured
+  cleanup block. `core::panicking::panic_nounwind` is lowered only under
+  `--panic abort`. A panic that does not fault satisfies
   `WellFormedV2`/`BodyVerifiedV2` without ruling out panics and leaves panic
   hooks and handlers (including downstream `#![no_std]` binary
   `#[panic_handler]`s) unverified. Proving panic-freedom requires an explicit
-  `EffectMaskV2.noAbort` `SafeContractV2` obligation in `SpecsV2.property`, and
-  structured `EnvelopeTheorem` claims carry
+  `EffectMaskV2.noAbort` `SafeContractV2` obligation, which rules out both
+  outcomes, in `SpecsV2.property`, and structured `EnvelopeTheorem` claims carry
   `DisclosedGap.panicRuntimeAbstraction` and enforce `noAbort = true` and
   `noUnwind = true` whenever `terminates = true`.
 - `cfg(miri)` is refused on every capture (both normal crates and
@@ -671,14 +676,14 @@ runtime behavior to the same panicking paths—than the one Anneal verified:
   including entirely different function bodies.
 - With overflow checks on, the compiler inserts overflow checks that panic,
   unless the capture also used `--overflow-checks`.
-- With overflow checks off when capture used `--overflow-checks --panic abort`
-  (without an explicit panic-freedom obligation such as
-  `EffectMaskV2.noAbort`), an overflow that Anneal admitted as terminal
-  `.aborted` instead wraps (shift amounts are masked) and execution
-  continues, which the verified result does not describe. Cargo's default
-  `release` profile turns overflow checks off. The same applies when a
-  downstream crate built without overflow checks generates code for an
-  `#[inline]` body that capture admitted.
+- With overflow checks off when capture used `--overflow-checks` (without an
+  explicit panic-freedom obligation such as `EffectMaskV2.noAbort`, which rules
+  out both outcomes), an overflow that Anneal admitted
+  as terminal `.aborted` or `.unwound` instead wraps (shift amounts are masked)
+  and execution continues, which the verified result does not describe.
+  Cargo's default `release` profile turns overflow checks off. The same
+  applies when a downstream crate built without overflow checks generates
+  code for an `#[inline]` body that capture admitted.
 - With `-Cpanic=unwind` in production when capture used `--panic abort`
   (without an explicit panic-freedom obligation such as
   `EffectMaskV2.noAbort`), failing non-optional safe assertions, admitted
@@ -697,26 +702,33 @@ MIR. The receipt lists "faithful pinned compiler capture" among its
 `assumptions` and "source-to-deployed-binary correspondence" under
 `deferred`. Code built for production with debug assertions on, with overflow
 checks on when capture ran without `--overflow-checks`, with overflow checks
-off when capture ran with `--overflow-checks --panic abort`, or with
-`-Cpanic=unwind` when capture ran with `--panic abort` (without an explicit
-panic-freedom proof) should not treat a verification result as evidence that
-those checks never fire, that overflows abort rather than wrap, that panics
-abort rather than unwind, or as covering code that only such a build
-compiles.
+off when capture ran with `--overflow-checks`, or with `-Cpanic=unwind` when
+capture ran with `--panic abort` (without an explicit panic-freedom proof)
+should not treat a verification result as evidence that those checks never
+fire, that overflows panic rather than wrap, that panics abort rather than
+unwind, or as covering code that only such a build compiles.
 
 ### Dead cleanup-block and no-drop-glue `Drop` elision
+
+Under `-Cpanic=unwind`, capture keeps the cleanup blocks of `extern "Rust"`
+bodies, and the panics above run them. Before it captures them, it validates
+(`validate_unwind_cleanup_blocks`) that `bb0` is not a cleanup block, that every
+edge other than an unwind edge stays on its side of the cleanup boundary, that
+only blocks outside cleanup return, and that only cleanup blocks resume or
+terminate unwinding. An `UnwindAction::Cleanup(_)` edge to any other block is
+refused. On all non-Rust ABIs (`!abi.is_rust()`), every `block.is_cleanup`
+basic block and every `UnwindAction::Cleanup(_)` edge is refused fail-closed
+under either panic strategy.
 
 `trusted/rustc-capture/` performs two narrow, fail-closed capture-time elisions
 on `Runtime(PostCleanup)` MIR without altering `Trusted.MirAst` or
 `Trusted.MirSemantics`:
 
 - **Dead cleanup-block erasure under `--panic abort` (Rust ABI only):**
-  Under `-Cpanic=unwind` and on all non-Rust ABIs (`!abi.is_rust()`), every
-  `block.is_cleanup` basic block and every `UnwindAction::Cleanup(_)` edge
-  remains refused fail-closed. Under `-Cpanic=abort` on `extern "Rust"` bodies,
-  all admitted non-foreign Rust/sysroot calls, `Assert`s, and `Drop`s cannot
-  unwind (`rustc_middle::ty::layout::fn_can_unwind` returns `false`, and
-  upstream `AbortUnwindingCalls` rewrites non-unwinding cleanup edges to
+  Under `-Cpanic=abort` on `extern "Rust"` bodies, all admitted non-foreign
+  Rust/sysroot calls, `Assert`s, and `Drop`s cannot unwind
+  (`rustc_middle::ty::layout::fn_can_unwind` returns `false`, and upstream
+  `AbortUnwindingCalls` rewrites non-unwinding cleanup edges to
   `UnwindAction::Unreachable`). Before erasing any cleanup block, capture
   validates (`validate_dead_cleanup_blocks`) that `bb0` is not a cleanup block
   and that no non-cleanup block transfers normal (non-unwind) control flow into
@@ -756,7 +768,7 @@ on `Runtime(PostCleanup)` MIR without altering `Trusted.MirAst` or
   generic overwrites (`*r = v`, `s[i] = v`, `*p = v`) and keeping scalar
   instantiations in Profile v1.
 
-### Literal-message panics under `--panic abort`
+### Panics with a message
 
 In Rust 2021 and later, `panic!("boom")`, `assert!(c, "msg")`, and
 `unreachable!("msg")` call `core::panicking::panic_fmt` with
@@ -764,11 +776,16 @@ In Rust 2021 and later, `panic!("boom")`, `assert!(c, "msg")`, and
 erases the blocks that build a panic's `Arguments` value: they contain only
 `format_args!` plumbing and lead unconditionally to the panic, so they keep
 their indices but lose their statements, and locals used only there are
-retyped to `()`. Normally each such block becomes
-`TerminatorKind.unsupported`. Under `--panic abort` without a crate-local
-`#[panic_handler]`, every erased block leading to one panic instead becomes a
-diverging `CoreCallOp.panicAbort`, which terminates as `.aborted`, when all of
-the following hold:
+retyped to `()`. In a crate without a crate-local `#[panic_handler]`, under
+either panic strategy, an erased block then becomes a diverging
+`CoreCallOp.panicAbort` if one of the two cases below admits it. That is the
+terminator to which capture lowers `core::panicking::panic`. It ends the run as
+`.aborted` under `--panic abort` and takes the unwind edge of the panic under
+`--panic unwind`. In both cases, the panic's `!` destination is used only in the
+erased blocks. Every other erased block becomes `TerminatorKind.unsupported`.
+
+**The message is a literal.** Every erased block that leads to the panic
+becomes the terminator when all of the following hold:
 
 - The panic calls sysroot `core::panicking::panic_fmt`, and its argument is a
   local that no statement assigns and that exactly one call defines:
@@ -776,27 +793,40 @@ the following hold:
   constant `&str` operand `s`, in one of those erased blocks.
 - Every other call in those blocks is also `Arguments::from_str` or
   `Arguments::from_str_nonconst`, and every statement in them is a storage
-  marker or `Nop`.
-- The panic's `!` destination is used only in the erased blocks.
+  marker or does nothing at run time.
+- No other code can run after the panic: its unwind edge does not enter a
+  cleanup block, and the capture does not use `--concurrent`. Otherwise the
+  second case decides.
 
 `panic_fmt(Arguments::from_str(s))` is the body of
-`core::panicking::panic(s)`, which capture already lowers to
-`CoreCallOp.panicAbort` with operand `s`, so such a panic lowers to the same
-terminator with the same message. The dropped steps only change the storage of
-locals of the current frame and build `Arguments` values, which
-`Arguments::from_str` does without reading the string.
+`core::panicking::panic(s)`, which capture lowers with operand `s`, so such a
+panic lowers to the same terminator with the same message. The dropped steps
+only change the storage of locals of the current frame and build `Arguments`
+values, which `Arguments::from_str` does without reading the string.
 
-Panics whose message has arguments keep `TerminatorKind.unsupported`, including
-`panic!("x={x}")`, `assert!(c, "msg {}", n)`, `panic!("{}", n)`
-(`core::panicking::panic_display`), `assert_eq!` and `assert_ne!`
-(`core::panicking::assert_failed`), and panics under `--panic unwind` or with
-a crate-local `#[panic_handler]`. The arguments are read after `panic_fmt` is
-called, outside the model, but before the process aborts: `std`'s panic
-handler runs the panic hook first, and the default hook formats the message.
-Those reads can be undefined behavior (for example, of a `bool` whose byte a
-raw-pointer write made invalid, or of an integer whose bytes a raw copy left
-uninitialized), and a user `Display` or `Debug` implementation can loop, panic
-again, or exhibit undefined behavior, none of which `.aborted` would describe.
+**The message shows scalars, or other code can run after the panic.** The
+arguments of a message are read after `panic_fmt` is called, outside the model,
+but before the process unwinds or aborts: `std`'s panic handler runs the panic
+hook first, and the default hook formats the message. Those reads can be
+undefined behavior (for example, of a `bool` whose byte a raw-pointer write
+made invalid, or of an integer whose bytes a raw copy left uninitialized). And
+code that runs after the panic can still have a pointer to a local whose storage
+ends in the erased blocks. So the first erased block keeps the storage markers
+of the locals that other blocks use, and copies each value that the message
+shows to a new local, before it ends with the terminator (`steps_before_panic`).
+This covers `panic_fmt`, `panic_display`, `unreachable_display`, and
+`assert_failed`, which `assert_eq!` and `assert_ne!` call, if the message shows
+only integers, `bool`, `char`, and references to these. The copies fault if a
+value is uninitialized or invalid. If a panic hook does not format the message,
+that is stricter than the program.
+
+A message that shows a value of any other type keeps
+`TerminatorKind.unsupported`, because a user's `Display` or `Debug`
+implementation can loop, panic again, or exhibit undefined behavior, and the
+terminator describes none of that. So does every panic in a crate with a
+crate-local `#[panic_handler]`, and every panic that calls another function of
+`core::panicking`, such as `panic_nounwind_fmt`.
+
 Capture refuses calls of `std::rt::begin_panic` and `std::panic::panic_any`
 outright, because their caller locations depend on the build. Panic hooks and
 handlers themselves remain unverified as described above.

@@ -990,25 +990,27 @@ def clones (l : List UInt8) (out : Out) : Bool :=
 }
 
 /// The model has a stand-in for `BTreeSet`, so nothing may read the bytes of a
-/// set. A transmute can give a function pointer that takes a set to a function
-/// that takes an array. Capture admits that, and the model refuses the call.
+/// set. A caller without regard for the rules can pass a function that takes an
+/// array as one that takes a set. The model refuses the call.
 #[test]
-fn a_transmuted_function_pointer_reads_no_set() {
+fn a_function_pointer_of_another_type_reads_no_set() {
     check_iterator_termination(
         r#"
         use std::collections::BTreeSet;
-        fn word(words: &[usize; 3]) -> usize { words[0] }
-        pub fn read(set: &BTreeSet<u8>, call: bool) -> usize {
-            let f = word as fn(&[usize; 3]) -> usize;
-            let f: fn(&BTreeSet<u8>) -> usize = unsafe { core::mem::transmute(f) };
+        pub fn word(words: &[usize; 3]) -> usize { words[0] }
+        pub fn read(f: fn(&BTreeSet<u8>) -> usize, set: &BTreeSet<u8>, call: bool) -> usize {
             if call { f(set) } else { set.len() }
         }
         "#,
-        &[("read", "(empty false)", "result 0")],
+        &[
+            ("word", "{ empty 0 false with args := [.ptr ⟨some 1, 0, .isize⟩] }", "result 0"),
+            ("read", "(empty 0 false)", "result 0"),
+        ],
         r#"
-/-- The empty set, and `call`. -/
-def empty (call : Bool) : Query :=
-  { args := [.ptr ⟨some 1, 0, .isize⟩, .bool call]
+/-- The function `f`, the empty set, and `call`. -/
+def empty (f : DefId) (call : Bool) : Query :=
+  { args := [.ptr ⟨some 0, .ofNat (f + 1), .isize⟩, .ptr ⟨some 1, 0, .isize⟩,
+      .bool call]
     callerMem := ⟨[{ allocId := 1, alignLog2 := 3, mutability := .mut
                      bytes := [0, 1, 0].flatMap fun word =>
                        .init word none :: List.replicate 7 (.init 0 none) }]⟩ }
@@ -1027,8 +1029,8 @@ noncomputable def refused (f : DefId) (q : Query) : Bool :=
   | .error _ => false
 "#,
         |ids| {
-            let read = ids["read"];
-            format!("\nexample : refused {read} (empty true) = true := by decide +kernel\n")
+            let (read, word) = (ids["read"], ids["word"]);
+            format!("\nexample : refused {read} (empty {word} true) = true := by decide +kernel\n")
         },
         &[],
     );

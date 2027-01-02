@@ -410,6 +410,20 @@ private theorem isUnsizedTy_of_follows {rm : Mutability} {pt : MirTy}
   | dynTrait _ => cases follows
   | _ => rfl
 
+/-- A valid `&str` or `&mut str` leads to bytes that `sliceFromRawPartsCheck`
+accepts. -/
+private theorem refDataValidV2_str_inv {m : MemoryState} {vis : List AllocId}
+    {rm : Mutability} {p : PtrVal} {len : UInt64}
+    (h : refDataValidV2 m vis (.ref rm .str) (.slicePtr p len) = .ok ()) :
+    ∃ bytes, sliceFromRawPartsCheck m (Mutability.beq rm .mut) 1 0 p len =
+      .ok bytes := by
+  change (match sliceFromRawPartsCheck m (Mutability.beq rm .mut) 1 0 p len with
+    | .ok _ => (.ok () : Except FaultKind Unit)
+    | .error k => .error k) = .ok () at h
+  cases hCheck : sliceFromRawPartsCheck m (Mutability.beq rm .mut) 1 0 p len with
+  | error _ => rw [hCheck] at h; cases h
+  | ok bytes => exact ⟨bytes, rfl⟩
+
 /-- `refValid_shared_of_mut` at a reference to a reference. A `&mut` to a place
 that holds a reference is checked with `refHolderValidV2`, and a shared
 reference to one as a `&&T`. Both read the same slot and make the same check of
@@ -439,7 +453,11 @@ private theorem refValid_ref_shared_of_mut {m : MemoryState} {rm : Mutability}
       dsimp only
       rw [ite_bool_false hBounds, hRead]
       cases v with
-      | slicePtr _ _ => exact inner
+      | slicePtr _ _ =>
+        let ⟨_, hCheck⟩ := refDataValidV2_str_inv inner
+        dsimp only
+        rw [hCheck]
+        rfl
       | _ => cases inner)
   | false =>
     cases hSlice : isSliceTy rpt with
@@ -460,7 +478,7 @@ private theorem refValid_ref_shared_of_mut {m : MemoryState} {rm : Mutability}
           dsimp only
           rw [ite_bool_false hBounds, hRead]
           cases v with
-          | slicePtr _ _ => exact inner
+          | slicePtr _ _ => exact storedRefValidV2_ok inner
           | _ => cases inner)
     | false =>
       have sized := isUnsizedTy_of_follows follows hStr hSlice
@@ -479,7 +497,7 @@ private theorem refValid_ref_shared_of_mut {m : MemoryState} {rm : Mutability}
         rw [hFind]
         dsimp only
         rw [ite_bool_false hBounds, hRead]
-        exact sharedIntRefValidInMem_of_ptrValid inner
+        exact storedRefValidV2_ok (sharedIntRefValidInMem_of_ptrValid inner)
       | false =>
         rw [refValidInMem_nestedRef_eq m .shared rm rpt p hInt hStr hSlice]
         unfold refNestedRefBody
@@ -503,7 +521,7 @@ private theorem refValid_ref_shared_of_mut {m : MemoryState} {rm : Mutability}
               | range _ => rfl
               | _ => cases bad
           rw [refDataValidV2_ref_ptr, plain] at inner
-          exact inner
+          exact storedRefValidV2_ok inner
 
 /-- Weaken `&mut T` / `&mut [T]` `refValidInMem` to shared `&T` / `&[T]`. -/
 theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}

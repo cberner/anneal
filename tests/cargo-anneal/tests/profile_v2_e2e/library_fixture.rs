@@ -57,6 +57,11 @@ impl LibraryFixture {
         ok
     }
 
+    /// Runs the fixture, which must verify without a warning.
+    pub(crate) fn run_proven(&self, name: &str, expected_status: &str) {
+        self.run(name).expect_ok(expected_status);
+    }
+
     /// Runs the unchanged proof on the crate with `from` replaced by `to`.
     pub(crate) fn run_edited(&self, name: &str, from: &str, to: &str) -> VerifyOutcome {
         assert_eq!(self.lib.matches(from).count(), 1, "{from}");

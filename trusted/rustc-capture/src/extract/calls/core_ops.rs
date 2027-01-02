@@ -19,7 +19,7 @@ use crate::mir_shared::check_neon_session;
 
 use super::{
     core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_core_maybe_uninit_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_fmt_write_str_call, try_verify_sysroot_int_from_call, try_verify_sysroot_int_try_from_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call, try_verify_sysroot_slice_to_array_call,
-    slice_core_call_op, structural_clone_op, structural_compare_op, unsupported_callee,
+    push_op, slice_core_call_op, structural_clone_op, structural_compare_op, unsupported_callee,
     vec_core_call_op, vec_index_range_op,
 };
 
@@ -2425,13 +2425,7 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         }
         "alloc::vec::Vec::<T, A>::push" | "alloc::vec::Vec::<T>::push" => {
             check_alloc_global_arg(tcx, fn_args, 1, &path)?;
-            // A path element moves a page owner into the buffer. Distinguish
-            // that operation before the interpreter consumes the operands.
-            let path_element = fn_args
-                .types()
-                .next()
-                .is_some_and(|t| ty(tcx, t).is_ok_and(|elem| elem.is_path_element()));
-            Ok(if path_element { ir::CoreCallOp::VecPushPath } else { ir::CoreCallOp::VecPush })
+            push_op(tcx, typing_env, fn_args.type_at(0), &path)
         }
         "alloc::vec::Vec::<T, A>::resize" | "alloc::vec::Vec::<T>::resize" => {
             check_alloc_global_arg(tcx, fn_args, 1, &path)?;

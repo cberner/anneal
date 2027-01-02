@@ -480,13 +480,12 @@ description = "no program that runs a library body gets a reference from a call 
 anchor = "                    if ty.has_ref_leaf_v2() {"
 replacement = "                    if false && ty.has_ref_leaf_v2() {"
 negative_source = """
-type Short = fn(&u32) -> &u32;
-type Long = fn(&u32) -> &'static u32;
 fn same(x: &u32) -> &u32 { x }
 pub fn selected() -> bool {
     let mut x = 1u32;
-    let f = unsafe { core::mem::transmute::<Short, Long>(same) };
-    let s = f(&x);
+    let y = 1u32;
+    let f: fn(&u32) -> &u32 = same;
+    let s = f(&y);
     let (a, b) = Some(&mut x).zip(Some(s)).unwrap();
     *a = 2;
     *b == 2
@@ -502,14 +501,13 @@ description = "no program that runs a library body lets a function that it calls
 anchor = "                        if takes_refs {"
 replacement = "                        if false && takes_refs {"
 negative_source = """
-type Short = for<'a, 'b> fn(&'b mut &'a u32, &'a u32);
-type Long = for<'a, 'b> fn(&'b mut &'static u32, &'a u32);
 fn store<'a>(slot: &mut &'a u32, x: &'a u32) { *slot = x; }
 pub fn selected() -> bool {
     let mut x = 1u32;
-    let mut s: &'static u32 = &0;
-    let f = unsafe { core::mem::transmute::<Short, Long>(store) };
-    f(&mut s, &x);
+    let y = 1u32;
+    let mut s: &u32 = &0;
+    let f: for<'a, 'b> fn(&'b mut &'a u32, &'a u32) = store;
+    f(&mut s, &y);
     let (a, b) = Some(&mut x).zip(Some(s)).unwrap();
     *a = 2;
     *b == 2

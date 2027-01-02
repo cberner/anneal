@@ -63,7 +63,12 @@ fn read_elem(
 
 /// The panic of a call that owns `val`, which it drops while it unwinds. If
 /// that frees a buffer, the model has no such outcome (`panicOwningV2`).
-fn panic_owning(endian: TargetEndian, ty: &Ty, val: &Val, reason: &'static str) -> OpResult {
+pub(super) fn panic_owning(
+    endian: TargetEndian,
+    ty: &Ty,
+    val: &Val,
+    reason: &'static str,
+) -> OpResult {
     match drop_value(&mut MemoryState::new(0, Vec::new()), endian, ty, val) {
         Ok(()) => Ok(CoreCallValue::Panicked(reason)),
         Err(_) => Err(FaultDetail::unsupported("library call panics while it owns a buffer")),
@@ -361,6 +366,16 @@ pub(super) fn exec_vec_op(
             let vec = vec_mut(mem)?;
             ok_if(is_unit && val_ty.structural_eq(vec.elem) && check_val(val, val_ty, true))?;
             insert(mem, moved, endian, vec, usize_arg(idx)?, val)
+        }
+        (VecOp::PushDrop, [arg, (val_ty, _)]) => {
+            ok_if(val_ty.structural_eq(VecPlace::read(mem, endian, arg, Mutability::Mut)?.elem))?;
+            // The panic drops the value (`evalVecPushDropOutcome`).
+            match exec_heap_op_v2(mem, moved, &CoreCallOp::VecPush, args, dst_ty, endian)? {
+                CoreCallValue::Panicked(_) => Err(FaultDetail::unsupported(
+                    "Vec::push panics while it owns a value whose drop glue is not modeled",
+                )),
+                done => Ok(done),
+            }
         }
         (VecOp::Remove | VecOp::SwapRemove, [_, idx]) => {
             let vec = vec_mut(mem)?;

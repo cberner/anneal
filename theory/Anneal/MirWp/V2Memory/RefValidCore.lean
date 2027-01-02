@@ -326,7 +326,7 @@ variable [tp : TargetLayoutProfile]
   else if isKeyEnumReceiverV2 pointee then
     if Mutability.beq reqMut .mut then .error .unsupported
     else match readByteKeyEnumV2 m pointee p with
-      | .error k => .error k
+      | .error _ => .error (keyEnumFaultV2 m pointee p)
       | .ok _ => .ok ()
   else if unsupportedSizedRefV2 pointee then
     refHolderValidV2 m reqMut pointee p
@@ -349,11 +349,11 @@ variable [tp : TargetLayoutProfile]
           | .error k => .error k
       | some aid =>
         match findAllocation aid m.allocations with
-        | none => .error .undefined
+        | none => .error (spanFaultV2 none p.offsetBytes.toNat lay.size)
         | some a =>
           if !a.live || !isInBounds a p.offsetBytes.toNat lay.size ||
               !isAligned a p.offsetBytes.toNat lay.alignLog2 then
-            .error .undefined
+            .error (spanFaultV2 (some a) p.offsetBytes.toNat lay.size)
           else if Mutability.beq reqMut .mut && Nat.blt 0 lay.size &&
               !Mutability.beq a.mutability .mut then
             .error .undefined
@@ -371,10 +371,10 @@ variable [tp : TargetLayoutProfile]
                   | some (mu, q, n) =>
                     match sliceFromRawPartsCheck m (Mutability.beq mu .mut)
                         1 0 q n with
-                    | .error k => .error k
+                    | .error _ => .error .unsupported
                     | .ok _ => .ok ()
                 else match keyBufferLoansV2 m pointee decVal with
-                  | .error k => .error k
+                  | .error _ => .error .unsupported
                   | .ok _ =>
                     recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid]
                       pointee decVal
@@ -462,8 +462,8 @@ theorem refPtrBody_found {m : MemoryState} {reqMut : Mutability}
           match decodeValV2 profileV2TargetEndian (.ref innerMut innerPt)
               sliceBytes with
           | .ok (some (.ptr innerP)) =>
-            ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
-              innerPt innerP
+            storedRefValidV2 (ptrValidInMemFromV2 m
+              (Mutability.beq innerMut .mut) [aid] innerPt innerP)
           | .ok (some (.scalar _)) | .ok (some (.bool _)) | .ok (some (.char _))
           | .ok (some (.ordering _)) | .ok (some .unit) | .ok (some (.enumVal _ _))
           | .ok (some (.slicePtr _ _)) | .ok (some (.rangeTo _))
@@ -473,8 +473,8 @@ theorem refPtrBody_found {m : MemoryState} {reqMut : Mutability}
           | .ok (some (.boxPtr _ _)) | .ok (some (.bytes _))
           | .ok (some (.adtVal _ _)) | .ok (some (.dynPtr _ _))
           | .ok (some (.dynMeta _)) => .error .unsupported
-          | .ok none => .error .undefined
-          | .error k => .error k
+          | .ok none => .error .unsupported
+          | .error _ => .error .unsupported
 
 theorem refValidInMem_slice_int_eq (m : MemoryState)
     (reqMut : Mutability) (w : IntWidth) (s : Bool) (p : PtrVal)
@@ -586,11 +586,9 @@ private theorem refNestedRefBody_eq (m : MemoryState)
               match decodeValV2 profileV2TargetEndian (.ref innerMut innerPt)
                   sliceBytes with
               | .ok (some (.ptr innerP)) =>
-                ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
-                  innerPt innerP
-              | .ok (some _) => .error .unsupported
-              | .ok none => .error .undefined
-              | .error k => .error k := by
+                storedRefValidV2 (ptrValidInMemFromV2 m
+                  (Mutability.beq innerMut .mut) [aid] innerPt innerP)
+              | _ => .error .unsupported := by
   unfold refNestedRefBody
   cases p.allocId with
   | none => rfl

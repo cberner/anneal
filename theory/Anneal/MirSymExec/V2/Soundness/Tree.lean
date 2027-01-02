@@ -47,10 +47,64 @@ namespace Anneal.MirSymExec.V2
 open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp
 open Anneal.LoopInvV2 Anneal.SccSharding
 
-/-- One supported, memory-preserving `.coreCall` on a single-frame state. -/
-private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : BasicBlock}
+/-- A supported core call in a body has the outcome that it has without the
+vtables of the body. -/
+private theorem coreCallOutcomeInBody_of_withMem {body : Body}
+    {m m' : MemoryState} {op : CoreCallOp} {typedArgs : List (MirTy × Val)}
+    {dstTy : MirTy} {resVal : Val}
+    (hOpKind : (isSymSupportedCoreCallV2 op ||
+      isSymSupportedAdtOptionCoreCallV2 op) = true)
+    (hNoDyn : ∀ inner, op = .optionUnwrap inner → tyHasDynV2 inner = false)
+    (hOut : execCoreCallOpWithMemOutcome m op typedArgs dstTy = .ok resVal m') :
+    (match op with
+      | .memSizeOfVal _ | .memAlignOfVal _
+      | .optionUnwrap _ | .tryBranchOption _ | .ptrReadUnaligned _ _
+      | .neonLd1 _ => execCoreCallOpInBodyOutcome body m op typedArgs dstTy
+      | _ => execCoreCallOpWithMemOutcome m op typedArgs dstTy) =
+      .ok resVal m' := by
+  cases op with
+  | optionUnwrap inner =>
+    change (if !tyHasDynV2 inner then
+        execCoreCallOpWithMemOutcome m (.optionUnwrap inner) typedArgs dstTy
+      else
+        execCoreContractOpWithVTablesOutcome body.vtables m
+          (.optionUnwrap inner) typedArgs dstTy) = .ok resVal m'
+    rw [hNoDyn inner rfl]
+    exact hOut
+  | _ => first | exact Bool.noConfusion hOpKind | exact hOut
+
+/-- The operations of `symEvalCoreCallV2` admit any operands. -/
+private theorem coreCallOperandsAdmittedV2_of_sym {l : List LocalSlot}
+    {op : CoreCallOp} {args : List Operand} {dst : Place}
+    (hOpKind : isSymSupportedCoreCallV2 op = true) :
+    coreCallOperandsAdmittedV2 l op args dst = true ∧
+      ∀ inner, op = .optionUnwrap inner → tyHasDynV2 inner = false := by
+  constructor
+  · cases op <;> first | rfl | exact Bool.noConfusion hOpKind
+  · intro inner hOp
+    subst hOp
+    exact Bool.noConfusion hOpKind
+
+/-- The operations of `symEvalAdtOptionCoreCallV2` admit operands that do not
+overlap with the destination, when that is not in memory. -/
+private theorem coreCallOperandsAdmittedV2_of_adtOption {l : List LocalSlot}
+    {op : CoreCallOp} {args : List Operand} {dstLid : LocalId}
+    (hOpKind : isSymSupportedAdtOptionCoreCallV2 op = true)
+    (hDisj : moveDefinitelyDisjoint args ⟨dstLid, []⟩ = true)
+    (hDstMem : localIsIndirectV2 l dstLid = false) :
+    coreCallOperandsAdmittedV2 l op args ⟨dstLid, []⟩ = true := by
+  cases op with
+  | optionTake inner =>
+    change (moveDefinitelyDisjoint args ⟨dstLid, []⟩ &&
+      !localIsIndirectV2 l dstLid) = true
+    rw [hDisj, hDstMem]
+    rfl
+  | _ => first | rfl | exact Bool.noConfusion hOpKind
+
+/-- One supported `.coreCall` on a single-frame state. -/
+private theorem evalStepV2_coreCall_ok {p : Program} {body : Body} {bb : BasicBlock}
     {defId : DefId} {b i : Nat} {l l1 l2 : List LocalSlot}
-    {cm : CallerMemory} {m : MemoryState} {op : CoreCallOp}
+    {cm : CallerMemory} {m m' : MemoryState} {op : CoreCallOp}
     {args : List Operand} {dstLid : LocalId} {target : BasicBlockId}
     {unwind : UnwindAction} {dstTy : MirTy} {typedArgs : List (MirTy × Val)}
     {oldSlot : LocalSlot} {resVal : Val}
@@ -59,20 +113,21 @@ private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : Ba
     (hStmt : Trusted.MirSemantics.getElem? bb.statements i = none)
     (hEnd : Nat.beq i bb.statements.length = true)
     (hTerm : bb.terminator = .coreCall op args ⟨dstLid, []⟩ (some target) unwind)
-    (hOpKind : isSymSupportedCoreCallV2 op = true)
+    (hOpKind : (isSymSupportedCoreCallV2 op ||
+      isSymSupportedAdtOptionCoreCallV2 op) = true)
+    (hAdm : coreCallOperandsAdmittedV2 l op args ⟨dstLid, []⟩ = true)
+    (hNoDyn : ∀ inner, op = .optionUnwrap inner → tyHasDynV2 inner = false)
     (hDstTy : Trusted.MirSemantics.getElem? body.locals dstLid = some dstTy)
     (hArgs : evalArgOperandsV2 body.locals l m args = .ok (typedArgs, l1, m))
     (hDstSlot : Trusted.MirSemantics.getElem? l1 dstLid = some oldSlot)
     (hKind : (∃ optV, oldSlot = .immediate optV) ∨
       (∃ fs, oldSlot = .partialTuple fs))
-    (hOut : execCoreCallOpWithMemOutcome m op typedArgs dstTy = .ok resVal m)
+    (hOut : execCoreCallOpWithMemOutcome m op typedArgs dstTy = .ok resVal m')
     (hCheck : checkValV2 resVal dstTy = true)
     (hSet : Trusted.MirSemantics.setElem? l1 dstLid (.immediate (some resVal)) =
       some l2) :
     evalStepV2 p (stateV2 (frameV2 defId b i l) cm m) =
-      .step (stateV2 (frameV2 defId target 0 l2) cm m) := by
-  have hAdm : coreCallOperandsAdmittedV2 l op args ⟨dstLid, []⟩ = true := by
-    cases op <;> first | rfl | exact Bool.noConfusion hOpKind
+      .step (stateV2 (frameV2 defId target 0 l2) cm m') := by
   rw [evalStepV2_term hBody hBB hStmt hEnd (by rw [hTerm]; rfl)]
   unfold evalTerminatorV2
   rw [hTerm]
@@ -84,9 +139,9 @@ private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : Ba
   dsimp only
   rw [hDstSlot]
   have hWrite := writePlaceV2_immOrPartial_ok (bodyLocals := body.locals)
-    (mem := m) hCheck hDstSlot hKind hSet
+    (mem := m') hCheck hDstSlot hKind hSet
   have hStep : ∀ (out : CoreCallOutcome),
-      out = .ok resVal m →
+      out = .ok resVal m' →
       (match out with
        | .fault k => StepResult.fault k
        | .panicked =>
@@ -98,7 +153,7 @@ private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : Ba
          | .ok (locals2, mem3) =>
            jumpToBlock { frameV2 defId b i l with locals := locals2 } mem3 cm
              target) =
-      .step (stateV2 (frameV2 defId target 0 l2) cm m) := by
+      .step (stateV2 (frameV2 defId target 0 l2) cm m') := by
     intro out hEqOut
     rw [hEqOut]
     dsimp only
@@ -109,12 +164,12 @@ private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : Ba
     let ⟨_, hEq⟩ := hI; subst hEq
     dsimp only
     apply hStep
-    cases op <;> first | exact Bool.noConfusion hOpKind | exact hOut
+    exact coreCallOutcomeInBody_of_withMem hOpKind hNoDyn hOut
   | inr hP =>
     let ⟨_, hEq⟩ := hP; subst hEq
     dsimp only
     apply hStep
-    cases op <;> first | exact Bool.noConfusion hOpKind | exact hOut
+    exact coreCallOutcomeInBody_of_withMem hOpKind hNoDyn hOut
 
 private theorem symExecSwitchBranchesV2_select {p : Program} {q : Query}
     {base : MemoryState}
@@ -371,7 +426,28 @@ private theorem symExecTreeV2WithTrees_extractObs {p : Program} {body : Body}
                             rw [hImm0, Bool.not_true, ite_bool_false rfl] at hEx
                             cases hCore0 : symEvalCoreCallV2 fx.mem op0 typedArgs0
                                 dstTy0 with
-                            | none => rw [hCore0] at hEx; cases hEx
+                            | none =>
+                              rw [hCore0] at hEx; dsimp only at hEx
+                              cases hAdt0 : symEvalAdtOptionCoreCallV2 fx.mem op0
+                                  typedArgs0 dstTy0 with
+                              | none => rw [hAdt0] at hEx; cases hEx
+                              | some rc0 =>
+                                let (resSv0, mem0', callObs0) := rc0
+                                rw [hAdt0] at hEx; dsimp only at hEx
+                                cases hDisj0 : moveDefinitelyDisjoint args0
+                                    ⟨dl0, []⟩ with
+                                | false =>
+                                  rw [hDisj0, Bool.not_false, ite_bool_true rfl] at hEx
+                                  cases hEx
+                                | true =>
+                                  rw [hDisj0, Bool.not_true, ite_bool_false rfl] at hEx
+                                  cases hSet0 : binTreeSet? slots10 dl0
+                                      (.val resSv0) with
+                                  | none => rw [hSet0] at hEx; cases hEx
+                                  | some slots20 =>
+                                    rw [hSet0] at hEx; dsimp only at hEx
+                                    exact (symObligationsHoldV2_appendObs.mp
+                                      (ih hEx hHo)).1
                             | some rc0 =>
                               let (resSv0, callObs0) := rc0
                               rw [hCore0] at hEx; dsimp only at hEx
@@ -653,7 +729,27 @@ private theorem symExecTreeV2WithTrees_ret_noDyn {body : Body}
                             rw [hImm0, Bool.not_true, ite_bool_false rfl] at hEx
                             cases hCore0 : symEvalCoreCallV2 fx.mem op0 typedArgs0
                                 dstTy0 with
-                            | none => rw [hCore0] at hEx; cases hEx
+                            | none =>
+                              rw [hCore0] at hEx; dsimp only at hEx
+                              cases hAdt0 : symEvalAdtOptionCoreCallV2 fx.mem op0
+                                  typedArgs0 dstTy0 with
+                              | none => rw [hAdt0] at hEx; cases hEx
+                              | some rc0 =>
+                                let (resSv0, _, _) := rc0
+                                rw [hAdt0] at hEx; dsimp only at hEx
+                                cases hDisj0 : moveDefinitelyDisjoint args0
+                                    ⟨dl0, []⟩ with
+                                | false =>
+                                  rw [hDisj0, Bool.not_false, ite_bool_true rfl] at hEx
+                                  cases hEx
+                                | true =>
+                                  rw [hDisj0, Bool.not_true, ite_bool_false rfl] at hEx
+                                  cases hSet0 : binTreeSet? slots10 dl0
+                                      (.val resSv0) with
+                                  | none => rw [hSet0] at hEx; cases hEx
+                                  | some slots20 =>
+                                    rw [hSet0] at hEx; dsimp only at hEx
+                                    exact ih hEx
                             | some rc0 =>
                               let (resSv0, _) := rc0
                               rw [hCore0] at hEx; dsimp only at hEx
@@ -1107,7 +1203,69 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                             rw [hImm, Bool.not_true, ite_bool_false rfl] at hExec
                             cases hCore : symEvalCoreCallV2 f.mem op typedArgs
                                 dstTy with
-                            | none => rw [hCore] at hExec; cases hExec
+                            | none =>
+                              rw [hCore] at hExec; dsimp only at hExec
+                              cases hAdt : symEvalAdtOptionCoreCallV2 f.mem op
+                                  typedArgs dstTy with
+                              | none => rw [hAdt] at hExec; cases hExec
+                              | some rc =>
+                                let (resSv, mem', callObs) := rc
+                                rw [hAdt] at hExec; dsimp only at hExec
+                                cases hDisj : moveDefinitelyDisjoint args
+                                    ⟨dstLid, []⟩ with
+                                | false =>
+                                  rw [hDisj, Bool.not_false, ite_bool_true rfl] at hExec
+                                  cases hExec
+                                | true =>
+                                  rw [hDisj, Bool.not_true, ite_bool_false rfl] at hExec
+                                  cases hSet : binTreeSet? slots1 dstLid
+                                      (.val resSv) with
+                                  | none => rw [hSet] at hExec; cases hExec
+                                  | some slots2 =>
+                                    rw [hSet] at hExec; dsimp only at hExec
+                                    have hStepObs := (symObligationsHoldV2_appendObs.mp
+                                      (symExecTreeV2WithTrees_extractObs hExec
+                                        hHolds)).2
+                                    let ⟨hArgsObs, hRestObs⟩ :=
+                                      symObligationsHoldV2_appendObs.mp hStepObs
+                                    let ⟨hCallObs, hChkObs⟩ :=
+                                      symObligationsHoldV2_appendObs.mp hRestObs
+                                    let ⟨resVal, hEvRes, hChkRes⟩ := hChkObs.1
+                                    let ⟨memNext, hMemNext⟩ :=
+                                      symEvalAdtOptionCoreCallV2_mem hMem hAdt hCallObs
+                                    let ⟨hOpKind, vs, hEvVs, hCoreExec⟩ :=
+                                      symEvalAdtOptionCoreCallV2_sound hMem hAdt
+                                        hCallObs hEvRes hMemNext
+                                    let ⟨typedVals, ls1, hArgVs, hTysEq, hWf1,
+                                        hConc1, hEvalArgs⟩ :=
+                                      symEvalOperandsWithTreesV2_sound hMem hWf hConc
+                                        hAs hArgsObs hEvVs
+                                    let ⟨oldC, hOldC, hLs1Get⟩ :=
+                                      binTreeToListMapOpt_get? hWf1 hConc1 hDS
+                                    have hOldKind :=
+                                      immediateOrPartial_of_concretize hImm hOldC
+                                    have hNewSl :
+                                        (SymSlotV2.val resSv).concretizeFrom q.args
+                                          base =
+                                          some (.immediate (some resVal)) := by
+                                      dsimp only [SymSlotV2.concretizeFrom]; rw [hEvRes]
+                                    let ⟨ls2, hSetLs2, hConc2, hWf2⟩ :=
+                                      binTreeToListMapOpt_set? hWf1 hConc1 hSet hNewSl
+                                    rw [binTreeGet?_ofList] at hDT
+                                    have hStepOk := evalStepV2_coreCall_ok
+                                      (cm := q.callerMem) hBody hBB'
+                                      hStmt' hEnd hTerm (by rw [hOpKind, Bool.or_true])
+                                      (coreCallOperandsAdmittedV2_of_adtOption
+                                        hOpKind hDisj
+                                        (localIsIndirectV2_of_concretize hConc))
+                                      (symEvalAdtOptionCoreCallV2_noDyn hAdt)
+                                      hDT hEvalArgs hLs1Get
+                                      hOldKind (hCoreExec typedVals hArgVs hTysEq)
+                                      hChkRes hSetLs2
+                                    let ⟨fTail, hTail⟩ :=
+                                      ih (f := ⟨f.defId, target, 0, slots2, mem'⟩)
+                                        hBody hMemNext hWf2 hConc2 hExec hHolds
+                                    exact ⟨fTail + 1, wpUntilV2_step_eq hStepOk hTail⟩
                             | some rc =>
                               let (resSv, callObs) := rc
                               rw [hCore] at hExec; dsimp only at hExec
@@ -1142,9 +1300,14 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                                 let ⟨ls2, hSetLs2, hConc2, hWf2⟩ :=
                                   binTreeToListMapOpt_set? hWf1 hConc1 hSet hNewSl
                                 rw [binTreeGet?_ofList] at hDT
-                                have hStepOk := evalStepV2_coreCall_pure_ok
+                                have hStepOk := evalStepV2_coreCall_ok
                                   (cm := q.callerMem) hBody hBB'
-                                  hStmt' hEnd hTerm hOpKind hDT hEvalArgs hLs1Get
+                                  hStmt' hEnd hTerm (by rw [hOpKind]; rfl)
+                                  (coreCallOperandsAdmittedV2_of_sym hOpKind).1
+                                  (coreCallOperandsAdmittedV2_of_sym hOpKind
+                                    (l := ls) (args := args)
+                                    (dst := ⟨dstLid, []⟩)).2
+                                  hDT hEvalArgs hLs1Get
                                   hOldKind (hCoreExec typedVals hArgVs hTysEq)
                                   hChkRes hSetLs2
                                 let ⟨fTail, hTail⟩ :=

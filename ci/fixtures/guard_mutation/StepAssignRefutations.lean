@@ -913,6 +913,90 @@ theorem refute_step_v2_place_mention_dangling :
       .fault .undefined :=
   ⟨rfl, rfl⟩
 
+/-- Guards `step_v2_place_mention_fault`, `step_v2_place_mention_fault_offset`,
+`step_v2_place_mention_moved`, and `step_v2_place_mention_dead`: a mention reads
+nothing from `*_1`. So it has no verdict if that place is dangling, or if it
+holds an invalid value, such as the `bool` 2. But the offset of an element must
+stay in bounds, and `_1` must not be dead. If `_1` has no value, it may be
+moved, and Rust still has the pointer. -/
+theorem refute_step_v2_place_mention_unreadable :
+    let mention (pt : MirTy) (slot : LocalSlot) (live : Bool)
+        (projs : List ProjectionElem) :=
+      evalStatementV2 (pmBody pt) (pmFrame slot) (pmMem live) {}
+        (.placeMention ⟨1, .deref :: projs⟩)
+    let fourBytes : MirTy := .array (.int .i8 false) 4
+    let element (i : Nat) : List ProjectionElem := [.constantIndex i (i + 1) false]
+    let slice : LocalSlot := .immediate (some (.slicePtr ⟨some 1, 0, .isize⟩ 4))
+    let null : LocalSlot := .immediate (some (.ptr ⟨none, 0, .isize⟩))
+    mention .bool (.immediate (some (.ptr ⟨some 1, 1, .isize⟩))) true [] =
+      .fault .unsupported ∧
+    mention (.int .i8 false) pmPtr false [] = .fault .unsupported ∧
+    mention (.int .i8 false) null true [] = .fault .unsupported ∧
+    mention (.int .i8 false) (.immediate none) true [] = .fault .unsupported ∧
+    mention (.int .i8 false) .dead true [] = .fault .undefined ∧
+    mention fourBytes pmPtr true (element 2) = .fault .unsupported ∧
+    mention fourBytes pmPtr true (element 3) = .fault .undefined ∧
+    mention fourBytes null true (element 1) = .fault .undefined ∧
+    mention (.slice (.int .i8 false)) slice true (element 2) = .fault .unsupported ∧
+    mention (.slice (.int .i8 false)) slice true (element 3) = .fault .undefined ∧
+    mention (.slice (.int .i8 false)) slice true
+        (.subslice 1 0 true :: element 2) = .fault .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `step_v2_place_mention_indirect`: a mention reads `_1` also if `_1` is
+in memory, here in allocation 2. Then `_1` points at the two bytes of allocation
+1, or it has no value. -/
+theorem refute_step_v2_place_mention_indirect :
+    let mention (ptr : AllocByte) (i : Nat) :=
+      let mem := pmMem true
+      let cell : Allocation :=
+        { allocId := 2, alignLog2 := 3, mutability := .mut,
+          bytes := List.replicate 8 ptr, live := true }
+      evalStatementV2 (pmBody (.array (.int .i8 false) 4)) (pmFrame (.indirect ⟨2, 0⟩))
+        { mem with allocations := mem.allocations ++ [cell], nextAllocId := 3 } {}
+        (.placeMention ⟨1, [.deref, .constantIndex i (i + 1) false]⟩)
+    mention (.init 0 (some 1)) 2 = .fault .unsupported ∧
+    mention (.init 0 (some 1)) 3 = .fault .undefined ∧
+    mention .uninit 3 = .fault .unsupported :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guards `step_v2_assign_moved`, `step_v2_assign_moved_local`,
+`step_v2_assign_moved_field`, `step_v2_assign_moved_deref`,
+`step_v2_assign_moved_indirect`, and `step_v2_assign_moved_box`: a copy of a
+pointer that `_1` no longer has, or from behind it, has no verdict, also if `_1`
+is in memory. But it is undefined behavior if `_1` is dead, or if the pointer
+behind it is missing, and so is a copy of anything that is no pointer. -/
+theorem refute_step_v2_assign_moved :
+    let u8Ty : MirTy := .int .i8 false
+    let held : MirTy := .ref .mut u8Ty
+    let mem : MemoryState := {
+      allocations := [⟨1, 3, .mut, List.replicate 8 .uninit, true⟩]
+      nextAllocId := 2 }
+    let assign (ty dstTy : MirTy) (slot : LocalSlot) (rv : Rvalue) :=
+      evalStatementV2 { pmBody ty with locals := [dstTy, ty] } (pmFrame slot) mem {}
+        (.assign ⟨0, []⟩ rv)
+    let copy (ty dstTy : MirTy) (slot : LocalSlot)
+        (projs : List ProjectionElem) :=
+      assign ty dstTy slot (.use (.copy ⟨1, projs⟩))
+    let pair : MirTy := .tuple [held, u8Ty]
+    let partial_ : LocalSlot := .partialTuple [none, some (.bool true)]
+    let inMemory : LocalSlot := .indirect ⟨1, 0⟩
+    copy held held (.immediate none) [] = .fault .unsupported ∧
+    copy (.ref .mut held) held (.immediate none) [.deref] =
+      .fault .unsupported ∧
+    copy pair held (.immediate none) [.field 0 held] = .fault .unsupported ∧
+    copy pair held partial_ [.field 0 held] = .fault .unsupported ∧
+    copy held held inMemory [] = .fault .unsupported ∧
+    copy (.ref .mut held) held inMemory [.deref] = .fault .unsupported ∧
+    assign (.box u8Ty) (.ref .shared u8Ty) (.immediate none)
+      (.cast .boxAsRef (.copy ⟨1, []⟩) (.ref .shared u8Ty)) =
+      .fault .unsupported ∧
+    copy held held .dead [] = .fault .undefined ∧
+    copy (.rawPtr .mut held) held (.immediate (some (.ptr ⟨some 1, 0, .isize⟩)))
+      [.deref] = .fault .undefined ∧
+    copy u8Ty u8Ty (.immediate none) [] = .fault .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Guard `step_v2_place_mention_zst_deref`: `PlaceMention((*_1).1)` of a
 zero-sized field behind a deref on a live in-bounds allocation is refused with
 `.unsupported` by `placeMentionZstDerefV2`, while the same mention on a dead
@@ -1624,5 +1708,120 @@ theorem refute_tb_mention_ref_holder :
     evalStatementTb {} body frame [] st (.placeMention ⟨1, [.deref]⟩) =
       .fault .unsupported :=
   rfl
+
+/-- Guards `step_tb_place_mention_fault`, `step_tb_place_mention_fault_ptr`, and
+`step_tb_place_mention_fault_dead`: under Tree Borrows, too, a mention has no
+verdict of the `bool` 2, of a place behind a pointer without a value, of a dead
+local, and of a field of an enum that is not there. But the offset of an element
+must stay in bounds, and a dereferenced pointer must not be dead. -/
+theorem refute_step_tb_place_mention_unreadable :
+    let st : StateTb := {
+      frames := []
+      nextFrameId := 1
+      nextTag := 1
+      tbState := { frames := [], allocTrees := [] }
+      memTags := []
+      allocRootTags := []
+      callerMem := ⟨[]⟩
+      mem := pmMem true
+    }
+    let mention (pt : MirTy) (slot : LocalSlot) (projs : List ProjectionElem) :=
+      let frame : FrameTb := {
+        frameId := 1
+        frame := pmFrame slot
+        localTags := [.none, .ptrTag (some 1)]
+      }
+      evalStatementTb {} (pmBody pt) frame [] st (.placeMention ⟨1, projs⟩)
+    let ptr (offset : UInt64) : LocalSlot :=
+      .immediate (some (.ptr ⟨some 1, offset, .isize⟩))
+    let u8 : MirTy := .int .i8 false
+    let fourBytes : MirTy := .array u8 4
+    let flag : MirTy := .adtEnum ⟨704, 2, 0, .i8, false, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+      [.struct_ ⟨705, 2, 0, []⟩ [], .struct_ ⟨706, 2, 0, [1]⟩ [u8]]
+    mention .bool (ptr 1) [.deref] = .fault .unsupported ∧
+    mention fourBytes (ptr 0) [.deref, .constantIndex 2 3 false] =
+      .fault .unsupported ∧
+    mention fourBytes (ptr 0) [.deref, .constantIndex 3 4 false] =
+      .fault .undefined ∧
+    mention u8 (.immediate none) [.deref] = .fault .unsupported ∧
+    mention u8 .dead [] = .fault .unsupported ∧
+    mention u8 .dead [.deref] = .fault .undefined ∧
+    mention flag (ptr 2) [.deref, .downcast 1, .field 0 u8] = .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Allocation 2, which is dead, has two bytes. -/
+private noncomputable def esMem : MemoryState :=
+  { allocations := [⟨2, 0, .mut, [.init 1 none, .init 1 none], false⟩]
+    nextAllocId := 3 }
+
+private noncomputable def esLocals : List LocalSlot :=
+  [.immediate none, .immediate (some (.ptr ⟨some 2, 0, .isize⟩))]
+
+private noncomputable def esFault {α : Type} : Except FaultKind α → Option FaultKind
+  | .ok _ => none
+  | .error k => some k
+
+/-- Guard `empty_spans_write_place`: a write to a place of zero bytes in a dead
+allocation has no verdict, because Rust accepts it. -/
+theorem refute_empty_span_write_place :
+    let write (elem : MirTy) (val : Val) :=
+      writePlaceV2 [.unit, .rawPtr .mut (.array elem 2)] esLocals esMem
+        ⟨1, [.deref, .constantIndex 1 2 false]⟩ elem val
+    esFault (write .unit .unit) = some .unsupported ∧
+    esFault (write (.int .i8 false) (.scalar ⟨.i8, false, 1⟩)) =
+      some .undefined :=
+  ⟨rfl, rfl⟩
+
+/-- Guards `empty_spans_write_*`: the same for a write through a pointer itself
+and to a packed field, also if no allocation has the identifier. -/
+theorem refute_empty_span_write_dest :
+    let u16 := MirTy.int .i16 false
+    let fault (dest : PtrVal → PlaceDestV2) (ty : MirTy) (val : Val) (aid : AllocId) :=
+      esFault (writePlaceDestV2 esLocals esMem (dest ⟨some aid, 0, .isize⟩) ty val)
+    let whole (pv : PtrVal) := PlaceDestV2.deref .unit ⟨0, 0⟩ pv
+    let field (size : Nat) (pv : PtrVal) :=
+      PlaceDestV2.derefProjected (.array .unit 2) ⟨size, 0⟩ .unit 0 pv
+    let packed (size : Nat) (pv : PtrVal) :=
+      PlaceDestV2.derefProjectedAt (.struct_ ⟨90, size, 0, [0]⟩ [.array u16 0])
+        ⟨size, 0⟩ (.array u16 0) 0 0 pv
+    fault whole .unit .unit 9 = some .unsupported ∧
+    fault (.deref (.int .i8 false) ⟨1, 0⟩) (.int .i8 false)
+      (.scalar ⟨.i8, false, 1⟩) 9 = some .undefined ∧
+    fault (field 0) .unit .unit 9 = some .unsupported ∧
+    fault (field 1) .unit .unit 9 = some .undefined ∧
+    fault (packed 0) (.array u16 0) (.array []) 9 = some .unsupported ∧
+    fault (packed 1) (.array u16 0) (.array []) 9 = some .undefined ∧
+    fault (packed 0) (.array u16 0) (.array []) 2 = some .unsupported ∧
+    fault (packed 1) (.array u16 0) (.array []) 2 = some .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `empty_spans_discriminant_*`: the same for `SetDiscriminant` of an
+enum without bytes in a place without bytes, in both machines. -/
+theorem refute_empty_span_set_discriminant :
+    let only (alignLog2 : Nat) : MirTy :=
+      .adtEnum ⟨91, 0, alignLog2, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+        [.struct_ ⟨92, 0, alignLog2, []⟩ []]
+    let tys (pointee : MirTy) : List MirTy := [.unit, .rawPtr .mut pointee]
+    let locals (aid : AllocId) : List LocalSlot :=
+      [.immediate none, .immediate (some (.ptr ⟨some aid, 0, .isize⟩))]
+    let st : StateTb :=
+      { frames := [], nextFrameId := 0, nextTag := 1, tbState := ⟨[], []⟩,
+        memTags := [], allocRootTags := [], mem := esMem }
+    let fault (pointee : MirTy) (rest : List ProjectionElem) (aid : AllocId) :=
+      (esFault (evalSetDiscriminantV2 (tys pointee) (locals aid) esMem
+        ⟨1, .deref :: rest⟩ 0),
+       esFault (evalSetDiscriminantTb (tys pointee) (locals aid) [.none, .none] st
+        ⟨1, .deref :: rest⟩ 0))
+    let array := fault (.array (only 0) 2) [.constantIndex 1 2 false]
+    let sized := fault (.struct_ ⟨93, 1, 0, [0, 0]⟩ [only 0, .int .i8 false])
+      [.field 0 (only 0)]
+    let packed := fault (.struct_ ⟨94, 0, 0, [0]⟩ [only 1]) [.field 0 (only 1)]
+    let sizedPacked := fault (.struct_ ⟨95, 1, 0, [0, 0]⟩ [only 1, .int .i8 false])
+      [.field 0 (only 1)]
+    [array 2, array 9, packed 2, packed 9] =
+      List.replicate 4 (some .unsupported, some .unsupported) ∧
+    [sized 2, sized 9, sizedPacked 2, sizedPacked 9] =
+      List.replicate 4 (some .undefined, some .undefined) :=
+  ⟨rfl, rfl⟩
 
 end GuardMutation

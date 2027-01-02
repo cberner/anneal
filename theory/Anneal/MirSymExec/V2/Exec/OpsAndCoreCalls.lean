@@ -709,7 +709,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
             let optTy : MirTy := .adtEnum l vs
             if adtOptionShapeV2 inner vs && symMirTyEq dstTy optTy &&
                 (layoutOfTyV2 (.option inner)).isNone &&
-                isSizedNoRefV2Ty optTy &&
+                isOwnedDataTyV2 optTy &&
                 !tyHasRefV2 optTy && !tyHasHeapHandleV2 optTy &&
                 !tyHasNestedHeapHandleV2 optTy then
               let noneSv : SymValV2 := .conc (.adtVal 0 (.tuple []))

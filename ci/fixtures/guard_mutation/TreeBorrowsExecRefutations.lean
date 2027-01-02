@@ -1526,4 +1526,41 @@ theorem refute_tb_run_counts_fn_ptrs :
       counts .bool (runs := unwatchedRuns) = some true :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Guards `tb_init_state_made_fn_ptrs`, `tb_init_state_unsafe_fn_ptrs`,
+`tb_made_fn_ptr_constant_type`, `tb_made_fn_ptr_reified_type`,
+`tb_unsafe_fn_ptr_source`, and `tb_unsafe_fn_ptr_projection`: a watched run
+records which function pointers the program makes, as constants in statements
+and terminators or from function items, and which of their types it converts to
+that of an `unsafe fn`. It does not know the type of a part of a local. -/
+theorem refute_tb_run_records_fn_ptrs :
+    let body : Body := {
+      argumentCount := 0
+      locals := [.unit]
+      basicBlocks := [{ statements := [], terminator := .return_ }] }
+    let target : Place := { localId := 1 }
+    let function (id callee : Nat) : Operand :=
+      .constant ⟨.fnPtr id, .fnPtr callee⟩
+    let toUnsafe (source : Operand) (id : Nat) : StatementKind :=
+      .assign target (.cast .unsafeFnPointer source (.fnPtr id))
+    let maker : Body := { body with
+      locals := [.unit, .fnPtr 1]
+      basicBlocks := [{
+        statements := [
+          .assign target
+            (.reifyFnPtr 3 (.constant ⟨.fnDef 9, .zeroSized⟩) (.fnPtr 1)),
+          .assign target (.use (function 2 4)),
+          toUnsafe (.move target) 6,
+          toUnsafe (function 3 5) 7,
+          toUnsafe (.copy { target with projection := [.deref] }) 8]
+        terminator := .callIndirect .rust (function 4 6)
+          [function 5 7] target none .unreachable }] }
+    let program := dummyTbProg body
+    (match initStateTbWith (runs := watchedRuns)
+        { program with bodies := program.bodies ++ [maker] }
+        { bodyMeta := [] } ⟨[], ⟨[]⟩⟩ with
+      | .ok st => some (st.run.madeFnPtrs, st.run.unsafeFnPtrs)
+      | .error _ => none) =
+      some ([(4, 7), (5, 8), (1, 4), (2, 5), (3, 6)], [(1, 6), (3, 7)]) :=
+  rfl
+
 end GuardMutation

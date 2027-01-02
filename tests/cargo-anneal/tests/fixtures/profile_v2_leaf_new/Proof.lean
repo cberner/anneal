@@ -142,7 +142,7 @@ private theorem unwrap (m : MemoryState) {xs : List UInt8}
       rfl
   have hv : refsValidInMem m pair (arr xs) = true := refs
   change (if !checkValV2 (arr xs) pair || !refsValidInMem m pair (arr xs)
-    then CoreCallOutcome.fault .undefined else .ok (arr xs) m) = _
+    then CoreCallOutcome.fault _ else .ok (arr xs) m) = _
   rw [hc, hv]
   rfl
 

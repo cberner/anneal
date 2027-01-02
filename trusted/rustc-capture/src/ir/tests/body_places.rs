@@ -140,7 +140,6 @@ fn transmute_casts_admit_plain_data_raw_ptrs_and_same_extent_shared_refs_and_ref
     // Admitted plain-data transmutes of equal byte size.
     for (src, dst) in [
         (&fn_ptr, &fn_ptr),
-        (&fn_ptr, &Ty::FnPtr { id: 2 }),
         (&fn_ptr, &usize_ty),
         (&u32_ty, &i32_ty),
         (&u32_ty, &f32_ty),
@@ -199,6 +198,7 @@ fn transmute_casts_admit_plain_data_raw_ptrs_and_same_extent_shared_refs_and_ref
         (box_u8, usize_ty.clone()),
         (ov_u8, u16_ty),
         (usize_ty.clone(), fn_ptr.clone()),
+        (fn_ptr.clone(), Ty::FnPtr { id: 2 }),
         (sref(Mutability::Shared, &usize_ty), sref(Mutability::Shared, &fn_ptr)),
         (sref(Mutability::Shared, &words), sref(Mutability::Shared, &fn_ptrs)),
     ] {

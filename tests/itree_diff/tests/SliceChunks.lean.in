@@ -154,7 +154,7 @@ theorem setup (span : Bounds bs 0 n) :
     have good : makeSliceIterator m gTy [.ref .shared (.slice byteTy), usize, .unit]
         [view 0 n, idx 8, .unit] = .ok (cursor 0 n) m := by
       change (if !checkValV2 (cursor 0 n) gTy || !tryPayloadValidV2 m gTy (cursor 0 n)
-        then CoreCallOutcome.fault .undefined else .ok (cursor 0 n) m) = _
+        then CoreCallOutcome.fault _ else .ok (cursor 0 n) m) = _
       rw [valid]; rfl
     change execSliceIterator m .sliceChunksExact
       [(.ref .shared (.slice byteTy), view 0 n), (usize, idx 8)] gTy = _
@@ -164,7 +164,7 @@ theorem setup (span : Bounds bs 0 n) :
   have into : execCoreCallOpWithMemOutcome m .sliceIntoIter [(gTy, cursor 0 n)] gTy =
       .ok (cursor 0 n) m := by
     change (if !tryPayloadValidV2 m gTy (cursor 0 n)
-      then CoreCallOutcome.fault .undefined else .ok (cursor 0 n) m) = _
+      then CoreCallOutcome.fault _ else .ok (cursor 0 n) m) = _
     rw [valid]; rfl
   refine .step (s' := e 0 1 un .dead .dead .dead .dead .dead) rfl ?_
   refine .step (s' := e 0 2 z .dead .dead .dead .dead .dead) rfl ?_
@@ -189,7 +189,7 @@ theorem setup (span : Bounds bs 0 n) :
     refine evalStepV2_assign_local (body := gBody) (l1 := l) (m1 := m)
       (v := cursor 0 n) rfl rfl rfl rfl ?_ rfl
     change (if !refsValidInMem m gTy (cursor 0 n)
-      then Except.error FaultKind.undefined else .ok (cursor 0 n, l, m)) = _
+      then Except.error _ else .ok (cursor 0 n, l, m)) = _
     rw [ref]; rfl
   let pre (i : Nat) (s9 s10 s11 s12 : LocalSlot) :=
     st bs 3 i [un, arg n, z, unit, un, .dead, .dead, c, unit,

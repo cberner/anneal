@@ -187,6 +187,31 @@ fn rejects_wrong_claim_about_simd_function() {
     assert_rejected(&receipt, "proof_failed", None, "").unwrap();
 }
 
+/// A specification can state a law with the relations of the machine. Lean uses
+/// the machine that does not check what a run does to its caller, unless the
+/// law names the runs of the claims.
+#[test]
+fn a_law_is_about_the_runs_of_the_claims() {
+    let law = "∀ p q, WellFormedTbWith p {} q → ¬ ReachesResultTbWith p {} q (.fault .undefined)";
+    let of_claims = law.replace("TbWith", "TbWith (runs := runsOfTb p)");
+    let proof =
+        SIMD_PROOF.replace("(And.intro True.intro", "(And.intro ⟨fun _ _ h => h.2 _, True.intro⟩");
+    assert_ne!(proof, SIMD_PROOF);
+    let audit = |law: &str| {
+        let spec = SIMD_SPEC.replace("laws := []", &format!("laws := [{law}]"));
+        let mut golden = simd_golden(&spec);
+        golden["envelope_summary"]["law_heads"] =
+            json!([{ "head": "<non_const>", "target_const": "" }]);
+        verify(SIMD_LIB, &spec, &[("Proof", &proof)], &golden, &[]).1
+    };
+    let verified = audit(&of_claims);
+    assert_eq!(assert_verified_untainted(&verified).unwrap().status, "crate_verified");
+    let detail = "specification declaration Spec.specs describes other runs than the claim about \
+                  Captured.program: Trusted.MirSemantics.unwatchedRuns is not its \
+                  Trusted.MirSemantics.RunWatch";
+    assert_rejected(&audit(law), "proof_failed", None, detail).unwrap();
+}
+
 /// Rust permits the call in an `unsafe` block, whose author must know that the
 /// machine has AVX2. Nothing in this function shows it.
 #[test]

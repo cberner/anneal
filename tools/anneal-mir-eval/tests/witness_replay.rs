@@ -580,76 +580,33 @@ fn miri_witness_replay_confirms_probe_ub_and_contrasts_model_only() {
     let deref_rust_src = render_raw_u32_deref_harness(deref_ce);
 
     // --- Witness 5: Conservative `ModelOnlyUnreplayed`
-    //     (`ZeroOffsetDeadOrOobPtr`) ---
-    let zero_off_prog = Program {
-        scope: Scope::SelectedUnit {
-            roots: ["rust-path-v1::replay::zero_offset_dead".into()]
-                .into_iter()
-                .collect::<BTreeSet<_>>(),
-            instantiations: BTreeSet::new(),
-        },
-        entry_def_id: 0,
-        pointer_width_bits: 64,
-        mir_profile_version: 2,
-        overflow_checks: false,
-        bodies: vec![Body {
-            arg_count: 1,
-            is_unsafe: true,
-            target_feature: None,
-            identity: "rust-path-v1::replay::zero_offset_dead".into(),
-            local_tys: vec![const_u32_ptr.clone(), const_u32_ptr],
-            blocks: vec![
-                Block {
-                    statements: vec![],
-                    terminator: Terminator::CoreCall {
-                        op: CoreCallOp::PtrAdd { mutability: Mutability::Shared, pointee: U32_TY },
-                        args: vec![
-                            Operand::Copy { local: 1, projection: Vec::new() },
-                            Operand::Constant { ty: USIZE_TY, lit: ConstLit::Scalar { bits: 0 } },
-                        ],
-                        dst: Place { local: 0, projection: Vec::new() },
-                        target: Some(1),
-                        unwind: UnwindAction::Continue,
-                    },
-                    cleanup: false,
-                },
-                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
-            ],
-            ..Body::default()
-        }],
-        panic: PanicStrategy::Unwind,
-        has_local_panic_handler: true,
-        ..Program::default()
-    };
-    let dead_cm = CallerMemory {
-        allocations: vec![Allocation {
-            alloc_id: 2,
-            align_log2: 2,
-            mutability: Mutability::Shared,
-            bytes: vec![AllocByte::Init { byte: 0, prov: None }; 4],
-            live: false,
-        }],
-    };
-    let dead_ptr = Val::Ptr(PtrVal { alloc_id: Some(2), offset_bytes: 0, width: IntWidth::Isize });
-    let zero_off_trace = eval_body_with_caller_mem(
-        &zero_off_prog,
+    //     (`ZstNullRawPtrDeref`) ---
+    let mut null_unit_prog = deref_prog.clone();
+    let null_unit_body = &mut null_unit_prog.bodies[0];
+    null_unit_body.identity = "rust-path-v1::replay::deref_null_unit".into();
+    null_unit_body.local_tys =
+        vec![Ty::Unit, Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(Ty::Unit) }];
+    let null = Val::Ptr(PtrVal { alloc_id: None, offset_bytes: 0, width: IntWidth::Isize });
+    let null_unit_trace = eval_body_with_caller_mem(
+        &null_unit_prog,
         0,
-        std::slice::from_ref(&dead_ptr),
-        dead_cm.clone(),
+        std::slice::from_ref(&null),
+        CallerMemory::default(),
         32,
         &v2_cfg,
     );
-    match &zero_off_trace.outcome {
+    match &null_unit_trace.outcome {
         Outcome::Fault(f) => {
             assert_eq!(f.kind, FaultKind::Undefined);
-            assert_eq!(f.ub_class, Some(UbClass::ZeroOffsetDeadOrOobPtr));
+            assert_eq!(f.ub_class, Some(UbClass::ZstNullRawPtrDeref));
             assert_eq!(f.witness_class(), Some(WitnessClass::ModelOnlyUnreplayed));
         }
-        other => panic!("expected ZeroOffsetDeadOrOobPtr, got {other:?}"),
+        other => panic!("expected ZstNullRawPtrDeref, got {other:?}"),
     }
-    let zero_off_ce = Counterexample::from_trace(vec![dead_ptr], dead_cm, zero_off_trace);
+    let null_unit_ce =
+        Counterexample::from_trace(vec![null], CallerMemory::default(), null_unit_trace);
     assert!(matches!(
-        gate_witness_replay(&zero_off_ce, || panic!("model-only must not run replay gate")),
+        gate_witness_replay(&null_unit_ce, || panic!("model-only must not run replay gate")),
         ReplayVerdict::ModelOnlyUnreplayed { .. }
     ));
 
@@ -795,8 +752,8 @@ fn miri_witness_replay_confirms_probe_ub_and_contrasts_model_only() {
     assert_eq!(dr_ok_code, Some(0), "deref_ok failed under Miri:\n{dr_ok_err}");
 
     // 5. Empirical contrast under live Miri: zero-byte `p.add(0)` on a dead
-    //    stack pointer exits 0 under Miri (NOT UB), confirming why
-    //    `ZeroOffsetDeadOrOobPtr` is classified `ModelOnlyUnreplayed`.
+    //    stack pointer exits 0 under Miri (NOT UB), confirming why the
+    //    evaluator refuses it (`FaultKind::Unsupported`).
     let (dead_zero_code, dead_zero_err) = run_miri_snippet(
         &toolchain,
         work_dir.path(),

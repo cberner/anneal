@@ -23,6 +23,7 @@ mod struct_ids;
 mod target_layout;
 mod terminators;
 mod types;
+mod unsafe_lifetimes;
 mod x86;
 
 #[cfg(test)]

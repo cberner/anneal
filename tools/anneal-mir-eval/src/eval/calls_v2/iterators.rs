@@ -21,6 +21,7 @@ use crate::{
         heap_v2::{exec_heap_op_v2, place},
         slices_v2::{check_payload_valid, exec_slice_op_v2, load_receiver, take_front},
         store_indirect_tracked,
+        vec_ops_v2::panic_owning,
     },
     ir::{
         Body, CallVia, CoreCallOp, IntTy, IntWidth, Mutability, Operand, PanicStrategy, Program,
@@ -333,7 +334,7 @@ impl Adapter<'_> {
                     config.endian,
                     &[recv.clone(), param.clone()],
                     &[p.clone(), ptr(slot)],
-                    crate::memory::refs_fault,
+                    crate::memory::values_fault,
                 )?;
                 (CoreCallOp::VecReserve, (index.clone(), Val::usize_val(end.saturating_sub(start))))
             }
@@ -424,7 +425,9 @@ impl Adapter<'_> {
         let (_, mut moved, mem) = st.active_parts();
         let args = [(Ty::Int(IntTy::USIZE), Val::usize_val(n))];
         let vec = match exec_heap_op_v2(mem, &mut moved, &op, &args, self.dst_ty, config.endian)? {
-            CoreCallValue::Panicked(_) => {
+            CoreCallValue::Panicked(reason) => {
+                // The panic drops the iterator (`panicOwningV2`).
+                panic_owning(config.endian, ty, cursor, reason)?;
                 return st.eval_unwind_panic_v2(
                     program,
                     self.body,
@@ -675,7 +678,7 @@ impl Adapter<'_> {
             config.endian,
             &[recv.clone(), ty.as_ref().clone()],
             &[p.clone(), val.clone()],
-            crate::memory::refs_fault,
+            crate::memory::values_fault,
         )?;
         let Val::Tuple(fields) = &val else { return Err(mismatch()) };
         let [data, Val::Tuple(fs)] = fields.as_slice() else { return Err(mismatch()) };

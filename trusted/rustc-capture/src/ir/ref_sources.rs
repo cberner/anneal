@@ -28,9 +28,9 @@
 //! result with references from any other operation, and from the two ways by
 //! which `unsafe` code can give a shared reference a longer lifetime than the
 //! borrow checker knows of, which no check of the model sees (#142). One is a
-//! `transmute`. The other is a call through a function pointer, because the
-//! type of the pointer can come from a `transmute`, a cast of a raw pointer to
-//! it, or a constant. The model has no `transmute` to a `&mut`.
+//! `transmute`. The other is a call through a function pointer, because Tree
+//! Borrows lets a program read one through a raw pointer to another type. The
+//! model has no `transmute` to a `&mut`.
 
 use super::{
     BTreeSetOp, IteratorOp, Mutability, SliceOp, StructuralOp, Ty, VecOp,
@@ -123,6 +123,7 @@ impl CoreCallOp {
                 | VecOp::Clear
                 | VecOp::Truncate
                 | VecOp::Insert
+                | VecOp::PushDrop
                 | VecOp::ExtendVec => return None,
             },
             Self::Slice { op } => match op {

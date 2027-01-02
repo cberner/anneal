@@ -4251,7 +4251,7 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                      !spansPairwiseDisjoint
                        (if !tyHasDynV2 retTy then valueAccessSpans m retTy retVal
                         else valueAccessSpansWithVTables body.vtables m retTy retVal) then
-                   .fault .undefined
+                   .fault (returnFaultV2 body.vtables callerMem m retTy retVal)
                  else
                    .done (TerminalOut.returned
                      ⟨retVal,
@@ -4428,7 +4428,7 @@ theorem refValidInMem_self_aliasing_vec_box_correspondence_controls :
     refValidInMem selfBoxMem .shared (.box u64Ty)
         (.ptr ⟨some 1, 0, .isize⟩) = .error .undefined ∧
     refValidInMem nestedSelfVecMem .shared (.ref .mut (.vec u64Ty))
-        (.ptr ⟨some 2, 0, .isize⟩) = .error .undefined ∧
+        (.ptr ⟨some 2, 0, .isize⟩) = .error .unsupported ∧
     ptrValidInMemFromV2 selfVecMem true [] (.vec u64Ty)
         ⟨some 1, 0, .isize⟩ = .error .undefined ∧
     refValidInMem okVecMem .mut (.vec u64Ty)

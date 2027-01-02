@@ -12,8 +12,7 @@ set_option maxRecDepth 100000
 
 /-! The rules for stored references ask a few questions about a type, each with
 its own recursion over the types. Check for every type up to a certain depth, of
-every constructor, that a recursion misses nothing in an admitted type, and that
-no step gives the wrong fault because it does not ask. -/
+every constructor, that a recursion misses nothing in an admitted type. -/
 
 def u8 : MirTy := .int .i8 false
 def usize : MirTy := .int .isize false
@@ -46,16 +45,15 @@ noncomputable def iterators (t : MirTy) : List MirTy :=
       state [a, usize, usize]] ++ slices.flatMap fun b => [state [a, b], state [a, b, a]]
 
 /-- The innermost types, each with the least number of shapes around it that are
-admitted, and that are a struct which `CoerceShared` may copy. Those of the last
-line lead to a place that holds references. -/
-noncomputable def leaves : List (MirTy × Nat × Nat) :=
+admitted. Those of the last lines lead to a place that holds references. -/
+noncomputable def leaves : List (MirTy × Nat) :=
   let holder := MirTy.struct_ ⟨6, 8, 3, [0]⟩ [.ref .shared u8]
   let cow := enum 40 [0, 1] [[.ref .shared (.slice u8)], [.vec u8]]
-  [(.unit, 308, 47), (.bool, 329, 49), (u8, 331, 49), (usize, 355, 51), (.str, 22, 4),
-    (.slice u8, 43, 6), (.nonZero .i8 false, 290, 44), (.fnPtr 0, 264, 41), (.fmtFormatter, 4, 0),
-    (.dynTrait 0, 12, 0), (.opaqueBoxedError, 51, 34), (.recSelf 5, 28, 4), (cow, 15, 0),
-    (.ref .shared (.ref .mut u8), 43, 0), (.ref .shared holder, 47, 0), (.ref .mut holder, 47, 0),
-    (.ref .mut (.option (.ref .shared u8)), 47, 0)]
+  [(.unit, 308), (.bool, 329), (u8, 331), (usize, 355), (.str, 22), (.slice u8, 43),
+    (.nonZero .i8 false, 290), (.fnPtr 0, 264), (.fmtFormatter, 4), (.dynTrait 0, 12),
+    (.opaqueBoxedError, 51), (.recSelf 5, 28), (cow, 15), (.ref .shared (.ref .mut u8), 43),
+    (.ref .shared holder, 47), (.ref .mut holder, 47),
+    (.ref .mut (.option (.ref .shared u8)), 47)]
 
 /-- `t` and the types that a value of type `t` consists of, or owns. A type for
 which `whole` holds has no parts. -/
@@ -79,26 +77,9 @@ step that asks `valueOnlySequentialV2`, Tree Borrows hides them
 noncomputable def isHiddenEnum (t : MirTy) : Bool :=
   t matches .adtEnum _ _ && tyNeedsRefHolderV2 t
 
-/-- A payload enum with a reference to a key, which has a check of its own
-(`tyHasRefToHolderV2`). -/
+/-- A payload enum with a reference to a key. The references of these are read
+and checked as those of no other enum (`tyHasRefToHolderV2`). -/
 noncomputable def isKeyEnum (t : MirTy) : Bool := isBorrowedRangeEnum t || isByteCow t
-
-/-- What a step may find not valid without asking what it is: a value that
-`mem::replace` and `mem::swap` move, the state of an iterator, a key that a
-collection compares, and the value in a `Result`. -/
-noncomputable def isAdmittedAtAStep (t : MirTy) : Bool :=
-  isSizedNoRefV2Ty t || isOwnedDataTyV2 t ||
-    isSliceIteratorState t && isSupportedV2LocalTy t || isSupportedV2DataTy t ||
-    isSharedArrayRefTyV2 t || !tyHasRefToHolderV2 t
-
-/-- `t` with a shared reference for each `&mut` in a field: what `CoerceShared`
-may turn a struct `t` into. -/
-noncomputable def shared : Nat → MirTy → MirTy
-  | fuel + 1, .struct_ l fs => .struct_ l (fs.map (shared fuel))
-  | _, .ref .mut t => .ref .shared t
-  | _, t => t
-
-noncomputable def isCoerced (t : MirTy) : Bool := isCoerceSharedStructPairV2 t (shared 9 t)
 
 noncomputable def isRefToRef : MirTy → Bool
   | .ref _ (.ref _ _) => true
@@ -154,25 +135,22 @@ example :
     refersToNoBuffer (cow :: wraps cow) = true := by decide +kernel
 
 noncomputable def isRight (t : MirTy) : Bool :=
-  (isKeyEnum t || missesNothing tyHasRefToHolderV2 t) &&
-    missesNothing tyStoresRefsV2 t &&
+  (isKeyEnum t || missesNothing tyHasRefToHolderV2 t) && missesNothing tyLeadsToRefsV2 t &&
+    missesNothing tyHasRefLeafV2 t && missesNothing tyStoresRefsV2 t &&
     missesNothing tyNeedsRefHolderV2 t &&
     missesNothing valueOnlySequentialV2 t isHiddenEnum &&
     (!isIteratorTyV2 t || isIteratorReceiverV2 t || isRefHolderTyTb t) &&
-    (!isTbEnum t || !(parts (fun _ => false) 9 t).any isRefToRef) &&
-    (!isAdmittedAtAStep t || !tyFollowsStoredRefsV2 t) &&
-    (!isCoerced t || !(tyFollowsStoredRefsV2 t || tyFollowsStoredRefsV2 (shared 9 t)))
+    (!isTbEnum t || !(parts (fun _ => false) 9 t).any isRefToRef)
 
 /-- Whether each type around leaf `i` is right, also each iterator over it or
-over one shape around it, and enough of the types are admitted and copied. -/
+over one shape around it, and enough of the types are admitted. -/
 noncomputable def isCovered (i : Nat) : Bool :=
   match leaves.drop i with
   | [] => false
-  | (leaf, admitted, coerced) :: _ =>
+  | (leaf, admitted) :: _ =>
     let types := wraps leaf ++ (wraps leaf).flatMap wraps
     types.all isRight && ((leaf :: wraps leaf).flatMap iterators).all isRight &&
-      Nat.ble admitted (types.filter isSupportedV2LocalTy).length &&
-      Nat.ble coerced (types.filter isCoerced).length
+      Nat.ble admitted (types.filter isSupportedV2LocalTy).length
 
 -- One theorem for each leaf, which bounds the memory that the kernel needs.
 example : isCovered 0 = true := by decide +kernel

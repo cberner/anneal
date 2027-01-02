@@ -496,8 +496,12 @@ mod changed_variant_probes;
 mod collected_vec_probes;
 #[path = "differential_oracle/const_generic_adt_probes.rs"]
 mod const_generic_adt_probes;
+#[path = "differential_oracle/copied_elem_probes.rs"]
+mod copied_elem_probes;
 #[path = "differential_oracle/drop_cleanup_abort_probes.rs"]
 mod drop_cleanup_abort_probes;
+#[path = "differential_oracle/empty_span_probes.rs"]
+mod empty_span_probes;
 #[path = "differential_oracle/enum_uninhabited_overaligned_probes.rs"]
 mod enum_uninhabited_overaligned_probes;
 #[path = "differential_oracle/ffi_abi_call_probes.rs"]
@@ -508,14 +512,14 @@ mod float_neg_and_cmp_probes;
 mod float_scalar_probes;
 #[path = "differential_oracle/fmt_write_str_probes.rs"]
 mod fmt_write_str_probes;
-#[path = "differential_oracle/generic_call_probes.rs"]
-mod generic_call_probes;
-#[path = "differential_oracle/fndef_fnptr_probes.rs"]
-mod fndef_fnptr_probes;
 #[path = "differential_oracle/fn_address_tb_probes.rs"]
 mod fn_address_tb_probes;
+#[path = "differential_oracle/fndef_fnptr_probes.rs"]
+mod fndef_fnptr_probes;
 #[path = "differential_oracle/fnptr_indirect_call_probes.rs"]
 mod fnptr_indirect_call_probes;
+#[path = "differential_oracle/generic_call_probes.rs"]
+mod generic_call_probes;
 #[path = "differential_oracle/int_from_probes.rs"]
 mod int_from_probes;
 #[path = "differential_oracle/int_try_from_probes.rs"]
@@ -548,6 +552,8 @@ mod page_builder_probes;
 mod page_index_probes;
 #[path = "differential_oracle/panic_fmt_abort_probes.rs"]
 mod panic_fmt_abort_probes;
+#[path = "differential_oracle/place_mention_probes.rs"]
+mod place_mention_probes;
 #[path = "differential_oracle/prov_scalar_and_ptr_splice_probes.rs"]
 mod prov_scalar_and_ptr_splice_probes;
 #[path = "differential_oracle/ptr_arith_probes.rs"]
@@ -568,10 +574,10 @@ mod raw_slice_len_and_wide_ptr_cast_probes;
 mod raw_str_ptr_probes;
 #[path = "differential_oracle/ref_int_ord_cmp_probes.rs"]
 mod ref_int_ord_cmp_probes;
-#[path = "differential_oracle/runtime_checks_and_noop_stmts_probes.rs"]
-mod runtime_checks_and_noop_stmts_probes;
 #[path = "differential_oracle/run_end_tb_probes.rs"]
 mod run_end_tb_probes;
+#[path = "differential_oracle/runtime_checks_and_noop_stmts_probes.rs"]
+mod runtime_checks_and_noop_stmts_probes;
 #[path = "differential_oracle/rvalues_v2_widening_litmus.rs"]
 mod rvalues_v2_widening_litmus;
 #[path = "differential_oracle/set_discriminant_probes.rs"]

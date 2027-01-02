@@ -217,6 +217,20 @@ theorem refute_alloc_rec_drop_vec_elems :
       (.tuple [.scalar ⟨.i8, false, 0⟩, .vec ⟨some 8, 0, .isize⟩ 1 1])) 8 9 =
       .ok (some false, some false) := rfl
 
+/-- Guard `alloc_copied_data_no_handle`: a copy of the bytes of a `Vec`, a
+`Box`, or a boxed error would own the same buffer, so it is no copy.
+`Option<u8>` and a pair with one are data, as `u8` is. -/
+theorem refute_alloc_copied_data :
+    isCopiedDataTyV2 (.vec (.int .i8 false)) = false ∧
+    isCopiedDataTyV2 (.option (.box .bool)) = false ∧
+    isCopiedDataTyV2 (.struct_ ⟨1, 16, 3, [0]⟩ [.opaqueBoxedError]) = false ∧
+    isCopiedDataTyV2 (.ref .shared (.int .i8 false)) = false ∧
+    isCopiedDataTyV2 (.int .i8 false) = true ∧
+    isCopiedDataTyV2 (.option (.int .i8 false)) = true ∧
+    isCopiedDataTyV2 (.struct_ ⟨1, 3, 0, [0, 1]⟩
+      [.int .i8 false, .option (.int .i8 false)]) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Guard `alloc_resize_data_only`: `Vec::resize` on `Box` elements would copy
 an owned handle, so it is `.unsupported` before any memory access. -/
 theorem refute_alloc_resize_data_only :
@@ -807,7 +821,8 @@ theorem refute_page_bound_key_roots :
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Check the key as well as the Bound. For a slice, a separate exclusive
-loan may use bytes after the key. A shared Vec reaches its spare capacity. -/
+loan may use bytes after the key. A shared Vec reaches its spare capacity.
+A key that leaves its allocation is behind a reference, so it has no verdict. -/
 theorem refute_page_bound_key_spans :
     let slot := Val.ptr (pagePtr 1)
     let arg := keyBound slice 24
@@ -822,7 +837,7 @@ theorem refute_page_bound_key_spans :
     spanDisjointWith (true, 2, 1, 1) vs = false ∧
     spanDisjointWith (true, 3, 0, 1) vs = false ∧
     refValidInMem (keyMemory arg borrowed) .shared arg slot = .ok () ∧
-    refValidInMem (keyMemory arg bad) .shared arg slot = .error .undefined ∧
+    refValidInMem (keyMemory arg bad) .shared arg slot = .error .unsupported ∧
     refValidInMem (keyMemory vecArg vecKey) .shared vecArg slot = .ok () :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
@@ -978,7 +993,9 @@ private noncomputable def loanMemory (elem : MirTy) (v : Val) (n : UInt64) :
 
 /-- The existing pair may share both inputs with the new element.
 Neither the mutable header nor an expired allocation can be borrowed
-by the incoming value. A Cow can transfer an independent owner. -/
+by the incoming value. A Cow can transfer an independent owner. The Vec holds
+references, so the model has no verdict when one of the loans is stale
+(`refsFaultV2`). -/
 theorem refute_m2_push_loans :
     let good := loans (pagePtr 2)
     let m := loanMemory loanPair good 1
@@ -986,14 +1003,14 @@ theorem refute_m2_push_loans :
     let transfer := fun n => evalVecPushOutcome
       (loanMemory pageCow borrowed n) pageCow (pagePtr 3) owned
     (match call good with | .ok .unit _ => true | _ => false) = true ∧
-    call (loans (pagePtr 8)) = .fault .undefined ∧
-    call (loans (pagePtr 3)) = .fault .undefined ∧
+    call (loans (pagePtr 8)) = .fault .unsupported ∧
+    call (loans (pagePtr 3)) = .fault .unsupported ∧
     (match transfer 0 with | .ok .unit _ => true | _ => false) = true ∧
-    transfer 1 = .fault .undefined :=
+    transfer 1 = .fault .unsupported :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Bounded indexing uses the stride of a pair. Validate both loans
-of the source even for an empty result. -/
+of the source even for an empty result. A stale one has no verdict. -/
 theorem refute_m2_pair_range :
     let mem := fun i => loanMemory loanPair (loans (pagePtr i)) 1
     let arg := (MirTy.ref .shared (.vec loanPair), Val.ptr (pagePtr 3))
@@ -1002,7 +1019,7 @@ theorem refute_m2_pair_range :
     get 2 0 1 = some (.ok (.slicePtr (pagePtr 1) 1) (mem 2)) ∧
     get 2 1 1 = some (.ok (.slicePtr ⟨some 1, 32, .isize⟩ 0) (mem 2)) ∧
     get 2 1 0 = some .panicked ∧ get 2 0 2 = some .panicked ∧
-    get 8 0 0 = some (.fault .undefined) :=
+    get 8 0 0 = some (.fault .unsupported) :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 theorem refute_m2_constructor_reserve :
@@ -1184,5 +1201,35 @@ theorem refute_cursor_index_queue :
     call .vecClearWord .bool = .error .unsupported ∧
     call .vecTakeWord .unit = .error .unsupported :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `vec_panic_owned_value`: a call that panics while it owns a `Vec<u8>`
+with a buffer is refused, since the model would leave the buffer allocated. -/
+theorem refute_vec_panic_owned_value :
+    let byte := MirTy.int .i8 false
+    panicOwningV2 (.vec byte) (.vec ⟨some 4, 0, .isize⟩ 1 1) =
+        .fault .unsupported ∧
+      panicOwningV2 (.vec byte) (.vec ⟨none, 1, .isize⟩ 0 0) = .panicked ∧
+      panicOwningV2 byte (.scalar ⟨.i8, false, 5⟩) = .panicked :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `vec_push_owned_value`: when `Vec::push` cannot grow the buffer, it
+panics and drops the value. So it has no verdict if the value owns a buffer. The
+smallest full buffer with such values has 16 KiB, which is too much to run here
+(the evaluator has a test for it). -/
+theorem refute_vec_push_owned_value {m : MemoryState} {elem : MirTy} {p : PtrVal}
+    {v : Val} {old : VecModel} {lay : LayoutData} {bytes : List AllocByte}
+    (valid : checkValV2 v elem = true)
+    (loans : pushLoansOkV2 m elem p v = true)
+    (read : readVecFromRef m true elem p = .ok old)
+    (layout : layoutOfTyV2 elem = some lay)
+    (encoded : encodeValV2 profileV2TargetEndian elem v = .ok bytes)
+    (full : ensureVecCapacityOutcome m lay old (old.len.toNat + 1) = none)
+    (owner : panicOwningV2 elem v = .fault .unsupported) :
+    evalVecPushOutcome m elem p v = .fault .unsupported := by
+  unfold evalVecPushOutcome
+  rw [valid, loans, read, layout, encoded]
+  dsimp only
+  rw [full]
+  exact owner
 
 end GuardMutation

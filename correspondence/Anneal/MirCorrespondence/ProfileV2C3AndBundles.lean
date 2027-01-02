@@ -510,11 +510,11 @@ rules out `BiFaultEquivV2On ProfileV2ExtendedDomain encodeProg`, leaving
 theorem profileV2ExtendedDomain_not_biFaultEquiv :
     ¬ BiFaultEquivV2On ProfileV2ExtendedDomain encodeProg := by
   intro h_bi
-  let ⟨h_ub, _, _, _, h_no_rub⟩ := conservative_edge1_zero_offset_oob_separation
-  let ⟨ms, h_rub⟩ :=
-    (h_bi.ub_iff progV2Edge1ZeroOffsetOob queryV2Edge1ZeroOffsetOob
-      (Or.inr (Or.inl ⟨rfl, rfl⟩))).1 h_ub
-  exact h_no_rub ms h_rub
+  let ⟨h_f, _, _, _, h_no_rf⟩ := conservative_edge1_zero_offset_oob_separation
+  let ⟨ms, h_rf⟩ :=
+    (h_bi.unsupported_iff progV2Edge1ZeroOffsetOob queryV2Edge1ZeroOffsetOob
+      (Or.inr (Or.inl ⟨rfl, rfl⟩))).1 h_f
+  exact h_no_rf ms h_rf
 
 /-! ## Section 3: Panic-Abort Caller-Memory Regression Witness -/
 

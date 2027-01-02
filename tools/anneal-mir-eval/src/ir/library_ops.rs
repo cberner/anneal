@@ -41,6 +41,7 @@ pub enum VecOp {
     Truncate,
     Pop,
     Insert,
+    PushDrop,
     Remove,
     SwapRemove,
     ExtendVec,

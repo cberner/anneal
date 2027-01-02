@@ -64,8 +64,7 @@ mod tests;
 /// evaluates separately for each set of arguments: it has a body, and it or its
 /// impl or trait has a type or const parameter. Such a parameter includes the
 /// `Self` of a trait. Lifetimes do not count, because they select no code. A
-/// closure has the parameters of the function around it. Outside the default
-/// profile no closure counts, and capture refuses one in a generic function.
+/// closure has the parameters of the function around it.
 pub(in crate::capture) fn is_generic_item(
     tcx: TyCtxt<'_>,
     def: LocalDefId,
@@ -73,9 +72,6 @@ pub(in crate::capture) fn is_generic_item(
     has_body: bool,
 ) -> bool {
     if kind == DefKind::Closure {
-        if ir::AliasingMode::current() != ir::AliasingMode::NoAliasingV2 {
-            return false;
-        }
         let function = tcx.typeck_root_def_id_local(def);
         let kind = tcx.def_kind(function);
         return callable(kind) && is_generic_item(tcx, function, kind, has_body);
@@ -832,10 +828,51 @@ fn pointees_of_inherited_const(
             && let Some(args) = inherited_args(tcx, impl_def, trait_ref, def.to_def_id())
         {
             let constant = mir::UnevaluatedConst::new(def.to_def_id(), args);
-            found.extend(pointees_of_const(tcx, constant)?);
+            let pointees = pointees_of_const(tcx, constant)?;
+            for &instance in &pointees {
+                check_lifetimes(tcx, constant, instance)?;
+            }
+            found.extend(pointees);
         }
     }
     Ok(found)
+}
+
+/// Checks that whoever reads `constant` and calls `instance`, to which it
+/// points, knows all that the function takes for granted about lifetimes (see
+/// `extract::fn_ptrs`). Capture does this for the other constants where it
+/// checks their values.
+fn check_lifetimes<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    constant: mir::UnevaluatedConst<'tcx>,
+    instance: ty::Instance<'tcx>,
+) -> extract::Result<()> {
+    let env = TypingEnv::fully_monomorphized();
+    let in_context = |reason: String| {
+        let path = extract::canonical_def_path(tcx, constant.def);
+        format!("the constant `{path}` is unsupported: {reason}")
+    };
+    let ty = tcx.type_of(constant.def).instantiate(tcx, constant.args);
+    let ty = tcx
+        .try_normalize_erasing_regions(env, ty)
+        .map_err(|_| in_context("its type does not normalize".into()))?;
+    if let ty::InstanceKind::Item(def) = instance.def
+        && !tcx.is_closure_like(def)
+    {
+        if ty.is_fn_ptr() {
+            let constant = mir::Const::Unevaluated(constant, ty);
+            return extract::refuse_constant_of_other_sig(tcx, env, instance, constant)
+                .map_err(in_context);
+        }
+        let sig = tcx.fn_sig(def).instantiate(tcx, instance.args).skip_norm_wip();
+        if !extract::has_lifetime_to_choose(tcx, sig) {
+            return Ok(());
+        }
+    }
+    Err(in_context(format!(
+        "its type `{ty}` may promise other lifetimes than the function `{instance}` to which it \
+         points"
+    )))
 }
 
 /// The functions that `value` points to, directly or through other memory.

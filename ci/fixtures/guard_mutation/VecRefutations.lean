@@ -374,16 +374,37 @@ theorem refute_vec_mem_take_dest_type :
 
 /-! ## Panics -/
 
-/-- Guard `vec_panic_owned_value`: when `Vec::insert` panics while it owns a
+/-- Guard `vec_insert_owned_value`: when `Vec::insert` panics while it owns a
 `Vec<u8>` with a buffer (allocation `4`), it is refused, since the model would
 leave the buffer allocated. -/
-theorem refute_vec_panic_owned_value :
+theorem refute_vec_insert_owned_value :
     vrFault (execVecOpOutcome
       { nextAllocId := 5, allocations := vsBuf 4 [vsB 9] ::
           [vsVecHandle 1 2 1 1, vsVecHandle 2 3 1 1, vsBuf 3 [vsB 7]] } .insert
       [(.ref .mut (.vec vsVecU8Ty), .ptr (vsPtr 1)), vsUsize 2,
         (vsVecU8Ty, .vec (vsPtr 4) 1 1)] .unit) = some .unsupported :=
   rfl
+
+/-- A `Vec<()>` with `len` elements in allocation `1`. -/
+noncomputable def vrUnitsMem (len : UInt8) : MemoryState :=
+  vsMem [{ vsVecHandle 1 2 0 0 with
+    bytes := List.replicate 8 (vsB 0) ++ (vsB 1 :: List.replicate 7 (vsB 0)) ++
+      List.replicate 8 (vsB len) }]
+
+/-- Guard `vec_push_drop_overflow`: a `Vec` with `usize::MAX` values of size
+zero is full. `.pushDrop` has no verdict then, and is the same as `push`
+otherwise. -/
+theorem refute_vec_push_drop_overflow :
+    let args := [(.ref .mut (.vec .unit), .ptr (vsPtr 1)), (.unit, .unit)]
+    vrPanics (evalVecPushOutcome (vrUnitsMem 255) .unit (vsPtr 1) .unit) = true ∧
+      vrFault (execVecOpOutcome (vrUnitsMem 255) .pushDrop args .unit) =
+        some .unsupported ∧
+      (match execVecOpOutcome (vrUnitsMem 0) .pushDrop args .unit with
+        | .ok .unit m => (match readVecFromRef m false .unit (vsPtr 1) with
+          | .ok v => Nat.beq v.len.toNat 1
+          | .error _ => false)
+        | _ => false) = true :=
+  ⟨rfl, rfl, rfl⟩
 
 /-! ## Operand Types -/
 
@@ -393,6 +414,27 @@ theorem refute_vec_insert_value_type :
       [vsVecMut, vsUsize 1, (.int .i8 true, vsU8 5)] .unit) =
       some .unsupported :=
   rfl
+
+/-- Guard `vec_push_drop_value_type`: the pushed value has the element type. -/
+theorem refute_vec_push_drop_value_type :
+    vrFault (execVecOpOutcome vsVecMem .pushDrop
+      [vsVecMut, (.int .i8 true, vsU8 5)] .unit) = some .unsupported :=
+  rfl
+
+/-- Guard `vec_push_drop_path_elem`: a path element is moved by an operation of
+its own, which checks the operand. -/
+theorem refute_vec_push_drop_path_elem :
+    let elem := MirTy.struct_ ⟨5, 24, 3, [0, 16]⟩
+      [.opaqueHandle ⟨4, 16, 3, []⟩, .int .isize false]
+    let path := Val.tuple
+      [.bytes (List.replicate 16 (vsB 7)), .scalar ⟨.isize, false, 0⟩]
+    let m := vsMem [vsVecHandle 1 2 1 0,
+      { vsBuf 2 (List.replicate 24 .uninit) with alignLog2 := 3 }]
+    vrFault (evalVecPushDropOutcome m elem (vsPtr 1) path) = none ∧
+      vrFault (execVecOpOutcome m .pushDrop
+        [(.ref .mut (.vec elem), .ptr (vsPtr 1)), (elem, path)] .unit) =
+        some .unsupported :=
+  ⟨rfl, rfl⟩
 
 /-- Guard `vec_remove_dest_type`: the removed element has the element type. -/
 theorem refute_vec_remove_dest_type :

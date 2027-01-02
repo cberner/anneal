@@ -23,6 +23,7 @@ mod collections;
 mod drops;
 mod expand;
 mod faulting;
+mod fn_ptrs;
 mod generics;
 mod places;
 mod report;
@@ -65,6 +66,7 @@ pub(crate) use generics::{
 pub(crate) use calls::{PanicSequence, PanicStep, compute_panic_format_erasure};
 pub(crate) use collections::btree_set_elem;
 pub(crate) use drops::{UnwindMode, validate_dead_cleanup_blocks};
+pub(crate) use fn_ptrs::{has_lifetime_to_choose, refuse_constant_of_other_sig};
 pub(crate) use types::{
     enter_stub_scope, has_lease_drop_contract, has_snapshot_contract, ty_nested, with_aliasing_mode,
 };
@@ -355,8 +357,8 @@ pub(crate) struct ExtractedBody<'tcx> {
     identity: String,
     is_external: bool,
     abi: ir::AbiKind,
-    /// The functions and closures of the crate that this body calls, and the
-    /// closures that it returns.
+    /// The functions and closures of the crate that this body calls, and those
+    /// that it returns.
     local_callees: Vec<LocalDefId>,
     /// The distinct generic-function instances this body calls, indexed by
     /// [`RawTerminator::InstanceCall::slot`] and [`CalleeRef::Instance`].
@@ -1479,10 +1481,10 @@ fn body_inner_in_mode<'tcx>(
             callees.insert(item_identity(tcx, callee.to_def_id()));
         }
     }
-    // Whoever gets a closure from this body can call it, although no captured
-    // body may do so. A closure cannot be selected by name, so its body belongs
-    // to the function that returns it.
-    for callee in closures::held_closures(tcx, body.return_ty())? {
+    // Whoever gets a closure or a function item from this body can call it,
+    // although no captured body may do so. So what it runs belongs to the
+    // function that returns it: otherwise the claim would not name it.
+    for callee in closures::held_callables(tcx, typing_env, body.return_ty())? {
         match callee {
             LocalCallTarget::Def(callee) => {
                 if seen_callees.insert(callee.local_def_index.as_u32()) {

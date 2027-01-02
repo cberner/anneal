@@ -386,6 +386,20 @@ theorem writeBytes_find_none {m m' : MemoryState} {wp : MemPlace} {wal : Nat}
     let ⟨a, hF, _⟩ := writeBytes_alloc_meta hW hF'
     rw [hNone] at hF; cases hF
 
+/-- The fault of a rejected pointer depends only on the lifetime and the length
+of the allocation. -/
+theorem spanFaultV2_congr {a b : Allocation} (hLive : a.live = b.live)
+    (hLen : a.bytes.length = b.bytes.length) (offset size : Nat) :
+    spanFaultV2 (some a) offset size = spanFaultV2 (some b) offset size := by
+  have h : isStaleEmptySpanV2 (some a) offset size =
+      isStaleEmptySpanV2 (some b) offset size := by
+    change (Nat.beq size 0 &&
+      (!a.live || !Nat.ble (offset + 0) a.bytes.length)) = _
+    rw [hLive, hLen]
+    rfl
+  unfold spanFaultV2
+  rw [h]
+
 /-- `ptrAddInMem` is invariant across any successful `writeBytes`. -/
 theorem ptrAddInMem_writeBytes {m m' : MemoryState} {wp : MemPlace} {wal : Nat}
     {wbs : List AllocByte} {elemSize : Nat} {p : PtrVal} {count : Nat}
@@ -413,10 +427,11 @@ theorem ptrAddInMem_writeBytes {m m' : MemoryState} {wp : MemPlace} {wal : Nat}
             else Except.error FaultKind.undefined
           | some aid =>
             match findAllocation aid m'.allocations with
-            | none => Except.error FaultKind.undefined
+            | none => Except.error (spanFaultV2 none p.offsetBytes.toNat (count * elemSize))
             | some a =>
               if !a.live || !Nat.ble (p.offsetBytes.toNat + count * elemSize) a.bytes.length then
-                Except.error FaultKind.undefined
+                Except.error
+                  (spanFaultV2 (some a) p.offsetBytes.toNat (count * elemSize))
               else
                 Except.ok { p with offsetBytes := UInt64.ofNat (p.offsetBytes.toNat + count * elemSize) }) =
       (if (!Nat.blt (count * elemSize) isizeMaxBytes) = true then
@@ -428,10 +443,11 @@ theorem ptrAddInMem_writeBytes {m m' : MemoryState} {wp : MemPlace} {wal : Nat}
             else Except.error FaultKind.undefined
           | some aid =>
             match findAllocation aid m.allocations with
-            | none => Except.error FaultKind.undefined
+            | none => Except.error (spanFaultV2 none p.offsetBytes.toNat (count * elemSize))
             | some a =>
               if !a.live || !Nat.ble (p.offsetBytes.toNat + count * elemSize) a.bytes.length then
-                Except.error FaultKind.undefined
+                Except.error
+                  (spanFaultV2 (some a) p.offsetBytes.toNat (count * elemSize))
               else
                 Except.ok { p with offsetBytes := UInt64.ofNat (p.offsetBytes.toNat + count * elemSize) })
     cases Nat.blt (count * elemSize) isizeMaxBytes with
@@ -454,7 +470,7 @@ theorem ptrAddInMem_writeBytes {m m' : MemoryState} {wp : MemPlace} {wal : Nat}
           rw [← hAwId]
           rw [hFw', hFindM']
           dsimp only
-          rw [hAw'Len]
+          rw [hAw'Len, spanFaultV2_congr (a := aw') (b := aw) rfl hAw'Len]
         | false =>
           have hNe : wp.allocId ≠ aid := fun h => by
             subst h; rw [Nat.beq_refl] at hEq; cases hEq

@@ -218,7 +218,7 @@ theorem setup (span : Span bs 0 n) :
   have make : execCoreCallOpWithMemOutcome m .sliceIter [(.ref .mut (.slice U), view 0 n)]
       cTy = .ok (cur 0 n) m := by
     change (if !checkValV2 (cur 0 n) cTy || !tryPayloadValidV2 m cTy (cur 0 n)
-      then CoreCallOutcome.fault .undefined else .ok (cur 0 n) m) = _
+      then CoreCallOutcome.fault _ else .ok (cur 0 n) m) = _
     rw [plain]; rfl
   have ref : refsValidInMem m eTy (enumCur 0 n 0) = true :=
     (bool_and_iff _ _).mpr ⟨span.refAt 1 rfl .mut, rfl⟩
@@ -227,12 +227,12 @@ theorem setup (span : Span bs 0 n) :
   have enum : execCoreCallOpWithMemOutcome m .sliceEnumerate [(cTy, cur 0 n)] eTy =
       .ok (enumCur 0 n 0) m := by
     change (if !checkValV2 (enumCur 0 n 0) eTy || !tryPayloadValidV2 m eTy (enumCur 0 n 0)
-      then CoreCallOutcome.fault .undefined else .ok (enumCur 0 n 0) m) = _
+      then CoreCallOutcome.fault _ else .ok (enumCur 0 n 0) m) = _
     rw [valid]; rfl
   have into : execCoreCallOpWithMemOutcome m .sliceIntoIter [(eTy, enumCur 0 n 0)] eTy =
       .ok (enumCur 0 n 0) m := by
     change (if !tryPayloadValidV2 m eTy (enumCur 0 n 0)
-      then CoreCallOutcome.fault .undefined else .ok (enumCur 0 n 0) m) = _
+      then CoreCallOutcome.fault _ else .ok (enumCur 0 n 0) m) = _
     rw [valid]; rfl
   let e := entry bs n
   refine .step (s' := e 0 1 un .dead .dead .dead .dead) rfl ?_
@@ -259,7 +259,7 @@ theorem setup (span : Span bs 0 n) :
     refine evalStepV2_assign_local (body := eBody) (l1 := l) (m1 := m)
       (v := enumCur 0 n 0) rfl rfl rfl rfl ?_ rfl
     change (if !refsValidInMem m eTy (enumCur 0 n 0)
-      then Except.error FaultKind.undefined else .ok (enumCur 0 n 0, l, m)) = _
+      then Except.error _ else .ok (enumCur 0 n 0, l, m)) = _
     rw [ref]; rfl
   let pre (i : Nat) (a b c d : LocalSlot) :=
     st bs 4 i [unit, arg n, un, .dead, .dead, .dead, y, unit,
@@ -451,7 +451,7 @@ theorem setup (span : Span bs 0 n) :
   have make : execCoreCallOpWithMemOutcome m .sliceIter [(.ref .shared (.slice U), view 0 n)]
       aTy = .ok (cur 0 n) m := by
     change (if !checkValV2 (cur 0 n) aTy || !tryPayloadValidV2 m aTy (cur 0 n)
-      then CoreCallOutcome.fault .undefined else .ok (cur 0 n) m) = _
+      then CoreCallOutcome.fault _ else .ok (cur 0 n) m) = _
     rw [plain]; rfl
   have ref : refsValidInMem m bTy (enumCur 0 n 0) = true :=
     (bool_and_iff _ _).mpr ⟨span.refAt 1 rfl .shared, rfl⟩
@@ -460,12 +460,12 @@ theorem setup (span : Span bs 0 n) :
   have enum : execCoreCallOpWithMemOutcome m .sliceEnumerate [(aTy, cur 0 n)] bTy =
       .ok (enumCur 0 n 0) m := by
     change (if !checkValV2 (enumCur 0 n 0) bTy || !tryPayloadValidV2 m bTy (enumCur 0 n 0)
-      then CoreCallOutcome.fault .undefined else .ok (enumCur 0 n 0) m) = _
+      then CoreCallOutcome.fault _ else .ok (enumCur 0 n 0) m) = _
     rw [valid]; rfl
   have into : execCoreCallOpWithMemOutcome m .sliceIntoIter [(bTy, enumCur 0 n 0)] bTy =
       .ok (enumCur 0 n 0) m := by
     change (if !tryPayloadValidV2 m bTy (enumCur 0 n 0)
-      then CoreCallOutcome.fault .undefined else .ok (enumCur 0 n 0) m) = _
+      then CoreCallOutcome.fault _ else .ok (enumCur 0 n 0) m) = _
     rw [valid]; rfl
   let e := entry bs n
   refine .step (s' := e 0 1 un .dead .dead .dead .dead .dead .dead) rfl ?_
@@ -495,7 +495,7 @@ theorem setup (span : Span bs 0 n) :
     refine evalStepV2_assign_local (body := bBody) (l1 := l) (m1 := m)
       (v := enumCur 0 n 0) rfl rfl rfl rfl ?_ rfl
     change (if !refsValidInMem m bTy (enumCur 0 n 0)
-      then Except.error FaultKind.undefined else .ok (enumCur 0 n 0, l, m)) = _
+      then Except.error _ else .ok (enumCur 0 n 0, l, m)) = _
     rw [ref]; rfl
   let pre (i : Nat) (a b c d : LocalSlot) :=
     st bs 4 i [un, arg n, acc zero, unit, un, .dead, .dead, .dead, y, unit,

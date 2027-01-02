@@ -296,7 +296,7 @@ theorem unwrap (m : MemoryState) (x : W) :
     execCoreCallOpWithMemOutcome m (.resultUnwrap arrTy Captured.ty_0)
       [(rt, ok x)] arrTy = .ok (arr x) m := by
   change (if !checkValV2 (arr x) arrTy || !refsValidInMem m arrTy (arr x)
-    then CoreCallOutcome.fault .undefined else .ok (arr x) m) = _
+    then CoreCallOutcome.fault _ else .ok (arr x) m) = _
   rw [checkArray]
   rfl
 

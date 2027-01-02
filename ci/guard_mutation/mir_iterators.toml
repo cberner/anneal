@@ -255,8 +255,7 @@ guard_id = "iterator_make_fault"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
 description = "makeSliceIterator has the fault of the slice that is not valid"
-anchor = '''
-      .fault (iteratorFaultV2 dstTy)'''
+anchor = "      .fault (iteratorFaultV2 m dstTy v)"
 replacement = '''
       .fault .undefined'''
 fixture_module = "IteratorRefutations"
@@ -269,8 +268,7 @@ guard_id = "iterator_into_iter_fault"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
 description = "the into_iter of a slice iterator has the fault of the slice that is not valid"
-anchor = '''
-    else if !tryPayloadValidV2 m t v then .fault (iteratorFaultV2 t)'''
+anchor = "    else if !tryPayloadValidV2 m t v then .fault (iteratorFaultV2 m t v)"
 replacement = '''
     else if !tryPayloadValidV2 m t v then .fault .undefined'''
 fixture_module = "IteratorRefutations"
@@ -283,7 +281,7 @@ guard_id = "iterator_next_fault"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
 description = "sliceNextValue has the fault of the iterator's type"
-anchor = "    .error (iteratorFaultV2 ty)"
+anchor = "    .error (iteratorFaultV2 m ty v)"
 replacement = "    .error .undefined"
 fixture_module = "IteratorRefutations"
 theorem_name = "refute_iterator_fault"
@@ -295,8 +293,12 @@ guard_id = "iterator_fault_scalars"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "iteratorFaultV2 is undefined behavior for an iterator over scalars"
-anchor = "  if isScalarIteratorState ty then .undefined else .unsupported"
-replacement = "  if isScalarIteratorState ty then .unsupported else .unsupported"
+anchor = '''
+  if isScalarIteratorState ty then valuesFaultV2 [] m [ty] [v]
+  else .unsupported'''
+replacement = '''
+  if isScalarIteratorState ty then .unsupported
+  else .unsupported'''
 fixture_module = "IteratorRefutations"
 theorem_name = "refute_iterator_fault"
 sanity_module = "CoreContractsSanity"
@@ -307,8 +309,12 @@ guard_id = "iterator_fault_items"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "iteratorFaultV2 has no verdict about an iterator over other items"
-anchor = "  if isScalarIteratorState ty then .undefined else .unsupported"
-replacement = "  if isScalarIteratorState ty then .undefined else .undefined"
+anchor = '''
+  if isScalarIteratorState ty then valuesFaultV2 [] m [ty] [v]
+  else .unsupported'''
+replacement = '''
+  if isScalarIteratorState ty then valuesFaultV2 [] m [ty] [v]
+  else .undefined'''
 fixture_module = "IteratorRefutations"
 theorem_name = "refute_iterator_fault"
 sanity_module = "CoreContractsSanity"

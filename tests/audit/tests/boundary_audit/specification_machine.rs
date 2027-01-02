@@ -27,9 +27,13 @@ inductive CaptureTarget where
   | x86_64UnknownLinuxGnu
   | aarch64BeUnknownLinuxGnu
   | armv7UnknownLinuxGnueabihf
+structure Body where
+  arity : Nat
 structure Program where
   id : BitVec 8
   target : CaptureTarget
+  hasRawPtr : Bool
+  main : Body
 class TargetLayoutProfile where
   ptrBytes : Nat
 def lp64Layout : TargetLayoutProfile := ⟨8⟩
@@ -69,7 +73,45 @@ def UnitTheoremV2 (c : CrateV2) : Prop :=
 attribute [instance] littleEndian
 attribute [instance] lp64Layout
 def loadsOnDefaultMachine (p : Program) : Prop := loads p.id p.id
+class RunWatch where
+  watched : Bool
+def unwatchedRuns : RunWatch := ⟨false⟩
+def watchedRuns : RunWatch := ⟨true⟩
+def kept [runs : RunWatch] (p : Program) : Prop :=
+  match runs with
+  | ⟨true⟩ => p.id = p.id
+  | ⟨false⟩ => p.target = p.target
+attribute [instance] unwatchedRuns
+def keptByDefault (p : Program) : Prop := kept p
+def keptOf [RunWatch] (c : CrateV2) : Prop := kept c.program
+def keptBody [runs : RunWatch] (b : Body) : Prop :=
+  match runs.watched with
+  | true => b = b
+  | false => True
+structure Model where
+  kept : Program → Prop
+def model [RunWatch] : Model := ⟨kept⟩
+def mayBreakRefsTb [tp : TargetLayoutProfile] (p : Program) : Bool :=
+  p.hasRawPtr && Nat.ble 1 tp.ptrBytes
+def runsOfTb [TargetLayoutProfile] (p : Program) : RunWatch :=
+  match mayBreakRefsTb p with
+  | false => unwatchedRuns
+  | true => watchedRuns
 end Trusted.MirSemantics
+namespace Trusted.Framework
+open Trusted.MirAst Trusted.MirSemantics
+def ofRunsTb (p : Program) (claim : RunWatch → Prop) : Prop :=
+  match mayBreakRefsTb p with
+  | false => claim unwatchedRuns
+  | true => claim watchedRuns
+def wellFormedRunsTb (p : Program) (claim : RunWatch → Prop) : Prop :=
+  match mayBreakRefsTb p with
+  | false => claim unwatchedRuns
+  | true => claim watchedRuns ∧ claim watchedRuns
+def claims (p : Program) : Prop :=
+  ofRunsTb p (fun runs => @kept runs p) ∧
+    wellFormedRunsTb p (fun runs => @kept runs p)
+end Trusted.Framework
 ";
 
 /// Audit a proof of the claim about a program for `target` with the
@@ -80,6 +122,11 @@ fn audit(target: &str, spec: &str) -> Result<Json, Failure> {
 
 /// [`audit`] with `property` as the proof of the specification's property.
 fn audit_with_proof(target: &str, spec: &str, property: &str) -> Result<Json, Failure> {
+    audit_program(&format!("⟨7#8, .{target}, false, ⟨0⟩⟩"), spec, property)
+}
+
+/// [`audit_with_proof`] of a claim about `program`.
+fn audit_program(program: &str, spec: &str, property: &str) -> Result<Json, Failure> {
     let fix = LeanAuditFixture::with_cache_policy(
         &repo_root(),
         "anneal-boundary-spec-machine-",
@@ -90,7 +137,7 @@ fn audit_with_proof(target: &str, spec: &str, property: &str) -> Result<Json, Fa
     .unwrap();
     let captured = format!(
         "prelude\nimport Model\n\
-         def Captured.program : Trusted.MirAst.Program := ⟨7#8, .{target}⟩\n"
+         def Captured.program : Trusted.MirAst.Program := {program}\n"
     );
     let spec = format!("prelude\nimport Model\n{spec}");
     let modules = [
@@ -248,6 +295,7 @@ fn rejects_an_instance_that_can_be_of_another_machine() {
         format!("{head}{body}\n{}", specs(property))
     };
     let built = "Trusted.MirSemantics.ByteOrder.mk e is not its";
+    let given = "Trusted.MirSemantics.ByteOrder.mk Trusted.MirAst.TargetEndian.little is not its";
     let bound = "order is not its";
     let some_machine = "⟨Trusted.MirSemantics.littleEndian, rfl⟩";
     for (spec, proof, place, reason) in [
@@ -256,9 +304,9 @@ fn rejects_an_instance_that_can_be_of_another_machine() {
             specs("let e : TargetEndian := .little; @loads ⟨e⟩ p.id p.id"),
             "rfl",
             "Spec.specs",
-            built,
+            given,
         ),
-        (specs("(fun e => @loads ⟨e⟩ p.id p.id) TargetEndian.little"), "rfl", "Spec.specs", built),
+        (specs("(fun e => @loads ⟨e⟩ p.id p.id) TargetEndian.little"), "rfl", "Spec.specs", given),
         // A parameter gives it, so the declaration does not know the value.
         (
             on("(e : TargetEndian)", "@loads ⟨e⟩ p.id p.id", "Spec.on .little p"),
@@ -329,7 +377,7 @@ fn rejects_an_instance_that_can_be_of_another_machine() {
             ),
             "rfl",
             "Spec.P.noConfusion",
-            built,
+            given,
         ),
         // Lean cannot compute which one it is.
         (
@@ -388,4 +436,120 @@ def Spec.specs : SpecsV2 where
     let proof = format!("⟨rfl, ⟨rfl, rfl⟩, ⟨rfl, rfl, {rule}⟩, rfl, rfl, rfl, rfl⟩");
     let report = audit_with_proof("aarch64BeUnknownLinuxGnu", spec, &proof).unwrap();
     assert_eq!(report["replay"], true, "{report}");
+}
+
+/// The claims about a program with raw pointers are about runs that are checked
+/// at their end, but Lean inserts the default, which does not check them. So a
+/// specification of such a program has to name the instance that checks.
+#[test]
+fn a_specification_is_about_the_runs_of_the_claims() {
+    let specs = |property: &str| {
+        format!(
+            "open Trusted.MirAst Trusted.MirSemantics Trusted.Framework\n\
+             def Spec.specs : SpecsV2 :=\n  {{ property := fun p => {property} }}\n"
+        )
+    };
+    let program = |raw: bool| format!("⟨7#8, .x86_64UnknownLinuxGnu, {raw}, ⟨0⟩⟩");
+    let helper = |spec: String| {
+        let helper = "def Spec.helper [RunWatch] (p : Program) : Prop := kept p\n";
+        spec.replace("def Spec.specs", &format!("{helper}def Spec.specs"))
+    };
+    let declare = |runs: &str, spec: String| {
+        spec.replace("def Spec", &format!("attribute [instance] {runs}\ndef Spec"))
+    };
+    let define = |definition: &str, spec: String| {
+        spec.replacen("def Spec", &format!("{definition}\ndef Spec"), 1)
+    };
+    // The auditor looks at each of these once, and not at 2^32 uses of the
+    // first.
+    let mut doubled = String::from(
+        "def Spec.all0 [RunWatch] (p : Program) : Prop := kept p\n\
+         theorem Spec.holds0 [RunWatch] {p : Program} (h : kept p) : Spec.all0 p := h\n",
+    );
+    for n in 1..=32 {
+        let all = format!("Spec.all{}", n - 1);
+        let holds = format!("Spec.holds{}", n - 1);
+        doubled += &format!(
+            "def Spec.all{n} [RunWatch] (p : Program) : Prop := {all} p ∧ {all} p\n\
+             theorem Spec.holds{n} [RunWatch] {{p : Program}} (h : kept p) : Spec.all{n} p :=\n  \
+             ⟨{holds} h, {holds} h⟩\n"
+        );
+    }
+    let holds_all = "(@Spec.holds32 (Trusted.MirSemantics.runsOfTb Captured.program) _ rfl)";
+    let runs_of = "def Spec.runs (q : Program) : RunWatch := runsOfTb q";
+    let (checked, by_default) = ("@kept watchedRuns p", "kept p");
+    let of_claims = "@kept (runsOfTb p) p ∧ claims p";
+    let of_program = |body: &str| {
+        let law = format!("def Spec.law (q p : Program) : Prop := {body}\n");
+        specs("Spec.law p p").replace("def Spec.specs", &format!("{law}def Spec.specs"))
+    };
+    for (raw, spec, proof) in [
+        (true, specs(checked), "rfl"),
+        (true, declare("watchedRuns", specs(by_default)), "rfl"),
+        (true, helper(specs("@Spec.helper watchedRuns p")), "rfl"),
+        (true, specs(of_claims), "⟨rfl, rfl, rfl, rfl⟩"),
+        (false, specs(by_default), "rfl"),
+        (false, specs("keptByDefault p"), "rfl"),
+        (false, specs(of_claims), "⟨rfl, rfl, rfl⟩"),
+        (true, of_program("@kept (runsOfTb q) q ∧ @kept (runsOfTb p) p"), "⟨rfl, rfl⟩"),
+        (true, helper(specs("@Spec.helper (runsOfTb p) p")), "rfl"),
+        (true, specs("let runs := runsOfTb p; kept (runs := runs) p"), "rfl"),
+        (true, define(runs_of, specs("@kept (Spec.runs p) p")), "rfl"),
+        (true, define(&doubled, specs("@Spec.all32 (runsOfTb p) p")), holds_all),
+    ] {
+        let report = audit_program(&program(raw), &spec, proof).unwrap();
+        assert_eq!(report["replay"], true, "{raw}: {spec}: {report}");
+    }
+
+    let (unwatched, watched) =
+        ("Trusted.MirSemantics.unwatchedRuns", "Trusted.MirSemantics.watchedRuns");
+    let made = "def Spec.runs : RunWatch := ⟨false⟩\ndef Spec.specs";
+    let in_specs = "declaration Spec.specs";
+    let in_model = "dependency Trusted.MirSemantics.keptByDefault";
+    let in_law = "declaration Spec.law";
+    let of_other = "Trusted.MirSemantics.runsOfTb Trusted.MirAst.lp64Layout q";
+    let of_same = "Trusted.MirSemantics.runsOfTb Trusted.MirAst.lp64Layout p";
+    // The auditor looks at what these do with the programs that they get.
+    let pair = "def Spec.on (runs : RunWatch) (x : Program × Unit) : Prop := @kept runs x.1";
+    let every = "def Spec.on (runs : RunWatch) : Prop := ∀ q, @kept runs q";
+    let holds = "inductive Spec.On (runs : RunWatch) (p : Program) : Prop where\n  \
+                 | mk (kept : @kept runs p) : Spec.On runs p";
+    // That must not depend on which one it sees first. Lean stores them in the
+    // order of a hash of their names.
+    let named = ["Spec.a", "Spec.b", "Spec.c", "Spec.d"].map(|name| {
+        let on = format!("def {name} [RunWatch] (_ p : Program) : Prop := kept p");
+        (true, define(&on, of_program(&format!("@{name} (runsOfTb q) q p"))), in_law, of_other)
+    });
+    for (raw, spec, place, instance) in [
+        (true, specs(by_default), in_specs, unwatched),
+        (true, helper(specs("Spec.helper p")), in_specs, unwatched),
+        (true, specs("keptByDefault p"), in_model, unwatched),
+        (true, specs("@kept Spec.runs p").replace("def Spec.specs", made), in_specs, "Spec.runs"),
+        (false, specs(checked), in_specs, watched),
+        (true, of_program("@kept (runsOfTb q) p"), in_law, of_other),
+        (true, of_program("id (@kept (runsOfTb q)) p"), in_law, of_other),
+        (true, of_program("@keptOf (runsOfTb q) ⟨p, ⟨fun _ => True⟩⟩"), in_law, of_other),
+        (true, of_program("@keptBody (runsOfTb q) p.main"), in_law, of_other),
+        (true, of_program("(@model (runsOfTb q)).kept p"), in_law, of_other),
+        (true, define(pair, of_program("Spec.on (runsOfTb q) (p, ())")), in_law, of_other),
+        (true, define(every, specs("Spec.on (runsOfTb p)")), in_specs, of_same),
+        (true, define(holds, specs("Spec.On (runsOfTb p) p")), in_specs, of_same),
+    ]
+    .into_iter()
+    .chain(named)
+    {
+        let proof = match spec.as_str() {
+            spec if spec.contains(every) => "fun _ => rfl",
+            spec if spec.contains(holds) => "⟨rfl⟩",
+            _ => "rfl",
+        };
+        let err = audit_program(&program(raw), &spec, proof).unwrap_err();
+        assert_eq!(err.code, 1, "{spec}: {err}");
+        assert_eq!(err.phase, "target-audit", "{spec}: {err}");
+        let expected = format!(
+            "specification {place} describes other runs than the claim about Captured.program: \
+             {instance} is not its Trusted.MirSemantics.RunWatch"
+        );
+        assert!(err.message.contains(&expected), "{spec}: {err}");
+    }
 }

@@ -809,7 +809,7 @@ private theorem body0_err_chain (e : Val) (cm : CallerMemory)
     (by
       change CoreCallOutcome.ofExcept
         (if !tryPayloadValidV2 (entryMemoryWithCaller cm) eT e then
-          .error .undefined
+          .error _
         else
           .ok (.adtVal 1 (.tuple [.adtVal 1 (.tuple [e])]),
             entryMemoryWithCaller cm)) = _
@@ -830,7 +830,7 @@ private theorem body0_err_chain (e : Val) (cm : CallerMemory)
     (by
       change CoreCallOutcome.ofExcept
         (if !tryPayloadValidV2 (entryMemoryWithCaller cm) eT e then
-          .error .undefined
+          .error _
         else
           .ok (.adtVal 1 (.tuple [e]), entryMemoryWithCaller cm)) = _
       rw [hTryValid]; rfl)

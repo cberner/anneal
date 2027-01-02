@@ -101,7 +101,7 @@ target_module = "Trusted/MirSemantics/Memory"
 description = "readBytes rejects missing allocation id as UB"
 anchor = """
   match findAllocation place.allocId m.allocations with
-  | none => .error .undefined
+  | none => .error (spanFaultV2 none place.offset size)
   | some a =>
     if Nat.beq size 0 then"""
 replacement = """
@@ -209,7 +209,7 @@ target_module = "Trusted/MirSemantics/Memory"
 description = "writeBytes rejects missing allocation id as UB"
 anchor = """
   match findAllocation place.allocId m.allocations with
-  | none => .error .undefined
+  | none => .error (spanFaultV2 none place.offset bytes.length)
   | some a =>
     if Nat.beq bytes.length 0 then"""
 replacement = """
@@ -382,10 +382,10 @@ needs_wf_helper = false
 guard_id = "mem_zst_missing_alloc"
 target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
 target_module = "Trusted/MirSemantics/Memory"
-description = "readBytes rejects zero-size read of a missing allocation id as UB"
+description = "readBytes refuses a zero-size read of a missing allocation id"
 anchor = """
   match findAllocation place.allocId m.allocations with
-  | none => .error .undefined
+  | none => .error (spanFaultV2 none place.offset size)
   | some a =>
     if Nat.beq size 0 then"""
 replacement = """
@@ -528,11 +528,11 @@ description = "ptrAddInMem rejects offset past end of allocation as UB"
 anchor = """
       | some a =>
         if !a.live || !Nat.ble (p.offsetBytes.toNat + delta) a.bytes.length then
-          .error .undefined"""
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat delta)"""
 replacement = """
       | some a =>
         if !a.live || false then
-          .error .undefined"""
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat delta)"""
 fixture_module = "MemoryRefutations"
 theorem_name = "refute_mem_v2_ptr_add_oob"
 sanity_module = "MemorySanity"
@@ -786,11 +786,11 @@ description = "ptrAddInMem rejects offset on a deallocated allocation as UB"
 anchor = """
       | some a =>
         if !a.live || !Nat.ble (p.offsetBytes.toNat + delta) a.bytes.length then
-          .error .undefined"""
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat delta)"""
 replacement = """
       | some a =>
         if false || !Nat.ble (p.offsetBytes.toNat + delta) a.bytes.length then
-          .error .undefined"""
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat delta)"""
 fixture_module = "ProfileV2MemoryRefutations"
 theorem_name = "refute_mem_v2_ptr_add_dead_alloc"
 sanity_module = "MemorySanity"
@@ -843,11 +843,11 @@ description = "sliceFromRawPartsCheck rejects a slice into a deallocated allocat
 anchor = """
         if !a.live || !isInBounds a p.offsetBytes.toNat totalBytes ||
             !isAligned a p.offsetBytes.toNat elemAlignLog2 then
-          .error .undefined"""
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat totalBytes)"""
 replacement = """
         if false || !isInBounds a p.offsetBytes.toNat totalBytes ||
             !isAligned a p.offsetBytes.toNat elemAlignLog2 then
-          .error .undefined"""
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat totalBytes)"""
 fixture_module = "ProfileV2MemoryRefutations"
 theorem_name = "refute_mem_v2_slice_dead_alloc"
 sanity_module = "MemorySanity"
@@ -861,11 +861,11 @@ description = "sliceFromRawPartsCheck rejects out-of-bounds slice length as UB i
 anchor = """
         if !a.live || !isInBounds a p.offsetBytes.toNat totalBytes ||
             !isAligned a p.offsetBytes.toNat elemAlignLog2 then
-          .error .undefined"""
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat totalBytes)"""
 replacement = """
         if !a.live || false ||
             !isAligned a p.offsetBytes.toNat elemAlignLog2 then
-          .error .undefined"""
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat totalBytes)"""
 fixture_module = "ProfileV2MemoryRefutations"
 theorem_name = "refute_mem_v2_slice_oob"
 sanity_module = "MemorySanity"
@@ -879,11 +879,11 @@ description = "sliceFromRawPartsCheck rejects misaligned provenance-bearing slic
 anchor = """
         if !a.live || !isInBounds a p.offsetBytes.toNat totalBytes ||
             !isAligned a p.offsetBytes.toNat elemAlignLog2 then
-          .error .undefined"""
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat totalBytes)"""
 replacement = """
         if !a.live || !isInBounds a p.offsetBytes.toNat totalBytes ||
             false then
-          .error .undefined"""
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat totalBytes)"""
 fixture_module = "ProfileV2MemoryRefutations"
 theorem_name = "refute_mem_v2_slice_misaligned"
 sanity_module = "MemorySanity"
@@ -895,7 +895,7 @@ target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
 target_module = "Trusted/MirSemantics/Memory"
 description = "sliceRefRawCheck rejects a pointer to a missing allocation as UB"
 anchor = """
-      | none => .error .undefined
+      | none => .error (spanFaultV2 none p.offsetBytes.toNat totalBytes)
       | some a =>
         if !a.live || !isInBounds a p.offsetBytes.toNat totalBytes ||
             !isAligned a p.offsetBytes.toNat elemAlignLog2 then"""
@@ -953,11 +953,11 @@ description = "ptrSubInMem rejects backward offset past allocation start as UB"
 anchor = """
         if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
             !Nat.ble byteDelta p.offsetBytes.toNat then
-          .error .undefined"""
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat byteDelta)"""
 replacement = """
         if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
             false then
-          .error .undefined"""
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat byteDelta)"""
 fixture_module = "MemoryRefutations"
 theorem_name = "refute_mem_v2_ptr_sub_underflow"
 sanity_module = "MemorySanity"
@@ -971,11 +971,11 @@ description = "ptrSubInMem requires starting offset <= allocation length so OOB-
 anchor = """
         if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
             !Nat.ble byteDelta p.offsetBytes.toNat then
-          .error .undefined"""
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat byteDelta)"""
 replacement = """
         if !a.live || false ||
             !Nat.ble byteDelta p.offsetBytes.toNat then
-          .error .undefined"""
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat byteDelta)"""
 fixture_module = "MemoryRefutations"
 theorem_name = "refute_mem_v2_ptr_sub_start_oob"
 sanity_module = "MemorySanity"
@@ -989,11 +989,11 @@ description = "ptrSubInMem rejects subtraction on a deallocated allocation as UB
 anchor = """
         if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
             !Nat.ble byteDelta p.offsetBytes.toNat then
-          .error .undefined"""
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat byteDelta)"""
 replacement = """
         if false || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
             !Nat.ble byteDelta p.offsetBytes.toNat then
-          .error .undefined"""
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat byteDelta)"""
 fixture_module = "MemoryRefutations"
 theorem_name = "refute_mem_v2_ptr_sub_dead_alloc"
 sanity_module = "MemorySanity"

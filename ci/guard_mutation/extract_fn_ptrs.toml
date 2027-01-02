@@ -1,0 +1,453 @@
+# Copyright 2027 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# rustc-capture extraction guards (extract_fn_ptrs).
+
+[[guards]]
+guard_id = "extract_fn_ptr_lost_bound"
+target_file = "trusted/rustc-capture/src/extract/fn_ptrs.rs"
+mode = "capture"
+description = "refuse_lost_bounds refuses a pointer that can lose a bound between two lifetimes (rust-lang/rust#25860)"
+anchor = "    if !pointer_keeps_bounds(tcx, def, args, same_shape)? {"
+replacement = "    if false && !pointer_keeps_bounds(tcx, def, args, same_shape)? {"
+negative_source = """
+use core::marker::PhantomData;
+pub struct W<'a, 'b: 'a>(PhantomData<&'a ()>, PhantomData<&'b ()>);
+fn longer<'a, 'b>(_: W<'a, 'b>, x: &'b mut u8, _: &()) -> &'a mut u8 { x }
+pub fn selected(x: &mut u8) -> &'static mut u8 {
+    let f: fn(W<'static, 'static>, &mut u8, &()) -> &'static mut u8 = longer;
+    f(W(PhantomData, PhantomData), x, &())
+}
+"""
+expected_baseline_diagnostic = "one lifetime is as long as another"
+
+[[guards]]
+guard_id = "extract_fn_ptr_lost_bound_of_static"
+target_file = "trusted/rustc-capture/src/extract/fn_ptrs.rs"
+mode = "capture"
+description = "pointer_keeps_bounds does not count on a bound between a lifetime of a call and another one"
+anchor = "            OutlivesBound::RegionSubRegion(shorter, longer) => chosen(shorter) && chosen(longer),"
+replacement = "            OutlivesBound::RegionSubRegion(shorter, longer) => chosen(shorter) || chosen(longer),"
+negative_source = """
+use core::marker::PhantomData;
+pub struct Contra<'a, 'b: 'a>(PhantomData<fn(&'a ())>, PhantomData<&'b ()>);
+fn longer<'b>(_: Contra<'static, 'b>, x: &'b mut u8) -> &'static mut u8 { x }
+pub fn selected<'a>(x: &'a mut u8) -> &'static mut u8 {
+    let f: for<'b> fn(Contra<'a, 'b>, &'b mut u8) -> &'static mut u8 = longer;
+    f(Contra(PhantomData, PhantomData), x)
+}
+"""
+expected_baseline_diagnostic = "one lifetime is as long as another"
+
+[[guards]]
+guard_id = "extract_fn_ptr_lost_bound_of_type"
+target_file = "trusted/rustc-capture/src/extract/fn_ptrs.rs"
+mode = "capture"
+description = "follow proves a bound on a type argument with a lifetime"
+anchor = "                infcx.register_type_outlives_constraint(param.to_ty(tcx), shorter, &cause);"
+replacement = "                let _ = (param, shorter);"
+negative_source = """
+fn seven<T>(_: &T) -> u8 { 7 }
+pub fn selected<'a>(x: &'a u8) -> u8 {
+    let f: for<'b> fn(&'b &'a u8) -> u8 = seven::<&'a u8>;
+    f(&x)
+}
+"""
+expected_baseline_diagnostic = "one lifetime is as long as another"
+
+[[guards]]
+guard_id = "extract_fn_ptr_lost_bound_of_projection"
+target_file = "trusted/rustc-capture/src/extract/fn_ptrs.rs"
+mode = "capture"
+description = "follow proves a bound on an associated type of an argument with a lifetime"
+anchor = "                infcx.register_type_outlives_constraint(alias.to_ty(tcx), shorter, &cause);"
+replacement = "                let _ = (alias, shorter);"
+negative_source = """
+fn item<I: Iterator>(_: &I::Item) -> u8 { 7 }
+pub fn selected<'a>(x: &'a u8) -> u8 {
+    let f: fn(&&'a u8) -> u8 = item::<core::slice::Iter<'a, u8>>;
+    f(&x)
+}
+"""
+expected_baseline_diagnostic = "one lifetime is as long as another"
+
+[[guards]]
+guard_id = "extract_fn_ptr_same_shape"
+target_file = "trusted/rustc-capture/src/extract/fn_ptrs.rs"
+mode = "capture"
+description = "refuse_lost_bounds compares which lifetimes the pointer and the function bind"
+anchor = "    shown.retain(|bound| same_shape && callee.is_of_call(bound));"
+replacement = "    shown.retain(|bound| (true || same_shape) && callee.is_of_call(bound));"
+negative_source = """
+fn inner<'a>(x: &'a &u8) -> &'a u8 { x }
+pub fn selected(x: &'static u8) -> u8 {
+    let f: for<'a> fn(&'a &'static u8) -> &'a u8 = inner;
+    *f(&x)
+}
+"""
+expected_baseline_diagnostic = "one lifetime is as long as another"
+
+[[guards]]
+guard_id = "extract_fn_ptr_early_lifetime"
+target_file = "trusted/rustc-capture/src/extract/fn_ptrs.rs"
+mode = "capture"
+description = "pointer_keeps_bounds does not count on a bound between lifetimes that the program gives the function by name"
+anchor = "    shown.retain(|bound| same_shape && callee.is_of_call(bound));"
+replacement = "    shown.retain(|_| same_shape);"
+negative_source = """
+use core::marker::PhantomData;
+pub trait In<'c> { type Out; }
+impl<'c> In<'c> for () { type Out = (); }
+pub struct Contra<'a, T: 'a>(PhantomData<fn(&'a ())>, PhantomData<T>);
+fn longer<'a: 'a, 'b: 'b, 'c>(
+    _: Contra<'a, (&'b (), <() as In<'c>>::Out)>, x: &'b mut u8, _: &u8,
+) -> &'a mut u8 {
+    x
+}
+pub fn selected<'a>(x: &'a mut u8) -> &'static mut u8 {
+    let f: fn(Contra<'a, (&'a (), ())>, &'a mut u8, &u8) -> &'static mut u8 = longer;
+    f(Contra(PhantomData, PhantomData), x, &0)
+}
+"""
+expected_baseline_diagnostic = "one lifetime is as long as another"
+
+[[guards]]
+guard_id = "extract_fn_ptr_constant_shape"
+target_file = "trusted/rustc-capture/src/extract/fn_ptrs.rs"
+mode = "capture"
+description = "refuse_constant_of_other_sig compares the types and the bound lifetimes of a constant function pointer and its function"
+anchor = "    if shape(tcx, typing_env, ty::Unnormalized::new(of_ptr))? != shape(tcx, typing_env, of_fn)?"
+replacement = "    if false && shape(tcx, typing_env, ty::Unnormalized::new(of_ptr))? != shape(tcx, typing_env, of_fn)?"
+negative_source = """
+fn same(x: &u8) -> &u8 { x }
+const F: fn(&u8) -> &'static u8 = unsafe { core::mem::transmute(same as fn(&u8) -> &u8) };
+pub fn selected(x: u8) -> u8 { *F(&x) }
+"""
+expected_baseline_diagnostic = "another signature"
+
+[[guards]]
+guard_id = "extract_fn_ptr_constant_lifetime"
+target_file = "trusted/rustc-capture/src/extract/fn_ptrs.rs"
+mode = "capture"
+description = "refuse_constant_of_other_sig refuses a constant with a lifetime of the impl"
+anchor = "        || !is_static && has_unknown_lifetime(tcx, of_ptr)"
+replacement = ""
+negative_source = """
+fn keep(x: &'static u8) -> &'static u8 { x }
+pub struct S<'a>(&'a u8);
+impl<'a> S<'a> {
+    const F: fn(&'a u8) -> &'static u8 =
+        unsafe { core::mem::transmute(keep as fn(&'static u8) -> &'static u8) };
+}
+pub fn selected(x: &u8) -> u8 { *S::F(x) }
+"""
+expected_baseline_diagnostic = "another signature"
+
+[[guards]]
+guard_id = "extract_fn_ptr_constant_function_lifetime"
+target_file = "trusted/rustc-capture/src/extract/fn_ptrs.rs"
+mode = "capture"
+description = "refuse_constant_of_other_sig refuses a function whose signature has a lifetime of its impl"
+anchor = "        || has_unknown_lifetime(tcx, sig)"
+replacement = ""
+negative_source = """
+pub struct S<'a>(&'a u8);
+impl<'a> S<'a> {
+    fn into(self) -> &'a u8 { self.0 }
+}
+const F: fn(S<'static>) -> &'static u8 = S::<'static>::into;
+pub fn selected() -> u8 { *F(S(&1)) }
+"""
+expected_baseline_diagnostic = "another signature"
+
+[[guards]]
+guard_id = "extract_fn_ptr_constant_hidden_bound"
+target_file = "trusted/rustc-capture/src/extract/fn_ptrs.rs"
+mode = "capture"
+description = "refuse_constant_of_other_sig refuses a function with a bound that its normalized type does not show"
+anchor = "    if !pointer_keeps_bounds(tcx, instance.def_id(), instance.args, true)? {"
+replacement = "    if false && !pointer_keeps_bounds(tcx, instance.def_id(), instance.args, true)? {"
+negative_source = """
+use core::ops::Deref;
+fn longer<'a, 'b>(_: <&'a &'b u8 as Deref>::Target, _: &'a u8, x: &'b mut u8) -> &'a mut u8 { x }
+const F: for<'a, 'b> fn(&'b u8, &'a u8, &'b mut u8) -> &'a mut u8 = longer;
+pub fn selected(x: &mut u8) -> &'static mut u8 { F(&0, &0, x) }
+"""
+expected_baseline_diagnostic = "a call through this pointer does not check that"
+
+[[guards]]
+guard_id = "extract_fn_ptr_unread_constant"
+target_file = "trusted/rustc-capture/src/capture/scope/consts.rs"
+mode = "capture"
+description = "check_const_value_pure also compares the signatures of a constant that no captured body reads"
+anchor = """
+                extract::refuse_constant_of_other_sig(tcx, typing_env, instance, constant)
+                    .map_err(|reason| format!("{context}: {reason}"))"""
+replacement = """
+                let _ = (typing_env, constant);
+                Ok(())"""
+negative_source = """
+fn longer<'a, 'b>(_: &'a &'b (), x: &'b mut u8) -> &'a mut u8 { x }
+pub const F: for<'x> fn(&'static &'static (), &'x mut u8) -> &'static mut u8 = longer;
+pub fn plain() {}
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "another signature"
+
+[[guards]]
+guard_id = "extract_fn_value_hidden_bound"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
+mode = "capture"
+description = "fn_def_ty refuses a function as a value if its normalized signature hides a bound (rust-lang/rust#25860)"
+anchor = "    refuse_hidden_bounds(tcx, norm_def_id, norm_args)?;"
+replacement = ""
+negative_source = """
+use core::ops::Deref;
+fn longer<'a, 'b>(x: (<&'a &'b u8 as Deref>::Target, &'a u8, &'b mut u8)) -> &'a mut u8 { x.2 }
+pub fn selected(x: &mut u8) -> Option<&'static mut u8> { Some((&0, &0, x)).map(longer) }
+"""
+expected_baseline_diagnostic = "a call through a value does not check that"
+
+[[guards]]
+guard_id = "extract_fn_value_bound_of_projection"
+target_file = "trusted/rustc-capture/src/extract/fn_ptrs.rs"
+mode = "capture"
+description = "shown_bounds leaves out the bounds of an associated type that the type arguments decide"
+anchor = "        implied_bounds(tcx, self.env, inputs.into_iter().filter(|ty| !ty.has_aliases()))"
+replacement = "        implied_bounds(tcx, self.env, inputs)"
+negative_source = """
+pub trait Of<X> { type Out; }
+impl<X> Of<X> for () { type Out = u8; }
+fn longer<'a, 'b, T: for<'x, 'y> Of<&'x &'y u8>>(
+    x: (<T as Of<&'a &'b u8>>::Out, &'a u8, &'b mut u8),
+) -> &'a mut u8 {
+    x.2
+}
+pub fn selected(x: &mut u8) -> Option<&'static mut u8> { Some((0, &0, x)).map(longer::<()>) }
+"""
+expected_baseline_diagnostic = "a call through a value does not check that"
+
+[[guards]]
+guard_id = "extract_fn_value_early_bound_lifetime"
+target_file = "trusted/rustc-capture/src/extract/fn_ptrs.rs"
+mode = "capture"
+description = "refuse_hidden_bounds counts a bound between lifetimes that the caller gives the function by name"
+anchor = """
+    let shown = callee.shown_bounds(tcx).ok_or_else(unknown)?;
+    if !follow(tcx, callee.env, shown, &bounds) {
+        return Err(format!(
+            "`{}` as a value"""
+replacement = """
+    let shown = callee.shown_bounds(tcx).ok_or_else(unknown)?;
+    let bounds: Vec<_> = bounds.into_iter().filter(|bound| callee.is_of_call(bound)).collect();
+    if !follow(tcx, callee.env, shown, &bounds) {
+        return Err(format!(
+            "`{}` as a value"""
+negative_source = """
+use core::ops::Deref;
+fn longer<'a: 'a, 'b: 'b>(x: (<&'a &'b u8 as Deref>::Target, &'b mut u8)) -> &'a mut u8 { x.1 }
+pub fn selected(x: &mut u8) -> Option<&'static mut u8> { Some((&0, x)).map(longer) }
+"""
+expected_baseline_diagnostic = "a call through a value does not check that"
+
+[[guards]]
+guard_id = "extract_fn_value_bound_of_result"
+target_file = "trusted/rustc-capture/src/extract/fn_ptrs.rs"
+mode = "capture"
+description = "shown_bounds leaves out the bounds that only the type of the result implies"
+anchor = "        let inputs = self.normalize(tcx, self.inputs.iter().copied())?;"
+replacement = "        let inputs = self.normalize(tcx, self.inputs.iter().chain([&self.output]).copied())?;"
+negative_source = """
+use core::marker::PhantomData;
+pub trait Call<T> { type Out; fn call(self, t: T) -> Self::Out; }
+impl<T, U, F: FnOnce(T) -> U> Call<T> for F { type Out = U; fn call(self, t: T) -> U { self(t) } }
+pub trait First { type X; fn first(self) -> Self::X; }
+impl<A, B> First for (A, B) { type X = A; fn first(self) -> A { self.0 } }
+fn go<T, F: Call<T>>(f: F, t: T) -> <F::Out as First>::X where F::Out: First { f.call(t).first() }
+fn longer<'b>(x: &'b mut u8) -> (&'static mut u8, PhantomData<&'static &'b ()>) { (x, PhantomData) }
+pub fn selected(x: &mut u8) -> &'static mut u8 { go(longer, x) }
+"""
+expected_baseline_diagnostic = "a call through a value does not check that"
+
+[[guards]]
+guard_id = "extract_closure_hidden_bound"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "closure_body_signature refuses a closure whose result implies a bound that its arguments do not"
+anchor = "    super::fn_ptrs::refuse_hidden_bounds_of_closure(tcx, closure_def, params)?;"
+replacement = "    let _ = params;"
+negative_source = """
+use core::marker::PhantomData;
+pub trait Call<T> { type Out; fn call(self, t: T) -> Self::Out; }
+impl<T, U, F: FnOnce(T) -> U> Call<T> for F { type Out = U; fn call(self, t: T) -> U { self(t) } }
+pub trait First { type X; fn first(self) -> Self::X; }
+impl<A, B> First for (A, B) { type X = A; fn first(self) -> A { self.0 } }
+fn go<T, F: Call<T>>(f: F, t: T) -> <F::Out as First>::X where F::Out: First { f.call(t).first() }
+fn marked<F>(f: F) -> F
+where
+    F: for<'b> Fn(&'b mut u8) -> (&'static mut u8, PhantomData<&'static &'b ()>),
+{
+    f
+}
+pub fn selected(x: &mut u8) -> &'static mut u8 { go(marked(|x| (x, PhantomData)), x) }
+"""
+expected_baseline_diagnostic = "a call does not check that"
+
+[[guards]]
+guard_id = "extract_closure_bound_of_parent"
+target_file = "trusted/rustc-capture/src/extract/fn_ptrs.rs"
+mode = "capture"
+description = "refuse_hidden_bounds_of_closure counts a bound between lifetimes around the closure"
+anchor = "                ty::Region::new_late_param(tcx, around, name)"
+replacement = """
+                let _ = (around, name);
+                tcx.lifetimes.re_static"""
+negative_source = """
+use core::marker::PhantomData;
+pub trait Call<T> { type Out; fn call(self, t: T) -> Self::Out; }
+impl<T, U, F: FnOnce(T) -> U> Call<T> for F { type Out = U; fn call(self, t: T) -> U { self(t) } }
+pub struct W<'a, 'b: 'a>(PhantomData<&'a ()>, PhantomData<&'b ()>);
+pub trait Keep<T> { type Out; fn keep(self, t: T) -> Self::Out; }
+impl<'a, 'b> Keep<&'b mut u8> for W<'a, 'b> {
+    type Out = &'a mut u8;
+    fn keep(self, t: &'b mut u8) -> &'a mut u8 { t }
+}
+fn keep<T, F: Call<()>>(f: F, t: T) -> <F::Out as Keep<T>>::Out where F::Out: Keep<T> {
+    f.call(()).keep(t)
+}
+pub fn selected(x: &mut u8) -> &'static mut u8 { keep(|()| W(PhantomData, PhantomData), x) }
+"""
+expected_baseline_diagnostic = "a call does not check that"
+
+[[guards]]
+guard_id = "extract_closure_bound_of_parent_alias"
+target_file = "trusted/rustc-capture/src/extract/fn_ptrs.rs"
+mode = "capture"
+description = "bounds_around_closure takes no bound from a type with an associated type"
+anchor = "written.filter(|ty| !ty.has_aliases())"
+replacement = "written"
+negative_source = """
+use core::marker::PhantomData;
+pub trait Call<T> { type Out; fn call(self, t: T) -> Self::Out; }
+impl<T, U, F: FnOnce(T) -> U> Call<T> for F { type Out = U; fn call(self, t: T) -> U { self(t) } }
+pub trait First { type X; fn first(self) -> Self::X; }
+impl<A, B> First for (A, B) { type X = A; fn first(self) -> A { self.0 } }
+fn go<T, F: Call<T>>(f: F, t: T) -> <F::Out as First>::X where F::Out: First { f.call(t).first() }
+pub struct Guard<V: 'static>(PhantomData<V>);
+pub trait Stat { fn stat(self) -> &'static mut u8 where Self: 'static; }
+impl<'a> Stat for &'a mut u8 {
+    fn stat(self) -> &'static mut u8 where Self: 'static { self }
+}
+pub trait Id { type X; }
+impl<V> Id for Guard<V> { type X = u8; }
+pub trait Ext<V> { fn ext(v: V) -> &'static mut u8; }
+impl<V: Stat> Ext<V> for <Guard<V> as Id>::X {
+    fn ext(v: V) -> &'static mut u8 { go(|v: V| (v.stat(), Guard(PhantomData::<V>)), v) }
+}
+pub fn selected(x: &mut u8) -> &'static mut u8 { <u8 as Ext<_>>::ext(x) }
+"""
+expected_baseline_diagnostic = "a call does not check that"
+
+[[guards]]
+guard_id = "extract_closure_bound_of_parent_static"
+target_file = "trusted/rustc-capture/src/extract/fn_ptrs.rs"
+mode = "capture"
+description = "bounds_around_closure takes only a bound of a type parameter about 'static"
+anchor = "    bounds.retain(|bound| match bound {"
+replacement = "    bounds.retain(|bound| true || match bound {"
+negative_source = """
+use core::marker::PhantomData;
+pub trait Call<T> { type Out; fn call(self, t: T) -> Self::Out; }
+impl<T, U, F: FnOnce(T) -> U> Call<T> for F { type Out = U; fn call(self, t: T) -> U { self(t) } }
+pub trait First { type X; fn first(self) -> Self::X; }
+impl<A, B> First for (A, B) { type X = A; fn first(self) -> A { self.0 } }
+fn go<T, F: Call<T>>(f: F, t: T) -> <F::Out as First>::X where F::Out: First { f.call(t).first() }
+pub struct Guard<V: 'static>(PhantomData<V>);
+pub trait Stat { fn stat(self) -> &'static mut u8 where Self: 'static; }
+impl<'a> Stat for &'a mut u8 {
+    fn stat(self) -> &'static mut u8 where Self: 'static { self }
+}
+fn root<'a, V: Stat>(v: V, _: PhantomData<&'a V>, _: &'static &'a ()) -> &'static mut u8 {
+    go(|v: V| (v.stat(), Guard(PhantomData::<V>)), v)
+}
+pub fn selected(x: &'static mut u8, w: &'static &'static ()) -> &'static mut u8 {
+    root(x, PhantomData, w)
+}
+"""
+expected_baseline_diagnostic = "a call does not check that"
+
+[[guards]]
+guard_id = "extract_fn_ptr_sealed_constant"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "capture"
+description = "check_lifetimes compares the signatures of a constant that a sealed trait provides"
+anchor = "            return extract::refuse_constant_of_other_sig(tcx, env, instance, constant)"
+replacement = """
+            let _ = constant;
+            return Ok::<(), String>(())"""
+negative_source = """
+fn longer<'a, 'b>(_: &'a &'b (), x: &'b mut u8) -> &'a mut u8 { x }
+mod hidden {
+    pub trait Sealed: 'static {
+        const F: for<'b> fn(&'static &'static (), &'b mut u8) -> &'static mut u8 = super::longer;
+    }
+}
+impl hidden::Sealed for u8 {}
+pub trait Api: hidden::Sealed {}
+impl Api for u8 {}
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "another signature"
+
+[[guards]]
+guard_id = "extract_fn_ptr_in_sealed_constant"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "capture"
+description = "check_lifetimes refuses a function with lifetimes in a larger constant of a sealed trait"
+anchor = "        if !extract::has_lifetime_to_choose(tcx, sig) {"
+replacement = "        if true || !extract::has_lifetime_to_choose(tcx, sig) {"
+negative_source = """
+fn longer<'a, 'b>(_: &'a &'b (), x: &'b mut u8) -> &'a mut u8 { x }
+mod hidden {
+    pub trait Sealed: 'static {
+        const F: Option<for<'b> fn(&'static &'static (), &'b mut u8) -> &'static mut u8> =
+            Some(super::longer);
+    }
+}
+impl hidden::Sealed for u8 {}
+pub trait Api: hidden::Sealed {}
+impl Api for u8 {}
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "may promise other lifetimes"
+
+[[guards]]
+guard_id = "extract_fn_ptr_transmuted_lifetime"
+target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
+mode = "capture"
+description = "a transmute may not change the lifetimes in the signature of a function pointer"
+anchor = "                refuse_transmuted_lifetimes(tcx, typing_env, *target_ty)?;"
+replacement = ""
+negative_source = """
+pub fn selected<'a>(f: fn(&'a u8) -> &'a u8) -> fn(&'a u8) -> &'static u8 {
+    unsafe { core::mem::transmute(f) }
+}
+"""
+expected_baseline_diagnostic = "can then promise lifetimes"
+
+[[guards]]
+guard_id = "extract_fn_ptr_transmuted_lifetime_in_field"
+target_file = "trusted/rustc-capture/src/extract/fn_ptrs.rs"
+mode = "capture"
+description = "refuse_transmuted_lifetimes looks at the fields of a struct"
+anchor = "                    rest.push(field);"
+replacement = "                    let _ = field;"
+negative_source = """
+pub struct Callback<'a> { f: fn(&'a u8) -> u8 }
+pub fn selected<'a>(x: Callback<'a>) -> Callback<'static> { unsafe { core::mem::transmute(x) } }
+"""
+expected_baseline_diagnostic = "can then promise lifetimes"

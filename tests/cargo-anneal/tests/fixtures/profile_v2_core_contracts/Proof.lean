@@ -1319,11 +1319,11 @@ private theorem sliceFromRawPartsCheck_u8_to_subslice
                     Except.error FaultKind.undefined
                 | some aid =>
                   match findAllocation aid m.allocations with
-                  | none => Except.error FaultKind.undefined
+                  | none => Except.error _
                   | some a =>
                     if !a.live ||
                         !Nat.ble (ptr.offsetBytes.toNat + 0 * 1) a.bytes.length then
-                      Except.error FaultKind.undefined
+                      Except.error _
                     else Except.ok { ptr with
                       offsetBytes := UInt64.ofNat (ptr.offsetBytes.toNat + 0 * 1) }) =
                   .ok ptr
@@ -1399,12 +1399,12 @@ private theorem sliceFromRawPartsCheck_u8_to_subslice
                             Except.error FaultKind.undefined
                         | some aid' =>
                           match findAllocation aid' m.allocations with
-                          | none => Except.error FaultKind.undefined
+                          | none => Except.error _
                           | some a' =>
                             if !a'.live ||
                                 !Nat.ble (ptr.offsetBytes.toNat + start * 1)
                                   a'.bytes.length then
-                              Except.error FaultKind.undefined
+                              Except.error _
                             else Except.ok { ptr with
                               offsetBytes := UInt64.ofNat
                                 (ptr.offsetBytes.toNat + start * 1) }) =

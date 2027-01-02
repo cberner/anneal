@@ -149,3 +149,72 @@ fn body_may_break_refs_tb_counts_a_captured_non_null() {
     let tys = body(&manifest, "f")["local_tys"].as_array().unwrap();
     assert!(tys.iter().any(|ty| ty["kind"] == "raw_ptr"), "{tys:?}");
 }
+
+/// Names each function of `source` that the capture marks, because `unsafe`
+/// code in it can give a reference a lifetime that nothing checks (#142).
+fn with_unchecked_lifetimes(source: &str, args: &[&str]) -> Vec<String> {
+    let (manifest, _) = captured(source, args);
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let marked = bodies.iter().filter(|body| {
+        let mark = body.get("unchecked_lifetimes");
+        assert!(mark.is_none_or(|mark| mark == true), "{mark:?}");
+        mark.is_some()
+    });
+    let mut names: Vec<_> = marked
+        .map(|body| body["identity"].as_str().unwrap().rsplit("::").next().unwrap().into())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// Without raw pointers, only a `transmute` can make up a lifetime.
+#[test]
+fn profile_v2_marks_each_body_that_makes_up_a_lifetime() {
+    let source = r#"
+use core::mem::transmute;
+pub struct Name<'a>(pub &'a [u8]);
+pub fn longer<'a>(x: &u8) -> &'a u8 { unsafe { transmute(x) } }
+pub fn stored<'a>(to: &mut &'a u8, x: &u8) { *to = unsafe { transmute::<&u8, &'a u8>(x) } }
+pub fn caller<'a>(x: &u8) -> &'a u8 { longer(x) }
+pub fn plain<'a>(to: &mut &'a u8, x: &'a u8) -> &'a u8 { *to = x; x }
+pub fn number(x: u32) -> f32 { unsafe { transmute(x) } }
+pub fn name<'a>(x: &'a [u8]) -> Name<'a> { Name(x) }
+"#;
+    assert_eq!(with_unchecked_lifetimes(source, &[]), ["longer", "stored"]);
+}
+
+/// A raw pointer has no lifetime. So a borrow through one has any, and a cast
+/// of one that leads to references can give these any.
+#[test]
+fn tree_borrows_marks_each_body_that_makes_up_a_lifetime() {
+    let source = r#"
+use core::mem::transmute;
+#[derive(Clone, Copy)]
+pub struct Name<'a>(pub &'a u8);
+pub struct Pair { a: u8, b: u8 }
+pub fn renamed<'a>(x: Name<'_>) -> Name<'a> { unsafe { transmute(x) } }
+pub fn shared<'a>(x: &u8) -> &'a u8 { unsafe { &*(x as *const u8) } }
+pub fn unique<'a>(x: &mut Pair) -> &'a mut u8 { let p = x as *mut Pair; unsafe { &mut (*p).b } }
+pub unsafe fn slice<'a>(p: *const u8) -> &'a [u8] {
+    unsafe { core::slice::from_raw_parts(p, 1) }
+}
+pub fn read<'a>(x: &&u8) -> &'a u8 { unsafe { *(x as *const &u8 as *const &'a u8) } }
+pub fn write(to: &mut &u8, x: &u8) {
+    unsafe { *(to as *mut &u8 as *mut *const u8) = x }
+}
+pub fn bytes(x: &mut [u8; 2]) -> u8 {
+    let p = x as *mut [u8; 2] as *mut u8;
+    unsafe { *p = 1; *p.add(1) }
+}
+fn same(x: &u8) -> &u8 { x }
+pub fn called<'a>(x: &u8) -> &'a u8 {
+    let f: fn(&u8) -> &u8 = same;
+    let p = &raw const f as *const fn(&u8) -> &'a u8;
+    unsafe { (*p)(x) }
+}
+pub fn number(x: u32) -> f32 { unsafe { transmute(x) } }
+pub fn field(x: &Pair) -> &u8 { &x.a }
+"#;
+    let marked = ["called", "read", "renamed", "shared", "slice", "unique", "write"];
+    assert_eq!(with_unchecked_lifetimes(source, &[TREE_BORROWS]), marked);
+}

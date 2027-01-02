@@ -189,6 +189,12 @@ with a kernel-verified instantiation route into $M_{\text{ref}}$):
   - An `unsafe fn` carries explicit specification preconditions that formalize
     its `# Safety` requirements; callers inside verified code must prove those
     preconditions at each call site.
+  - Captured MIR has no lifetimes, so no claim covers those of the references
+    that a function returns or stores for its caller. The borrow checker has
+    checked them, except where `unsafe` code makes up a lifetime with a
+    `transmute` or from a raw pointer. A safe function with such code can have
+    an accepted claim and still return a reference that outlives its memory.
+    The receipt names the functions with such code.
 - **Encapsulating `unsafe` behind safe abstractions:** A library often
   maintains a private data-structure invariant (for example, that an internal
   pointer is non-null and aligned, or that a length field never exceeds

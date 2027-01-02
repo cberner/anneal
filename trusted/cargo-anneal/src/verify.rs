@@ -1064,7 +1064,10 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     the pointer is valid; which bytes an unsafe function may use through raw \
     pointers of its caller is left to its contract; the lifetime of a \
     reference that a function returns or stores in caller memory is not \
-    checked; what a run leaves when it aborts is not checked, and nothing is \
+    checked, so it rests on the borrow checker, except in functions whose \
+    unsafe code can make up a lifetime, which a receipt names where the types \
+    in that code show it; \
+    what a run leaves when it aborts is not checked, and nothing is \
     checked of a run whose arguments lead to the same byte through a mutable \
     reference and in another way, which no safe caller has; a law that a \
     specification states with the relations of the machine itself, such as \
@@ -1111,7 +1114,9 @@ const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     a reference that a call stores in caller memory is checked only \
     to point to memory that the caller can still use after the call; \
     its lifetime is not checked, nor is that of a reference that a \
-    function returns; \
+    function returns, so both rest on the borrow checker, except in \
+    functions whose unsafe code can make up a lifetime, which a receipt \
+    names; \
     the model has no lifetimes, so that no reference is used after its \
     lifetime has ended rests on the borrow checker of the pinned rustc, \
     which is known to accept some safe code that breaks this \
@@ -3016,6 +3021,10 @@ struct CapturedBodyMeta {
     is_unsafe: bool,
     #[serde(default)]
     is_external: bool,
+    /// Whether `unsafe` code of the body can give a reference a lifetime that
+    /// nothing checks.
+    #[serde(default)]
+    unchecked_lifetimes: bool,
     #[serde(default)]
     abi: CapturedBodyAbi,
 }
@@ -3033,6 +3042,27 @@ impl CapturedBodyMeta {
             self.target_feature.join(", ")
         ))
     }
+}
+
+/// The assumption that names the `bodies` whose `unsafe` code can give a
+/// reference a lifetime that nothing checks. `None` if there are none.
+fn unchecked_lifetimes_assumption(bodies: &[CapturedBodyMeta]) -> Option<String> {
+    let names: Vec<&str> = bodies
+        .iter()
+        .filter(|body| body.unchecked_lifetimes)
+        .map(|body| body.identity.as_str())
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "unsafe code can give a reference a lifetime that neither the borrow checker nor the \
+             model checks in these functions: {}; they have a transmute, a borrow of what a raw \
+             pointer leads to, or a raw pointer to a type that holds references; the claim does \
+             not say that a reference that one of them, or a function that calls one, returns or \
+             stores can be used for as long as its type promises, and if it cannot, a safe \
+             caller can have undefined behavior",
+            names.join(", ")
+        )
+    })
 }
 
 #[derive(Default, Deserialize)]
@@ -8279,6 +8309,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     // Entry features are independent of safety specifications. In particular
     // safe target-feature functions still need this disclosure.
     assumptions.extend(manifest.program.bodies.iter().filter_map(CapturedBodyMeta::hardware_assumption));
+    assumptions.extend(unchecked_lifetimes_assumption(&manifest.program.bodies));
     assumptions.extend(captured_baseline.iter().flat_map(|baseline| baseline.assumptions()));
     // The build feature is a requirement of the captured crate: the compiler
     // may use it in every function, and compile-time dispatch relies on it.
@@ -12349,7 +12380,9 @@ mod tests {
             "every reference stored behind one, at any depth, is assumed to be non-null",
             "every other mutable reference argument and every one stored behind mutable references",
             "is checked only to point to memory that the caller can still use after the call; its \
-             lifetime is not checked, nor is that of a reference that a function returns",
+             lifetime is not checked, nor is that of a reference that a function returns, so \
+             both rest on the borrow checker, except in functions whose unsafe code can make up \
+             a lifetime, which a receipt names",
             "the remaining elements of a slice iterator argument, also of one behind a reference, \
              are assumed to be valid and to be disjoint from every other argument, unless both \
              are only read",
@@ -12554,7 +12587,9 @@ mod tests {
             "a safe function that accesses memory through a raw pointer of its caller is refused",
             "through raw pointers of its caller is left to its contract",
             "the lifetime of a reference that a function returns or stores in caller memory is \
-             not checked",
+             not checked, so it rests on the borrow checker, except in functions whose unsafe \
+             code can make up a lifetime, which a receipt names where the types in that code \
+             show it",
             "what a run leaves when it aborts is not checked",
             "whose arguments lead to the same byte through a mutable reference and in another way",
             "a law that a specification states with the relations of the machine itself",
@@ -12610,6 +12645,29 @@ mod tests {
         let limit = "a claim does not cover the lifetimes in the signature of a function pointer \
                      that a function returns or stores";
         assert!(PROFILE_V3_TB_SEMANTICS_ASSUMPTION.contains(limit));
+    }
+
+    #[test]
+    fn a_receipt_names_the_functions_that_can_make_up_lifetimes() {
+        let body = |name: &str, unchecked: Option<bool>| -> CapturedBodyMeta {
+            let mut body = json!({"arg_count": 0, "is_unsafe": false, "identity": name});
+            if let Some(unchecked) = unchecked {
+                body["unchecked_lifetimes"] = json!(unchecked);
+            }
+            serde_json::from_value(body).unwrap()
+        };
+        let checked = [body("demo::f", None), body("demo::g", Some(false))];
+        assert_eq!(unchecked_lifetimes_assumption(&checked), None);
+        let bodies = [body("demo::f", Some(true)), body("demo::g", None), body("h", Some(true))];
+        let assumption = unchecked_lifetimes_assumption(&bodies).unwrap();
+        for part in [
+            "in these functions: demo::f, h;",
+            "the claim does not say that a reference that one of them, or a function that calls \
+             one, returns or stores can be used for as long as its type promises",
+            "a safe caller can have undefined behavior",
+        ] {
+            assert!(assumption.contains(part), "{part}: {assumption}");
+        }
     }
 
     #[test]

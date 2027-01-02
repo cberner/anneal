@@ -410,6 +410,50 @@ replacement = """
 unit_test_name = "extract::tests::vecs_with_cells_are_recorded_or_refused"
 
 [[guards]]
+guard_id = "extract_tb_has_cell_some_values"
+target_file = "trusted/rustc-capture/src/extract/tb_meta.rs"
+mode = "unit"
+description = "A type has no UnsafeCell in every value if some value of it can have none"
+anchor = """
+            vec![elem]
+        }
+        _ => Vec::new(),
+    };"""
+replacement = """
+            vec![elem]
+        }
+        _ => return Ok(true),
+    };"""
+unit_test_name = "extract::tests::facts_say_which_types_always_have_a_cell"
+
+[[guards]]
+guard_id = "extract_tb_has_cell_bytes"
+target_file = "trusted/rustc-capture/src/extract/tb_meta.rs"
+mode = "unit"
+description = "An UnsafeCell without bytes does not count"
+anchor = "        return Ok(layout.size.bytes() != 0);"
+replacement = "        return Ok(layout.size.bytes() != 0 || true);"
+unit_test_name = "extract::tests::facts_say_which_types_always_have_a_cell"
+
+[[guards]]
+guard_id = "extract_tb_has_cell_elements"
+target_file = "trusted/rustc-capture/src/extract/tb_meta.rs"
+mode = "unit"
+description = "The elements of an array without elements do not count"
+anchor = "len.try_to_target_usize(tcx).is_some_and(|len| len != 0) => {"
+replacement = "len.try_to_target_usize(tcx).is_some_and(|len| len != 0 || true) => {"
+unit_test_name = "extract::tests::facts_say_which_types_always_have_a_cell"
+
+[[guards]]
+guard_id = "extract_tb_has_cell_written"
+target_file = "trusted/rustc-capture/src/lean.rs"
+mode = "unit"
+description = "The facts that capture writes say that a type always has an UnsafeCell"
+anchor = '    let has_cell = if f.has_cell { ", hasCell := true" } else { "" };'
+replacement = '    let has_cell = if f.has_cell { "" } else { ", hasCell := true" };'
+unit_test_name = "ir::tests::profile_v2::tree_borrows_v3_body_tb_meta_emission_positive_and_negative"
+
+[[guards]]
 guard_id = "extract_profile_require_64bit_pointers"
 target_file = "trusted/rustc-capture/src/capture/driver.rs"
 mode = "unit"

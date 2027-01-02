@@ -1824,6 +1824,80 @@ theorem refute_boundary_tb_entry_unknown_pointers :
   ⟨⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩,
     ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩⟩
 
+/-- Guards `boundary_tb_entry_safe_refs` and `boundary_tb_entry_apart`: a
+mutable reference can lead to a reference in allocation 2 that leads to
+allocation 1, but not to one that leads to its own bytes. -/
+theorem refute_boundary_tb_entry_apart :
+    let entry (to : AllocId) :=
+      ClaimEntryTb (pointerBody (.ref .mut (.ref .mut (.int .i64 false))))
+        ⟨[.ptr ⟨some 2, 0, .isize⟩], ⟨[pointerWords 1 [(none, 5)],
+          pointerWords 2 [(some to, 0)]]⟩⟩
+    entry 1 ∧ ¬ entry 2 := by
+  refine ⟨⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩, fun h => ?_⟩
+  exact Bool.noConfusion (h.2 : false = true)
+
+/-- A function with a parameter of type `&ty`, where every byte of `ty` is in an
+`UnsafeCell`, or in an enum with one if `hasCell` is false. -/
+private def cellBody (ty : MirTy) (hasCell : Bool) : Body :=
+  { pointerBody (.ref .shared ty) with
+    tbMeta := { localFacts := [(1, { isFreeze := false, hasCell := hasCell })] } }
+
+/-- A caller that passes `arg`, a pointer to allocation 1 with `bytes`. -/
+private def cellCaller (arg : Val) (bytes : List UInt8)
+    (mutability : Mutability := .mut) : Query :=
+  ⟨[arg], ⟨[{ allocId := 1, alignLog2 := 3, mutability := mutability
+              bytes := bytes.map (fun b => .init b none) }]⟩⟩
+
+/-- Guards `boundary_tb_entry_cell_valid`, `boundary_tb_entry_cell_writable`,
+`boundary_tb_entry_cell_constant`, `boundary_tb_entry_cell_facts`, and
+`boundary_tb_entry_cell_offset`: a cell holds a `bool` in memory that can be
+written, here at byte 1. An `Option` of one can also be a constant. -/
+theorem refute_boundary_tb_entry_cell :
+    let cell : MirTy := .struct_
+      { id := 9107, size := 1, alignLog2 := 0, fieldOffsets := [0] } [.bool]
+    let arg : Val := .ptr ⟨some 1, 1, .isize⟩
+    let entry (ty : MirTy) (hasCell : Bool) (b : UInt8) (m : Mutability) :=
+      ClaimEntryTb (cellBody ty hasCell) (cellCaller arg [7, b] m)
+    entry cell true 1 .mut ∧ ¬ entry cell true 7 .mut ∧
+      ¬ entry cell true 1 .shared ∧ entry cell false 1 .shared := by
+  refine ⟨⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩, fun h => ?_, fun h => ?_,
+    ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩⟩
+  · exact Bool.noConfusion (h.2 : false = true)
+  · exact Bool.noConfusion (h.2 : false = true)
+
+/-- Guard `boundary_tb_entry_cell_slice`: each element of a slice of cells has a
+valid value. -/
+theorem refute_boundary_tb_entry_cell_slice :
+    let cell : MirTy := .struct_
+      { id := 9107, size := 1, alignLog2 := 0, fieldOffsets := [0] } [.bool]
+    let entry (bytes : List UInt8) := ClaimEntryTb (cellBody (.slice cell) true)
+      (cellCaller (.slicePtr ⟨some 1, 0, .isize⟩ 2) bytes)
+    entry [1, 0] ∧ ¬ entry [1, 7] := by
+  refine ⟨⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩, fun h => ?_⟩
+  exact Bool.noConfusion (h.2 : false = true)
+
+/-- Guards `boundary_tb_safe_refs_unsafe`, `boundary_tb_safe_refs_external`,
+`boundary_tb_safe_refs_stored`, `boundary_tb_safe_refs_cells`, and
+`boundary_tb_safe_refs_cell_fields`: which functions have these conditions. -/
+theorem refute_boundary_tb_safe_refs :
+    let byte : MirTy := .int .i8 false
+    let nested : Body := pointerBody (.ref .mut (.ref .mut byte))
+    let facts : MiriTypeFacts := { isFreeze := false }
+    let asks (ty : MirTy) (tmeta : TbTypeMeta := { localFacts := [] }) : Bool :=
+      asksSafeRefsTb { pointerBody ty with tbMeta := tmeta }
+    [.ref .mut (.tuple [byte, .ref .shared byte]), .box (.ref .mut byte),
+        .vec (.ref .mut byte), .tuple [byte, .ref .mut (.ref .mut byte)]].all
+          (fun ty => asks ty) = true ∧
+      [byte, .ref .mut byte, .ref .mut (.array byte 4), .ref .mut (.vec byte),
+        .tuple [.ref .mut byte, .ref .mut byte]].any (fun ty => asks ty) =
+          false ∧
+      asks (.ref .shared byte) { localFacts := [(1, facts)] } = true ∧
+      asks (.tuple [.ref .shared byte])
+        { structFieldFacts := [((1, 0), facts)] } = true ∧
+      asksSafeRefsTb { nested with isUnsafe := true } = false ∧
+      asksSafeRefsTb { nested with isExternal := true } = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Guard `boundary_tb_pointer_types`: a claim has no condition on the bytes of
 the caller if one of these types is behind a parameter. They store a pointer, or
 the model does not know what they store. -/

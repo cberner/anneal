@@ -45,6 +45,7 @@ ALLOWED_DEFAULT_FIELDS: dict[tuple[str, str], str] = {
     ("MiriTypeFacts", "isUnsafeUnpin"): "true",
     ("MiriTypeFacts", "freezeSpans"): "[]",
     ("MiriTypeFacts", "isDynTrait"): "false",
+    ("MiriTypeFacts", "hasCell"): "false",
     ("TbTypeMeta", "localFacts"): "[]",
     ("TbTypeMeta", "pointeeSizes"): "[]",
     ("TbTypeMeta", "structFieldFacts"): "[]",

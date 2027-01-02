@@ -866,9 +866,10 @@ noncomputable def tbPointersKept (vtables : List VTableDesc) (st : StateTb) :
         tbOnlyUsed st x.1 0 0 x.2))
 
 /-- Whether the arguments of a run give its caller places that exclude each
-other (`tbPlacesClash`). No safe caller has such arguments. The entry domain
-admits them (`DisclosedGap.callerNestedRefAliasing`, #149), and what they point
-to can become invalid even in a function that does nothing wrong. -/
+other (`tbPlacesClash`). No safe caller has such arguments, so the claims about
+a safe function do not cover them (`safeRefsTb`). The caller of an unsafe
+function can have them. Then what they point to can become invalid even if the
+function does nothing wrong. -/
 noncomputable def tbArgsClash (vtables : List VTableDesc) (st : StateTb) :
     Bool :=
   !tbAllPairs (fun p q => !tbPlacesClash p q)

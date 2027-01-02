@@ -2563,6 +2563,56 @@ fn vecs_with_cells_are_recorded_or_refused() {
 }
 
 #[test]
+fn facts_say_which_types_always_have_a_cell() {
+    use rustc_middle::ty::TypingEnv;
+    let src = "use std::cell::{Cell, UnsafeCell};
+        pub struct Pair { pub n: u32, pub c: Cell<u8> }
+        pub struct Maybe { pub n: u32, pub c: Option<Cell<u8>> }
+        pub enum Two { A(Cell<u8>), B(Cell<u8>) }
+        pub fn cell(_: &Cell<u8>) {}
+        pub fn unsafe_cell(_: &UnsafeCell<u32>) {}
+        pub fn pair(_: &Pair) {}
+        pub fn tuple(_: &(u32, Cell<u8>)) {}
+        pub fn array(_: &[Cell<u8>; 2]) {}
+        pub fn slice(_: &[Cell<u8>]) {}
+        pub fn option(_: &Option<Cell<u8>>) {}
+        pub fn maybe(_: &Maybe) {}
+        pub fn two(_: &Two) {}
+        pub fn no_elements(_: &[Cell<u8>; 0]) {}
+        pub fn no_bytes(_: &Cell<()>) {}
+        pub fn plain(_: &u8) {}";
+    let options = |opts: &mut rustc_session::config::Options| {
+        opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort);
+    };
+    crate::family::lower::tests::run_unit_tcx_with("has_cell", src, options, |tcx| {
+        for (name, expected) in [
+            ("cell", Some(true)),
+            ("unsafe_cell", Some(true)),
+            ("pair", Some(true)),
+            ("tuple", Some(true)),
+            ("array", Some(true)),
+            ("slice", Some(true)),
+            // Each of these can be a constant without an `UnsafeCell`, or has
+            // none that a byte belongs to.
+            ("option", Some(false)),
+            ("maybe", Some(false)),
+            ("two", Some(false)),
+            ("no_elements", Some(false)),
+            ("no_bytes", Some(false)),
+            ("plain", None),
+        ] {
+            let mut defs = tcx.hir_crate_items(()).definitions();
+            let def = defs.find(|d| tcx.def_path_str(d.to_def_id()) == name).unwrap();
+            let sig = tcx.fn_sig(def).instantiate_identity().skip_norm_wip().skip_binder();
+            let pointee = sig.inputs()[0].builtin_deref(true).unwrap();
+            let env = TypingEnv::post_analysis(tcx, def);
+            let facts = super::tb_meta::compute_pointee_facts(tcx, env, pointee).unwrap();
+            assert_eq!(facts.map(|facts| facts.has_cell), expected, "{name}");
+        }
+    });
+}
+
+#[test]
 fn sysroot_cell_map_split_lowers_and_refuses_fail_closed() {
     let src = r#"
 use std::cell::{Ref, RefMut};

@@ -1047,6 +1047,13 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     other memory, is represented by the same address without provenance, also \
     if a call with an accepted claim left it this Vec, and an unsafe function \
     that needs its caller to have no such Vec must say so in its contract; \
+    a claim about a safe function does not cover a caller that no safe code \
+    can be: one whose arguments lead to the same byte through a mutable \
+    reference and in another way, also through references that are stored in \
+    memory, or to an UnsafeCell without a valid value or in read-only memory, \
+    so a module that keeps other values in an UnsafeCell must not rely on such \
+    a claim, and an unsafe function that needs its caller to be none of these \
+    must say so in its contract; \
     a run must use each reference of its caller only for the bytes that this \
     leads to, and write to no place that the caller shares behind another \
     reference or as the buffer of a Vec or Box, also if it aborts or never \
@@ -12611,6 +12618,19 @@ mod tests {
             "is represented by the same address without provenance",
             "also if a call with an accepted claim left it this Vec",
             "an unsafe function that needs its caller to have no such Vec must say so",
+        ] {
+            assert!(PROFILE_V3_TB_SEMANTICS_ASSUMPTION.contains(requirement), "{requirement}");
+        }
+    }
+
+    #[test]
+    fn profile_v3_receipt_discloses_callers_that_no_safe_code_can_be() {
+        for requirement in [
+            "a claim about a safe function does not cover a caller that no safe code can be",
+            "through references that are stored in memory",
+            "an UnsafeCell without a valid value or in read-only memory",
+            "a module that keeps other values in an UnsafeCell must not rely on such a claim",
+            "an unsafe function that needs its caller to be none of these must say so",
         ] {
             assert!(PROFILE_V3_TB_SEMANTICS_ASSUMPTION.contains(requirement), "{requirement}");
         }

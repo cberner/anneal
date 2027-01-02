@@ -2382,11 +2382,97 @@ noncomputable def emptyVecsPlainTb (paramTys : List MirTy) (args : List Val)
     (entryMemoryForArgsV2 cm paramTys args) 1 args paramTys []).all
       (fun p => !p.path.empty)
 
-/-- The entries that a claim about `body` covers: the valid ones, for some
-functions only with plain bytes (`asksPlainBytesTb`) or only with plain pointers
-in the `Vec`s without a buffer (`asksPlainVecsTb`). For all other functions this
-is `ValidEntryArgsTb` by reduction. -/
-@[reducible] def ClaimEntryTb (body : Body) (q : Query) : Prop :=
+/-- Whether `tmeta` has a place with an `UnsafeCell`. -/
+def tbHasCells (tmeta : TbTypeMeta) : Bool :=
+  let has (facts : MiriTypeFacts) : Bool :=
+    !facts.isFreeze || !facts.freezeSpans.isEmpty
+  tmeta.localFacts.any (fun x => has x.2) ||
+    tmeta.structFieldFacts.any (fun x => has x.2)
+
+/-- Whether a claim about `body` has the condition `safeRefsTb`: `body` is a
+safe function, and a parameter can lead to a reference that is stored in memory,
+or the body knows a place with an `UnsafeCell`.
+
+The contract of an external function does not have the condition, because a call
+that uses the contract does not check it
+(`Trusted.Framework.Instances.runQueryTb`). -/
+noncomputable def asksSafeRefsTb (body : Body) : Bool :=
+  let isRef : MirTy → Bool
+    | .ref _ _ => true
+    | _ => false
+  let storesRef : MirTy → Bool
+    | .ref _ t | .box t | .vec t => tyReachesTb isRef t
+    | _ => false
+  let paramTys := (body.locals.drop 1).take body.argumentCount
+  !body.isUnsafe && !body.isExternal &&
+    (paramTys.any (tyReachesTb storesRef) || tbHasCells body.tbMeta)
+
+/-- Whether the place `p`, if it can have an `UnsafeCell`, has what safe code
+needs there: a valid value, and memory that `m` permits to write. This is also
+true if the model cannot check the value.
+
+Only a place with `hasCell` has to be writable. Another one can lead to a
+constant. That includes the value behind a trait object, whose `UnsafeCell`s the
+model does not know. -/
+noncomputable def placeSafeTb (vtables : List VTableDesc) (m : MemoryState)
+    (p : TbPlace) : Bool :=
+  let valid (v : Val) : Bool :=
+    match refValidInMemTb m .shared p.ty v { isFreeze := true } none vtables with
+    | .error .undefined => false
+    | _ => true
+  match p.span with
+  | none => true
+  | some (aid, off, size) =>
+    p.facts.isFreeze || Nat.beq size 0 ||
+      (match p.ty, layoutOfTyV2 p.elemTy with
+        | .slice _, some l =>
+          valid (.slicePtr ⟨some aid, .ofNat off, .isize⟩
+            (.ofNat (Nat.div size l.size)))
+        | _, some _ => valid (.ptr ⟨some aid, .ofNat off, .isize⟩)
+        | _, none => true) &&
+        (!p.facts.hasCell ||
+          match findAllocation aid m.allocations with
+          | some a => Mutability.beq a.mutability .mut
+          | none => true)
+
+/-- Whether the references in the arguments `q.args` of `body` are as safe code
+makes them, beyond the rules for the start of a run (`ValidEntryArgsTb`):
+
+- A mutable reference is the only way to its bytes, also if it is stored behind
+  another one (`tbPlacesClash`). Without this, a caller could pass `p: &mut &mut
+  u8` where `*p` leads to the bytes of `*p` itself. A write to `**p` would then
+  change the reference, although `**p = 5` is safe code.
+- A place with an `UnsafeCell` has a valid value, in memory that can be written
+  (`placeSafeTb`). `Cell::get` and `Cell::set` rely on that.
+
+Safe code cannot make anything else, and `unsafe` code may not pass it to a safe
+function. So no sound program has a caller that this leaves out.
+`src/behavior-considered-undefined.md:12-14`, `rust-lang/reference`
+`ad35aca481751a06afeb23820a672b0f3b11a476`:
+> "It is the programmer's responsibility when writing `unsafe` code to ensure
+> that any safe code interacting with the `unsafe` code cannot trigger these
+> behaviors."
+
+A module can keep other values in an `UnsafeCell` than its type has, and rely on
+that in its own functions. A claim about such a function does not cover these
+callers.
+
+The contract of an unsafe function can permit such arguments, so a claim about
+one does not have this condition. If the proof needs it, the contract must state
+it. -/
+noncomputable def safeRefsTb (body : Body) (q : Query) : Bool :=
+  let paramTys := (body.locals.drop 1).take body.argumentCount
+  let m := entryMemoryForArgsV2 q.callerMem paramTys q.args
+  let places := tbPlaces body.vtables body.tbMeta (fun _ _ _ _ => .none) m 1
+    q.args paramTys []
+  tbAllPairs (fun p r => !tbPlacesClash p r) places &&
+    places.all (placeSafeTb body.vtables m)
+
+/-- The valid entries of `body`, for some functions only with plain bytes
+(`asksPlainBytesTb`) or only with plain pointers in the `Vec`s without a buffer
+(`asksPlainVecsTb`). For all other functions this is `ValidEntryArgsTb` by
+reduction. -/
+@[reducible] def PlainEntryTb (body : Body) (q : Query) : Prop :=
   let paramTys := (body.locals.drop 1).take body.argumentCount
   match asksPlainBytesTb body, asksPlainVecsTb body with
   | false, false => ValidEntryArgsTb body q
@@ -2397,6 +2483,14 @@ is `ValidEntryArgsTb` by reduction. -/
   | true, true => ValidEntryArgsTb body q ∧
       callerBytesPlainTb paramTys q.args q.callerMem = true ∧
       emptyVecsPlainTb paramTys q.args q.callerMem = true
+
+/-- The entries that a claim about `body` covers: the plain ones
+(`PlainEntryTb`), for some functions only with references as safe code makes
+them (`asksSafeRefsTb`). -/
+@[reducible] def ClaimEntryTb (body : Body) (q : Query) : Prop :=
+  match asksSafeRefsTb body with
+  | false => PlainEntryTb body q
+  | true => PlainEntryTb body q ∧ safeRefsTb body q = true
 
 /-- Call-site safety-precondition discharge obligation for Profile v3 Tree
 Borrows (`MirProfileV3Tb`): whenever a reachable step `s → s'` from `(p, q)`

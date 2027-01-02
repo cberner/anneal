@@ -1946,9 +1946,10 @@ fn render_tb_facts(f: &ir::TbLocalFacts) -> String {
     let spans_lit = list(&f.freeze_spans, |sp| {
         format!("{{ offset := {}, size := {}, frozen := {} }}", sp.offset, sp.size, sp.frozen)
     });
+    let has_cell = if f.has_cell { ", hasCell := true" } else { "" };
     format!(
         "{{ isFreeze := {}, isUnpin := {}, isUnsafeUnpin := {}, \
-         freezeSpans := {spans_lit}, isDynTrait := {} }}",
+         freezeSpans := {spans_lit}, isDynTrait := {}{has_cell} }}",
         f.is_freeze, f.is_unpin, f.is_unsafe_unpin, f.is_dyn_trait
     )
 }

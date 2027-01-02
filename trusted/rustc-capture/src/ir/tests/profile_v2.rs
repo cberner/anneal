@@ -2622,6 +2622,7 @@ fn tree_borrows_v3_unsafecell_ops_and_tb_local_facts() {
             frozen: false,
         }],
         is_dyn_trait: false,
+        has_cell: false,
     };
     let body = Body::try_new_with_mode(
         1,
@@ -3154,6 +3155,7 @@ fn tree_borrows_v3_body_tb_meta_emission_positive_and_negative() {
             crate::ir::TbFreezeSpan { offset: 4, size: 4, frozen: false },
         ],
         is_dyn_trait: false,
+        has_cell: false,
     };
     let cell_facts = crate::ir::TbLocalFacts {
         is_freeze: false,
@@ -3161,6 +3163,7 @@ fn tree_borrows_v3_body_tb_meta_emission_positive_and_negative() {
         is_unsafe_unpin: true,
         freeze_spans: Vec::new(),
         is_dyn_trait: false,
+        has_cell: true,
     };
     let non_freeze_body = Body::try_new_with_mode(
         1,
@@ -3254,6 +3257,9 @@ fn tree_borrows_v3_body_tb_meta_emission_positive_and_negative() {
         "{body0}"
     );
     assert!(body0.contains("structFieldFacts := [((7, 1), { isFreeze := false,"), "{body0}");
+    // `hasCell` is written only if it is true.
+    assert!(body0.contains("isDynTrait := false })]"), "{body0}");
+    assert!(body0.contains("isDynTrait := false, hasCell := true })]"), "{body0}");
 
     // Negative: ordinary `Freeze` body omits `tbMeta` (using default
     // `{ localFacts := [] }`).

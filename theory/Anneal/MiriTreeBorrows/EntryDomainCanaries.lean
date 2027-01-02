@@ -18,12 +18,13 @@ public section
 /-!
 # Canaries for the callers that a Tree Borrows claim covers
 
-`MirProfileV3Tb` leaves out two kinds of callers
+`MirProfileV3Tb` leaves out three kinds of callers
 (`Trusted.MirSemantics.ClaimEntryTb`): one that keeps another pointer where the
-function sees nothing but plain bytes and `Vec`s behind its parameters, and one
-with a `Vec` that has no buffer and leads to other memory. For every other
-function, its claims cover the callers that are valid in Tree Borrows, by
-reduction. So a proof about such a function needs no change.
+function sees nothing but plain bytes and `Vec`s behind its parameters, one with
+a `Vec` that has no buffer and leads to other memory, and one that passes
+references which safe code cannot make. For every other function, its claims
+cover the callers that are valid in Tree Borrows, by reduction. So a proof about
+such a function needs no change.
 -/
 
 namespace Anneal.MiriTreeBorrows.EntryDomain
@@ -140,27 +141,104 @@ theorem canary_entry_domain_nested_empty_vec :
       true := h.2
   cases h
 
+/-- `fn(&mut &mut u64)` -/
+@[expose] def nested (isUnsafe : Bool := false) : Body :=
+  function (.ref .mut (.ref .mut (.int .i64 false))) isUnsafe
+
+/-- A caller that passes a reference to allocation 1, which holds a reference to
+allocation `to`. -/
+@[expose] noncomputable def nestedCaller (to : AllocId) : Query :=
+  { args := [.ptr ⟨some 1, 0, .isize⟩]
+    callerMem := ⟨[
+      { allocId := 1, alignLog2 := 3, mutability := .mut
+        bytes := List.replicate 8 (.init 0 (some to))
+        live := true },
+      { allocId := 2, alignLog2 := 3, mutability := .mut
+        bytes := .init 5 none :: List.replicate 7 (.init 0 none)
+        live := true }]⟩ }
+
+/-- The stored reference can lead to its own bytes. A write through it would
+then change the reference. No safe caller has that, so the claims leave such a
+caller out, although it is valid. The claims about an unsafe function with the
+same type cover it. -/
+theorem canary_entry_domain_nested_ref :
+    MirProfileV3Tb.entryDom nested (nestedCaller 2) ∧
+      ValidEntryArgsTb nested (nestedCaller 1) ∧
+      ¬ MirProfileV3Tb.entryDom nested (nestedCaller 1) ∧
+      MirProfileV3Tb.entryDom (nested true) (nestedCaller 1) := by
+  refine ⟨⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, ?_,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩⟩
+  intro h
+  have h : safeRefsTb nested (nestedCaller 1) = true := h.2
+  cases h
+
+/-- `fn(&Cell<bool>)`, where the type of the parameter is a struct with one
+field and all of its bytes are in an `UnsafeCell`. Without `hasCell`, some
+values of the type have none, as in an enum. -/
+@[expose] def cell (hasCell : Bool := true) : Body :=
+  { function (.ref .shared (.struct_
+      { id := 1, size := 1, alignLog2 := 0, fieldOffsets := [0] } [.bool])) with
+    tbMeta :=
+      { localFacts := [(1, { isFreeze := false
+                             freezeSpans := [⟨0, 1, false⟩]
+                             hasCell := hasCell })]
+        pointeeSizes := [(1, 1)] } }
+
+/-- A caller that passes a reference to the byte `value`. -/
+@[expose] def cellCaller (value : UInt8) (mutability : Mutability := .mut) :
+    Query :=
+  { args := [.ptr ⟨some 1, 0, .isize⟩]
+    callerMem := ⟨[
+      { allocId := 1, alignLog2 := 0, mutability := mutability
+        bytes := [.init value none], live := true }]⟩ }
+
+/-- A valid caller can have any bytes in an `UnsafeCell`, and also a constant.
+Safe code reads the cell and writes to it. So the claims cover only the callers
+with a valid value there, in memory that can be written. If some values have no
+cell, such a value can be a constant. -/
+theorem canary_entry_domain_cell :
+    MirProfileV3Tb.entryDom cell (cellCaller 1) ∧
+      ValidEntryArgsTb cell (cellCaller 3) ∧
+      ¬ MirProfileV3Tb.entryDom cell (cellCaller 3) ∧
+      ValidEntryArgsTb cell (cellCaller 1 .shared) ∧
+      ¬ MirProfileV3Tb.entryDom cell (cellCaller 1 .shared) ∧
+      MirProfileV3Tb.entryDom (cell false) (cellCaller 1 .shared) := by
+  refine ⟨⟨⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩, rfl⟩,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, ?_,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, ?_,
+    ⟨⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩, rfl⟩⟩
+  · intro h
+    have h : safeRefsTb cell (cellCaller 3) = true := h.2
+    cases h
+  · intro h
+    have h : safeRefsTb cell (cellCaller 1 .shared) = true := h.2
+    cases h
+
 /-- Without the conditions, the claims about a function cover every valid
 caller. -/
 theorem canary_entry_domain_default {body : Body}
     (hbytes : asksPlainBytesTb body = false)
-    (hvecs : asksPlainVecsTb body = false) (q : Query) :
+    (hvecs : asksPlainVecsTb body = false)
+    (hrefs : asksSafeRefsTb body = false) (q : Query) :
     MirProfileV3Tb.entryDom body q = ValidEntryArgsTb body q := by
   change ClaimEntryTb body q = _
-  unfold ClaimEntryTb
+  unfold ClaimEntryTb PlainEntryTb
   dsimp only
-  rw [hbytes, hvecs]
+  rw [hbytes, hvecs, hrefs]
 
 /-- This is so for a function that gets no memory of its caller, for one that
-sees a pointer there, and for an unsafe one. -/
+sees a raw pointer there, and for an unsafe one. -/
 theorem canary_entry_domain_unchanged (q : Query) :
     MirProfileV3Tb.entryDom (function byte) q =
         ValidEntryArgsTb (function byte) q ∧
-      MirProfileV3Tb.entryDom (function (.ref .mut (.ref .shared byte))) q =
-        ValidEntryArgsTb (function (.ref .mut (.ref .shared byte))) q ∧
+      MirProfileV3Tb.entryDom (function (.ref .mut (.rawPtr .shared byte))) q =
+        ValidEntryArgsTb (function (.ref .mut (.rawPtr .shared byte))) q ∧
       MirProfileV3Tb.entryDom (function (.ref .shared (.array byte 8)) true) q =
-        ValidEntryArgsTb (function (.ref .shared (.array byte 8)) true) q :=
-  ⟨rfl, rfl, rfl⟩
+        ValidEntryArgsTb (function (.ref .shared (.array byte 8)) true) q ∧
+      MirProfileV3Tb.entryDom (nested true) q =
+        ValidEntryArgsTb (nested true) q :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 /-- A call that uses the contract of an external function covers every caller
 that is valid (`runQueryTb`), while `StubRealizable` asks only about those that
@@ -169,11 +247,16 @@ same. -/
 theorem canary_entry_domain_external_function {p : Program} {b : Body}
     (h : readOnlyQueryTb p b = true) (q : Query) :
     MirProfileV3Tb.entryDom b q = ValidEntryArgsTb b q := by
-  have hasks : asksPlainBytesTb b = false ∧ asksPlainVecsTb b = false := ?_
-  · exact canary_entry_domain_default hasks.1 hasks.2 q
-  let ⟨argumentCount, locals, _, isUnsafe, _, _, _, _, _, _⟩ := b
+  have hexternal (hb : b.isExternal = false) :
+      StubBodyStaticAdmittedTb p b = false := by
+    unfold StubBodyStaticAdmittedTb
+    simp only [hb, Bool.and_false, Bool.false_and]
+  have hasks : asksPlainBytesTb b = false ∧ asksPlainVecsTb b = false ∧
+    asksSafeRefsTb b = false := ?_
+  · exact canary_entry_domain_default hasks.1 hasks.2.1 hasks.2.2 q
+  let ⟨argumentCount, locals, _, isUnsafe, _, _, isExternal, _, _, _⟩ := b
   unfold readOnlyQueryTb at h
-  unfold asksPlainBytesTb asksPlainVecsTb
+  unfold asksPlainBytesTb asksPlainVecsTb asksSafeRefsTb
   dsimp only at h
   dsimp only
   cases locals with
@@ -192,15 +275,22 @@ theorem canary_entry_domain_external_function {p : Program} {b : Body}
             | nil =>
               cases argumentCount with
               | zero =>
-                cases isUnsafe <;> cases mutability <;>
+                cases isUnsafe <;> cases mutability <;> cases isExternal <;>
                   first
-                  | exact ⟨rfl, rfl⟩
+                  | exact ⟨rfl, rfl, rfl⟩
                   | (cases width <;> cases signed <;> cases h)
+                  | (rw [hexternal rfl] at h
+                     simp only [Bool.and_false] at h
+                     cases width <;> cases signed <;> cases h)
               | succ n =>
                 cases n <;> cases isUnsafe <;> cases mutability <;>
+                  cases isExternal <;>
                   first
-                  | exact ⟨rfl, rfl⟩
+                  | exact ⟨rfl, rfl, rfl⟩
                   | (cases width <;> cases signed <;> cases h)
+                  | (rw [hexternal rfl] at h
+                     simp only [Bool.and_false] at h
+                     cases width <;> cases signed <;> cases h)
             | cons _ _ =>
               cases width <;> cases signed <;> cases mutability <;> cases h
           | _ => cases width <;> cases signed <;> cases mutability <;> cases h

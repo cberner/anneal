@@ -1446,11 +1446,11 @@ theorem canary_run_end_dangling_reference (unwinds : Bool) :
   cases unwinds with
   | false =>
     exact refused (localState false) 5 rfl rfl
-      ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩ rfl rfl
+      ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩ rfl rfl
       ⟨⟨⟨⟨⟨trivial, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩ rfl rfl rfl
   | true =>
     exact refused (localState true) 5 rfl rfl
-      ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩ rfl rfl
+      ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩ rfl rfl
       ⟨⟨⟨⟨⟨trivial, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩ rfl rfl rfl
 
 /-- The run leaves the byte 2 in a `bool`. -/
@@ -1488,11 +1488,11 @@ theorem canary_run_end_write_beside_stored (unwinds aborts : Bool) :
   cases unwinds with
   | false =>
     cases aborts <;> exact refused (behindState false) 4 rfl rfl
-      ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩ rfl rfl
+      ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩ rfl rfl
       ⟨⟨⟨⟨trivial, rfl⟩, rfl⟩, rfl⟩, rfl⟩ rfl rfl rfl
   | true =>
     cases aborts <;> exact refused (behindState true) 4 rfl rfl
-      ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩ rfl rfl
+      ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩ rfl rfl
       ⟨⟨⟨⟨trivial, rfl⟩, rfl⟩, rfl⟩, rfl⟩ rfl rfl rfl
 
 /-- The run writes to a place that the caller shares, through the `&u8` that is
@@ -1503,11 +1503,11 @@ theorem canary_run_end_write_shared (unwinds aborts : Bool) :
   cases unwinds with
   | false =>
     cases aborts <;> exact refused (sharedState false) 4 rfl rfl
-      ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩ rfl rfl
+      ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩ rfl rfl
       ⟨⟨⟨⟨trivial, rfl⟩, rfl⟩, rfl⟩, rfl⟩ rfl rfl rfl
   | true =>
     cases aborts <;> exact refused (sharedState true) 4 rfl rfl
-      ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩ rfl rfl
+      ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩ rfl rfl
       ⟨⟨⟨⟨trivial, rfl⟩, rfl⟩, rfl⟩, rfl⟩ rfl rfl rfl
 
 /-- Nor does it help if the run never ends after a write. No step of the

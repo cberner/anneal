@@ -741,6 +741,24 @@ pub fn write_reads(x: &Window<'_>) {
     unsafe { *reads += 1 };
 }
 
+// Safe code that relies on what safe callers pass.
+
+pub fn set_through(p: &mut &mut u8) {
+    **p = 5;
+}
+
+pub fn set_flag(flag: &Cell<bool>) -> u8 {
+    u8::from(flag.replace(true)) + 1
+}
+
+pub fn set_last_flag(flags: &[Cell<bool>]) {
+    flags[1].set(flags[0].get());
+}
+
+pub fn has_flag(flag: &Option<Cell<bool>>) -> u8 {
+    u8::from(flag.is_some())
+}
+
 // Function pointers, which the caller can call.
 
 pub fn make_fn(address: &usize) -> fn() -> u8 {
@@ -1894,6 +1912,24 @@ pub fn miri_write_through() -> u8 {
     write_through(&mut x);
     *x
 }
+pub fn miri_set_through() -> u8 {
+    let mut byte = black_box(1);
+    let mut p = &mut byte;
+    set_through(&mut p);
+    *p
+}
+pub fn miri_set_flag() -> u8 {
+    let flag = Cell::new(black_box(true));
+    set_flag(&flag) + u8::from(flag.get())
+}
+pub fn miri_set_last_flag() -> u8 {
+    let flags = [Cell::new(black_box(true)), Cell::new(false)];
+    set_last_flag(&flags);
+    u8::from(flags[1].get())
+}
+pub fn miri_has_flag() -> u8 {
+    has_flag(&const { None })
+}
 pub fn miri_write_reads() -> u8 {
     let mut byte = black_box(1);
     let window = Window { byte: &mut byte, reads: Cell::new(0) };
@@ -2356,6 +2392,18 @@ private noncomputable def leftOutTb (p : Program) (q : Query) : Bool :=
     !emptyVecsPlainTb ((body.locals.drop 1).take body.argumentCount) q.args
       q.callerMem
 
+/-- Whether the claims about the first body of `p` leave out the caller `q`,
+because no safe code can make its references. -/
+private noncomputable def notSafeTb (p : Program) (q : Query) : Bool :=
+  match Trusted.MirSemantics.getElem? p.bodies p.entryDefId with
+  | none => false
+  | some body => asksSafeRefsTb body && !safeRefsTb body q
+
+/-- Whether the run can start from `q` (`ValidEntryArgsTb`). -/
+private def startsTb (p : Program) (q : Query) : Prop :=
+  ∃ body, Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some body ∧
+    ValidEntryArgsTb body q
+
 /-- Whether the claims about the first body of `p` cover `q`. -/
 private noncomputable def coveredTb (p : Program) (q : Query) : Prop :=
   ∃ body, Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some body ∧
@@ -2369,11 +2417,13 @@ private theorem covered {p : Program} {q : Query} (body : Body)
         q.args q.callerMem = true)
     (hvecs : asksPlainVecsTb body = false ∨
       emptyVecsPlainTb ((body.locals.drop 1).take body.argumentCount)
-        q.args q.callerMem = true) : coveredTb p q := by
+        q.args q.callerMem = true)
+    (hrefs : asksSafeRefsTb body = false ∨ safeRefsTb body q = true) :
+    coveredTb p q := by
   refine ⟨body, hbody, ?_⟩
-  unfold ClaimEntryTb
+  unfold ClaimEntryTb PlainEntryTb
   cases h : asksPlainBytesTb body <;> cases h' : asksPlainVecsTb body <;>
-    simp_all
+    cases h'' : asksSafeRefsTb body <;> simp_all
 ";
 
 /// A caller that uses what the function has left.
@@ -2386,6 +2436,9 @@ enum Caller {
     /// Safe code cannot call the function like that, but the entry domain has
     /// this caller.
     Impossible,
+    /// Safe code cannot call the function like that either, and the claims
+    /// leave this caller out. A run can start from it.
+    NotSafe,
     /// It waits forever, because the function never returns. Miri cannot run
     /// this one.
     Waits,
@@ -2484,7 +2537,7 @@ fn buffer(alloc_id: u64, buffer: u64) -> LeanAllocation {
 
 #[test]
 fn run_end_tb_differential_probes_pass_live() {
-    use Caller::{Impossible, LeftOut, Reads, Undefined, Waits};
+    use Caller::{Impossible, LeftOut, NotSafe, Reads, Undefined, Waits};
     use End::{Aborts, Endless, Faults, Loops, Refused, Returns, Stops};
 
     let env = LiveV2Env::prepare();
@@ -2534,6 +2587,16 @@ fn run_end_tb_differential_probes_pass_live() {
     };
     let pair = |pointer| pair_as(ptr_arg(Some(pointer), 0));
     let first = || ptr_arg(Some(2), 0);
+    // A reference to read-only memory.
+    let constant = |bytes: &[u8]| {
+        let mut query = on(&[2], None, vec![allocation(2, 0, bytes, None)]);
+        query.caller_mem[0].mutability = LeanMutability::Shared;
+        query
+    };
+    let flags_of = |bytes: &[u8]| LeanQuery {
+        args: vec![slice_arg(Some(2), 0, bytes.len() as u64)],
+        caller_mem: vec![allocation(2, 0, bytes, None)],
+    };
     // And a reference to both bytes before it.
     let mut alias = pair(3);
     alias.args.insert(0, slice_arg(Some(2), 0, 2));
@@ -2799,16 +2862,15 @@ fn run_end_tb_differential_probes_pass_live() {
         // And one whose `count` and `*seen` are the same byte.
         ("count_beside", "count_beside", with(&[4, 3], None), Reads(3), Returns),
         ("count_beside_same", "count_beside", with(&[2, 3], None), Impossible, Refused),
-        // `set_level` may do its work. The entry domain also has a caller whose
-        // `verbose` is the byte `level`. No safe code can build it, so the end
-        // asks nothing of its run.
+        // `set_level` may do its work. A run can also start from a caller whose
+        // `verbose` is the byte `level`. The end asks nothing of it.
         ("set_level", "set_level", with(&[6], Some(2)), Reads(3), Returns),
         ("set_level_raw", "set_level_raw", with(&[6], Some(2)), Reads(3), Returns),
         (
             "set_level_raw_self",
             "set_level_raw",
             on(&[6], Some(2), vec![config(6, 8)]),
-            Impossible,
+            NotSafe,
             Returns,
         ),
         ("write_beside_ub", "write_beside", pair(2), Undefined, Refused),
@@ -2933,17 +2995,33 @@ fn run_end_tb_differential_probes_pass_live() {
         ("write_field_payload_ub", "write_field_payload", behind(payload()), Undefined, Refused),
         ("write_deep_nonzero_ub", "write_deep_nonzero", deep(word()), Undefined, Stops),
         ("write_deep_payload_ub", "write_deep_payload", deep(payload()), Undefined, Stops),
-        // The entry domain also has a caller whose reference leads to the place
-        // that it is stored in. No safe code can build it (#149), and the write
-        // is undefined behavior there. `write_code` has no such caller, because
-        // no aligned pointer has the value of a `Code`.
+        // A run can also start from a caller whose reference leads to the place
+        // that it is stored in. The write is undefined behavior there.
+        // `write_code` has no such caller, because no aligned pointer has the
+        // value of a `Code`.
         (
             "write_behind_self",
             "write_behind",
             on(&[3], None, vec![allocation(3, 3, &[0; 8], Some(3))]),
-            Impossible,
+            NotSafe,
             Faults,
         ),
+        ("set_through", "set_through", with(&[3], None), Reads(5), Returns),
+        (
+            "set_through_self",
+            "set_through",
+            on(&[3], None, vec![allocation(3, 3, &[0; 8], Some(3))]),
+            NotSafe,
+            Faults,
+        ),
+        // It can also start with a `Cell` that has no valid value, or is in
+        // read-only memory. A constant can have the type of an `Option` of one.
+        ("set_flag", "set_flag", with(&[2], None), Reads(3), Returns),
+        ("set_flag_invalid", "set_flag", with(&[14], None), NotSafe, Faults),
+        ("set_flag_constant", "set_flag", constant(&[1]), NotSafe, Faults),
+        ("set_last_flag", "set_last_flag", flags_of(&[1, 0]), Reads(1), Returns),
+        ("set_last_flag_invalid", "set_last_flag", flags_of(&[1, 7]), NotSafe, Faults),
+        ("has_flag", "has_flag", constant(&[0, 0]), Reads(0), Returns),
         ("read_behind", "read_behind", with(&[3, 4], None), Reads(2), Returns),
         ("write_through", "write_through", with(&[3], None), Reads(2), Returns),
         ("write_reads", "write_reads", with(&[9], None), Reads(2), Returns),
@@ -3068,12 +3146,20 @@ fn run_end_tb_differential_probes_pass_live() {
             lean.push_str(&format!("{theorem} := by decide +kernel\n"));
             continue;
         }
+        let starts = "by unfold ValidEntryArgsTb ValidEntryArgsTbWith; decide +kernel";
+        if let NotSafe = caller {
+            lean.push_str(&format!(
+                "theorem not_safe_{id} : notSafeTb {run} = true := by decide +kernel\n\
+                 theorem starts_{id} : startsTb {run} := ⟨_, rfl, {starts}⟩\n"
+            ));
+            continue;
+        }
         // The claims cover every other caller here. So the ones about a
         // function are false if the run for one of its callers does not return.
         lean.push_str(&format!(
             "theorem entry_{id} : coveredTb {run} :=\n\
-             \x20 covered _ rfl (by unfold ValidEntryArgsTb ValidEntryArgsTbWith; decide +kernel)\n\
-             \x20   (by decide +kernel) (by decide +kernel)\n"
+             \x20 covered _ rfl ({starts})\n\
+             \x20   (by decide +kernel) (by decide +kernel) (by decide +kernel)\n"
         ));
     }
     env.check_lean_file(&work_dir, &compiled.lean_path, "RunEndTb.lean", &lean);
@@ -3087,7 +3173,7 @@ fn run_end_tb_differential_probes_pass_live() {
             let (expected, result) = match caller {
                 Reads(byte) | LeftOut(byte) => (Expectation::Pass, Some(value(*byte))),
                 Undefined => (Expectation::Ub, None),
-                Impossible | Waits => return None,
+                Impossible | NotSafe | Waits => return None,
             };
             Some(mk_miri_case(id, &miri_source, &format!("miri_{id}"), expected, result))
         })
@@ -3100,7 +3186,7 @@ fn run_end_tb_differential_probes_pass_live() {
                 assert_eq!(miri(), LegOutcome::Ok(canonical_mir_value(&value(*byte))), "{id}");
             }
             Undefined => assert!(matches!(miri(), LegOutcome::Ub(_)), "{id}: {:?}", miri()),
-            Impossible | Waits => {}
+            Impossible | NotSafe | Waits => {}
         }
     }
 }

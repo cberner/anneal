@@ -310,7 +310,66 @@ fn compute_sized_freeze_spans<'tcx>(
     Ok(spans)
 }
 
-fn compute_pointee_facts<'tcx>(
+/// Whether every value of the type `t` has an `UnsafeCell` with at least one
+/// byte (`TbLocalFacts::has_cell`).
+///
+/// This says no if the only `UnsafeCell` is in an enum or a union. The value
+/// can be one without it, such as `None` of an `Option<Cell<u8>>`. `rustc` also
+/// looks at the value to find out if a constant has an `UnsafeCell`, so
+/// `&None::<Cell<u8>>` can be a constant in read-only memory. A value with one
+/// cannot (`compiler/rustc_const_eval/src/check_consts/qualifs.rs:73-77`,
+/// `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+///
+/// > "/// Constant containing interior mutability (`UnsafeCell<T>`).
+/// > /// This must be ruled out to make sure that evaluating the constant at
+/// > /// compile-time and at *any point* during the run-time would produce the
+/// > /// same result. In particular, promotion of temporaries must not change
+/// > /// program behavior; if the promoted could be written to, that would be a
+/// > /// problem."
+fn always_has_cell<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    t: ty::Ty<'tcx>,
+    depth: usize,
+) -> Result<bool> {
+    if depth == 0 {
+        return Err(format!("search for an UnsafeCell nests too deeply in {t:?}"));
+    }
+    if t.is_freeze(tcx, typing_env) {
+        return Ok(false);
+    }
+    if is_sysroot_unsafe_cell(tcx, t) {
+        let layout = tcx
+            .layout_of(typing_env.as_query_input(t))
+            .map_err(|err| format!("failed to compute the layout of {t:?}: {err}"))?;
+        return Ok(layout.size.bytes() != 0);
+    }
+    let parts: Vec<ty::Ty<'tcx>> = match *t.kind() {
+        ty::Adt(adt, args) if adt.is_struct() => adt
+            .non_enum_variant()
+            .fields
+            .iter()
+            .map(|field| {
+                tcx.try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
+                    .map_err(|_| format!("failed to normalize a field of {t:?}"))
+            })
+            .collect::<Result<_>>()?,
+        ty::Tuple(elems) => elems.iter().collect(),
+        ty::Closure(_, args) => args.as_closure().upvar_tys().iter().collect(),
+        ty::Array(elem, len) if len.try_to_target_usize(tcx).is_some_and(|len| len != 0) => {
+            vec![elem]
+        }
+        _ => Vec::new(),
+    };
+    for part in parts {
+        if always_has_cell(tcx, typing_env, part, depth - 1)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn compute_pointee_facts<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     raw_pointee: ty::Ty<'tcx>,
@@ -340,6 +399,7 @@ fn compute_pointee_facts<'tcx>(
             is_unsafe_unpin: true,
             freeze_spans: Vec::new(),
             is_dyn_trait: false,
+            has_cell: always_has_cell(tcx, typing_env, elem, MAX_FREEZE_VISIT_DEPTH)?,
         }));
     }
     let spans = compute_sized_freeze_spans(tcx, typing_env, pointee, MAX_FREEZE_VISIT_DEPTH)?;
@@ -352,6 +412,7 @@ fn compute_pointee_facts<'tcx>(
         is_unsafe_unpin: true,
         freeze_spans,
         is_dyn_trait: false,
+        has_cell: always_has_cell(tcx, typing_env, pointee, MAX_FREEZE_VISIT_DEPTH)?,
     }))
 }
 

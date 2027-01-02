@@ -48,12 +48,11 @@ field is a `&'a mut State<'a>`) and `State.head: Option<&'a mut gz_header>`.
    reference is never null), dereferences it, and writes through it. For a
    `None` entry value, the downcast has no verdict (`.unsupported`), because
    Rust reads no tag there. What is undefined is the use of the null reference.
-6. **Stored references may overlap** (`canary_stored_ref_overlap`): the entry
-   states of a claim include those in which the reference stored in a `RefPair`
-   leads back to the `RefPair`, or into the buffer of a `Box` argument. In the
-   former, writing through it is undefined. If the function reaches it through a
-   shared reference, the write is wrong for some safe callers too, and the run
-   is refused in the other states (`tbReadOnlyKept`).
+6. **Stored references may overlap** (`canary_stored_ref_overlap`): a run can
+   start in a state in which the reference stored in a `RefPair` leads back to
+   the `RefPair`, or into the buffer of a `Box` argument. In the former, writing
+   through it is undefined. No safe code can make such arguments, so no claim
+   about a safe function covers them (`safeRefsTb`).
 
 Each run first proves, by `rfl`, that `initStateTbWith` produces a literal
 initial state, and then checks a Boolean summary of the run from that literal,
@@ -497,13 +496,18 @@ theorem canary_option_ref_field :
 
 /-- See the module docstring, item 6. -/
 theorem canary_stored_ref_overlap :
-    ValidEntryArgsTb (nestedRefBody false) (nestedRefQuery 1) ∧
-    ValidEntryArgsTb (nestedRefBody false) (nestedRefQuery 2) ∧
-    ValidEntryArgsTb refPairBoxBody
-      { nestedRefQuery 1 with
-        args := [.ptr ⟨some 2, 0, .isize⟩, .boxPtr ⟨some 1, 0, .isize⟩ none] } :=
-  ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩,
-    ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩⟩
+    let boxQuery : Query := { nestedRefQuery 1 with
+      args := [.ptr ⟨some 2, 0, .isize⟩, .boxPtr ⟨some 1, 0, .isize⟩ none] }
+    ClaimEntryTb (nestedRefBody false) (nestedRefQuery 1) ∧
+      (ValidEntryArgsTb (nestedRefBody false) (nestedRefQuery 2) ∧
+        ¬ ClaimEntryTb (nestedRefBody false) (nestedRefQuery 2)) ∧
+      ValidEntryArgsTb refPairBoxBody boxQuery ∧
+        ¬ ClaimEntryTb refPairBoxBody boxQuery := by
+  refine ⟨⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩,
+    ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, fun h => ?_⟩,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, fun h => ?_⟩
+  · exact Bool.noConfusion (h.2 : false = true)
+  · exact Bool.noConfusion (h.2 : false = true)
 
 end Anneal.MiriTreeBorrows.NestedRef
 

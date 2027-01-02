@@ -114,13 +114,21 @@ structure MiriFreezeSpan where
 `c92d1d9754c9dd585b6b9d6949ae67e5e4665d6a`). Defaults represent the strictest
 ordinary `Freeze + Unpin` sized pointee (`isFreeze := true`, `isUnpin := true`,
 `isUnsafeUnpin := true`, `freezeSpans := []`, `isDynTrait := false`), so an
-omitted entry never weakens Tree Borrows aliasing checks. -/
+omitted entry never weakens Tree Borrows aliasing checks.
+
+`hasCell` says that every value of the type has an `UnsafeCell` with at least
+one byte. `isFreeze` and `freezeSpans` do not show that: an `Option<Cell<u8>>`
+can be `None`, and then the reference can lead to a constant in read-only
+memory. A claim leaves out callers with `hasCell` memory that is read-only
+(`Trusted.MirSemantics.placeSafeTb`), so the default `false` covers more callers
+than `true`. -/
 structure MiriTypeFacts where
   isFreeze : Bool := true
   isUnpin : Bool := true
   isUnsafeUnpin : Bool := true
   freezeSpans : List MiriFreezeSpan := []
   isDynTrait : Bool := false
+  hasCell : Bool := false
 
 /-- Per-body type facts and policy configuration for Profile v3 Tree Borrows
 execution (`MirProfileV3Tb`). Carried directly on `Body.tbMeta` so every

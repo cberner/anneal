@@ -1075,6 +1075,10 @@ pub struct TbLocalFacts {
     pub freeze_spans: Vec<TbFreezeSpan>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_dyn_trait: bool,
+    /// Whether every value of the type has an `UnsafeCell` with at least one
+    /// byte (`Trusted.MirAst.MiriTypeFacts.hasCell`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_cell: bool,
 }
 
 impl TbLocalFacts {
@@ -1084,6 +1088,7 @@ impl TbLocalFacts {
             && self.is_unsafe_unpin
             && self.freeze_spans.is_empty()
             && !self.is_dyn_trait
+            && !self.has_cell
     }
 }
 

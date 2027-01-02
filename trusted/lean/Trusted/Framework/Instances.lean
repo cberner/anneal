@@ -485,8 +485,10 @@ keeps `tbEntryValueSpans` and `FnEntry` retags shallow on `&StructWithRef`
 pointees with the target allocation's root tag, so caller-side aliasing of
 nested references is assumed, not checked, except that a run may not write to
 a place that its caller reaches through one of them and shares
-(`tbReadOnlyKept`): bodies whose return or argument locals hold a reference
-behind another pointer (`bodyHasNestedRefEntryTb`) additionally retain
+(`tbReadOnlyKept`), and that no claim about a safe function covers a caller with
+two ways to what a mutable one leads to (`safeRefsTb`): bodies whose return or
+argument locals hold a reference behind another pointer
+(`bodyHasNestedRefEntryTb`) additionally retain
 `DisclosedGap.callerNestedRefAliasing "mir_profile_v3_tb"`, ordered after
 `callerRawPtrAliasing`. External stub bodies retain
 `DisclosedGap.unverifiedDownstream "uninspected_stub_body"`. -/

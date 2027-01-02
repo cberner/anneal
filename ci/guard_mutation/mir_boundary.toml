@@ -1132,6 +1132,163 @@ theorem_name = "refute_boundary_tb_plain_vecs"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "boundary_tb_entry_safe_refs"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "A claim can have the condition on the references in the arguments"
+anchor = "  | true => PlainEntryTb body q ∧ safeRefsTb body q = true"
+replacement = "  | true => PlainEntryTb body q"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_apart"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_entry_apart"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "A claim leaves out callers with two ways to what a mutable reference leads to"
+anchor = """
+  tbAllPairs (fun p r => !tbPlacesClash p r) places &&
+"""
+replacement = """
+  true &&
+"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_apart"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_entry_cell_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "A claim leaves out callers with an invalid value in an UnsafeCell"
+anchor = """
+    match refValidInMemTb m .shared p.ty v { isFreeze := true } none vtables with
+    | .error .undefined => false
+"""
+replacement = """
+    match refValidInMemTb m .shared p.ty v { isFreeze := true } none vtables with
+    | .error .undefined => true
+"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_cell"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_entry_cell_facts"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "The value in an UnsafeCell is checked as if the cell was not there"
+anchor = "    match refValidInMemTb m .shared p.ty v { isFreeze := true } none vtables with"
+replacement = "    match refValidInMemTb m .shared p.ty v p.facts none vtables with"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_cell"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_entry_cell_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "The value in an UnsafeCell is the one that the reference leads to"
+anchor = "        | _, some _ => valid (.ptr ⟨some aid, .ofNat off, .isize⟩)"
+replacement = "        | _, some _ => valid (.ptr ⟨some aid, 0, .isize⟩)"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_cell"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_entry_cell_writable"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "A claim leaves out callers with an UnsafeCell in read-only memory"
+anchor = "          | some a => Mutability.beq a.mutability .mut"
+replacement = "          | some _ => true"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_cell"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_entry_cell_constant"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "A claim covers callers with a constant whose type can have an UnsafeCell"
+anchor = """
+        (!p.facts.hasCell ||
+          match"""
+replacement = """
+        (false ||
+          match"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_cell"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_entry_cell_slice"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "Every element of a slice of UnsafeCells is checked"
+anchor = "            (.ofNat (Nat.div size l.size)))"
+replacement = "            1)"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_cell_slice"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_safe_refs_unsafe"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "asksSafeRefsTb is false for an unsafe function"
+anchor = "  !body.isUnsafe && !body.isExternal &&"
+replacement = "  !body.isExternal &&"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_safe_refs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_safe_refs_external"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "asksSafeRefsTb is false for an external function"
+anchor = "  !body.isUnsafe && !body.isExternal &&"
+replacement = "  !body.isUnsafe &&"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_safe_refs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_safe_refs_stored"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "asksSafeRefsTb looks for references that are stored in memory"
+anchor = "    | .ref _ t | .box t | .vec t => tyReachesTb isRef t"
+replacement = "    | .ref _ t => tyReachesTb isRef t"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_safe_refs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_safe_refs_cells"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "asksSafeRefsTb looks for a parameter that leads to an UnsafeCell"
+anchor = "  tmeta.localFacts.any (fun x => has x.2) ||"
+replacement = "  false ||"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_safe_refs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_safe_refs_cell_fields"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "asksSafeRefsTb looks for a field that leads to an UnsafeCell"
+anchor = "    tmeta.structFieldFacts.any (fun x => has x.2)"
+replacement = "    false"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_safe_refs"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "boundary_tb_entry_field_offset"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"

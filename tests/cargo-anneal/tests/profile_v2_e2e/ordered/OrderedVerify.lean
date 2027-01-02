@@ -21,6 +21,8 @@ import TableProgressLaws
 import ProgressExamples
 import MemberExamples
 import MultiSet
+import PredicateMap
+import Entry
 import LoanExamples
 import GapOrder
 import GapClient
@@ -47,7 +49,10 @@ theorem verify : UnitTheoremV2 ⟨Captured.program, specs⟩ := by
       TableApi.law result.2.2.1 result.2.2.2.1, TableProgress.law result.2.2.2.1,
       InsertRun.law, InsertRun.Resume.law, MutCursor.law,
       Edit.law (Update.issued result.2.2.1 result.2.2.2.1 result.2.2.2.2.2)
-        observations, TableProgress.Multi.Map.law⟩,
+        observations,
+      TableProgress.Multi.Map.law,
+      TableProgress.Predicates.law MutCursor.law.exactlyOnce,
+      TableProgress.Predicates.examples, histories observations, TableApi.Entry.law⟩,
     CheckModes.checked⟩
 
 theorem selectedModes {p : Trusted.MirAst.Program} (ok : specs.property p) :

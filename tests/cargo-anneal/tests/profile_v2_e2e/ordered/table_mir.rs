@@ -22,6 +22,7 @@ extern crate rustc_hir;
 extern crate rustc_interface;
 extern crate rustc_middle;
 extern crate rustc_session;
+extern crate rustc_span;
 extern crate rustc_target;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,6 +33,7 @@ use rustc_middle::{
     ty::{self, TyCtxt, TypeVisitableExt, TypingEnv},
 };
 
+mod entry_mir;
 mod progress_mir;
 
 // redb requires one shared late-bound lifetime for both predicate arguments.
@@ -88,7 +90,8 @@ fn methods<'tcx>(tcx: TyCtxt<'tcx>, key: ty::Ty<'tcx>) -> Vec<ty::Instance<'tcx>
     )));
     let full =
         get_ty(tcx.parent(named("<core::ops::RangeFull as key_range::KeyRange<K>>::key_bounds")));
-    let mut pending = Vec::new();
+    let mut pending = entry_mir::roots(tcx, key);
+    let entry_roots = pending.len();
     // Visit the multimap roots last so existing call indices stay stable.
     for path in [
         "<multimap_table::MultimapTable<'_, K, V> as table::ReadableTableMetadata>::len",
@@ -173,7 +176,7 @@ fn methods<'tcx>(tcx: TyCtxt<'tcx>, key: ty::Ty<'tcx>) -> Vec<ty::Instance<'tcx>
             push(get_ty(named("table::ReadOnlyTable")), range);
         }
     }
-    assert_eq!(pending.len(), 66 + progress_mir::ROOTS.len());
+    assert_eq!(pending.len(), 66 + progress_mir::ROOTS.len() + entry_roots);
     pending
 }
 fn is_root(path: &str) -> bool {
@@ -481,7 +484,7 @@ fn method(path: &str, name: &str) -> Option<&'static str> {
         "tree_store::btree_cursor::CursorPosition::has_entry" => "hasEntry",
         "tree_store::btree_cursor::Branch::into_parts" => "intoParts",
         "tree_store::btree_cursor::CursorMut::<'a, 'b, K, V>::seek_to::{closure#0}" => "seekFetch",
-        _ => return progress_mir::method(path),
+        _ => return progress_mir::method(path).or_else(|| entry_mir::method(path)),
     })
 }
 // These calls have their own executions and state transitions. Preserve
@@ -692,6 +695,8 @@ fn check_layout<'tcx>(tcx: TyCtxt<'tcx>, ty: ty::Ty<'tcx>, checked: &mut BTreeSe
             (false, &["name", "tree", "num_values", "mem", "transaction_guard", "_value_type"])
         }
         "table::Table" => (false, &["name", "transaction", "tree"]),
+        "table::Entry" => (true, &["Occupied", "Vacant"]),
+        "table::OccupiedEntry" | "table::VacantEntry" => (false, &["tree", "key"]),
         "table::ReadOnlyTable" => (false, &["name", "tree", "transaction_guard"]),
         "table::OwnedAccessGuard" => (false, &["inner", "_transaction_guard"]),
         "table::Range" | "table::Cursor" => (false, &["inner", "_transaction_guard", "_lifetime"]),
@@ -772,6 +777,11 @@ fn check_layout<'tcx>(tcx: TyCtxt<'tcx>, ty: ty::Ty<'tcx>, checked: &mut BTreeSe
         "tree_store::page_store::base::PageImpl" => (false, &["mem", "page_number"]),
         "tree_store::btree_base::AccessGuard" => {
             (false, &["page", "offset", "len", "on_drop", "_value_type"])
+        }
+        "tree_store::btree_base::AccessGuardMut" => (false, &["entry", "tree", "key_width"]),
+        "tree_store::btree_base::MutEntry" => (true, &["Leaf", "Detached"]),
+        "tree_store::btree_base::AccessGuardMutInPlace" => {
+            (false, &["page", "offset", "len", "_value_type"])
         }
         "error::StorageError" => (
             true,
@@ -1010,6 +1020,29 @@ fn expression<'tcx>(
             pending.push(ty::Instance::new_raw(id, ga));
             format!(".aggregate (some {tag}) []")
         }
+        Cast(
+            mir::CastKind::PointerCoercion(ty::adjustment::PointerCoercion::Unsize, _),
+            op,
+            to,
+        ) => {
+            // The detached entry concatenates a two-element array of
+            // slices. In the projection the array already carries its length.
+            let ty::Ref(_, slice, mir::Mutability::Not) = *to.kind() else {
+                panic!("unexpected unsizing target {to:?}")
+            };
+            let from = op.ty(&body.local_decls, tcx);
+            let ty::Ref(_, array, mir::Mutability::Not) = *from.kind() else {
+                panic!("unexpected unsizing source {from:?}")
+            };
+            let ty::Array(item, count) = *array.kind() else {
+                panic!("unexpected unsizing source {from:?}")
+            };
+            assert_eq!(count.try_to_target_usize(tcx), Some(2));
+            assert!(matches!(*slice.kind(), ty::Slice(of) if of == item));
+            assert!(matches!(*item.kind(), ty::Ref(_, el, mir::Mutability::Not)
+                if matches!(*el.kind(), ty::Slice(u8) if u8 == tcx.types.u8)));
+            format!(".use ({}) false", arg(tcx, op))
+        }
         // On the pinned target the pair count cast preserves all bits.
         Cast(mir::CastKind::IntToInt, op, to)
             if op.ty(&body.local_decls, tcx) == tcx.types.usize && *to == tcx.types.u64 =>
@@ -1047,9 +1080,12 @@ fn expression<'tcx>(
             let tag = match &**kind {
                 mir::AggregateKind::Array(t) => {
                     assert_eq!(fields.len(), 2);
-                    assert_eq!(
-                        tcx.def_path_str(t.ty_adt_def().unwrap().did()),
-                        "tree_store::btree_cursor::Direction"
+                    assert!(
+                        t.ty_adt_def().is_some_and(|adt| tcx.def_path_str(adt.did())
+                            == "tree_store::btree_cursor::Direction")
+                            || matches!(t.kind(), ty::Ref(_, el, m)
+                            if *m == mir::Mutability::Not && el.is_slice()
+                                && el.sequence_element_type(tcx) == tcx.types.u8)
                     );
                     "none".to_owned()
                 }
@@ -1177,18 +1213,36 @@ fn blocks<'tcx>(
                             .unwrap()
                             .unwrap();
                     if let ty::InstanceKind::FnPtrShim(_, sig) = inst.def {
-                        assert_eq!(tcx.def_path_str(inst.def_id()), "core::ops::FnMut::call_mut");
+                        let kind = if entry_mir::is_entry(role) {
+                            "core::ops::FnOnce::call_once"
+                        } else {
+                            "core::ops::FnMut::call_mut"
+                        };
+                        assert_eq!(tcx.def_path_str(inst.def_id()), kind);
                         assert_eq!(inst.args.type_at(0), sig);
+                    } else if matches!(inst.def, ty::InstanceKind::Virtual(..)) {
+                        assert_eq!(
+                            (role, tcx.def_path_str(inst.def_id()).as_str()),
+                            (
+                                "entryGuardInsert",
+                                "tree_store::btree_base::ReplaceValue::replace_value"
+                            )
+                        );
                     } else {
                         assert!(matches!(inst.def, ty::InstanceKind::Item(_)), "{inst:?}");
                     }
                     let path = tcx.def_path_str(inst.def_id());
                     let name = tcx.def_path_str_with_args(inst.def_id(), inst.args);
+                    let separate = multi_service(role, &path).or_else(|| {
+                        if entry_mir::is_entry(role) {
+                            entry_mir::service(tcx, role, &path, inst)
+                        } else {
+                            None
+                        }
+                    });
                     let site = if let Some(role) =
                         instance_role(tcx, inst, &path, &name).filter(|m| {
-                            multi_service(role, &path).is_none()
-                                && !boundary(&path)
-                                && !progress_mir::separate(m)
+                            separate.is_none() && !boundary(&path) && !progress_mir::separate(m)
                         }) {
                         pending.push(inst);
                         if tcx.def_path_str(id) == "core::ops::FnOnce::call_once" {
@@ -1200,10 +1254,15 @@ fn blocks<'tcx>(
                             format!("(.invoke .{role})")
                         }
                     } else {
-                        let op = multi_service(role, &path).unwrap_or_else(|| service(&path));
+                        let op = separate.unwrap_or_else(|| service(&path));
                         if matches!(
                             op,
-                            "mapBound" | "mapOption" | "mapResult" | "bindResult" | "mapOr"
+                            "mapBound"
+                                | "mapOption"
+                                | "mapResult"
+                                | "bindResult"
+                                | "mapOr"
+                                | "okOrElse"
                         ) {
                             let closure = args[if op == "mapOr" { 2 } else { 1 }]
                                 .node
@@ -1332,9 +1391,9 @@ impl Driver {
             ids.push(entry);
         }
 
-        assert_eq!(checked.len(), 56, "{checked:?}");
-        assert_eq!(ids.len(), 233);
-        assert_eq!(roles.len(), 233);
+        assert_eq!(checked.len(), 62, "{checked:?}");
+        assert_eq!(ids.len(), 262);
+        assert_eq!(roles.len(), 262);
 
         self.definitions
             .push_str(&format!("def {suffix} : List Instance := {}\n\n", list(ids.into_iter())));
@@ -1371,7 +1430,7 @@ fn main() {
     let mut driver = Driver::default();
     rustc_driver::run_compiler(&std::env::args().collect::<Vec<_>>(), &mut driver);
 
-    assert_eq!(driver.bodies.len(), 233);
+    assert_eq!(driver.bodies.len(), 262);
     println!("prelude\nimport TableCodeSpec\n\nnamespace TableApi.Mir\n");
     for (role, (_, code)) in &driver.bodies {
         println!("def {role}Code : List Block :=\n  {code}\n");

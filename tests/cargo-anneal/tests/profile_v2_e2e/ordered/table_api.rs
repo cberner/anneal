@@ -171,7 +171,7 @@ fn index(source: &str) -> Instances<'_> {
     let mut entries = BTreeMap::<_, BTreeMap<_, _>>::new();
     let mut lines = source.lines();
     for kind in ["words", "slices"] {
-        for i in 0..233 {
+        for i in 0..262 {
             let heading = format!("def {kind}{i} : Instance :=");
             let line = lines.find(|line| line.ends_with(" : Instance :="));
             assert_eq!(line, Some(heading.as_str()), "unexpected table instance");
@@ -186,7 +186,7 @@ fn index(source: &str) -> Instances<'_> {
             );
         }
     }
-    assert_eq!(entries.len(), 233, "unpaired table roles");
+    assert_eq!(entries.len(), 262, "unpaired table roles");
     assert!(!lines.any(|line| line.ends_with(" : Instance :=")));
     entries
 }
@@ -715,6 +715,132 @@ const METHODS: &[Coverage] = &[
         "TableProgress.Multi.Map.Reads",
         "TableProgress.Multi.Map.Law",
     ),
+    (
+        "table::Table::<'txn, K, V>::entry",
+        &["tableEntry"],
+        "TableApi.Entry.Opening",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "table::Table::<'txn, K, V>::get_mut",
+        &["tableGetMut"],
+        "TableApi.Entry.Opening",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "table::Table::<'_, K, V>::insert_reserve",
+        &["tableReserve"],
+        "TableApi.Entry.Reservation",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "table::Entry::<'a, 'k, K, V>::key",
+        &["entryKey"],
+        "TableApi.Entry.Keys",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "table::Entry::<'a, 'k, K, V>::or_insert",
+        &["entryOrInsert"],
+        "TableApi.Entry.CallbackCalls",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "table::Entry::<'a, 'k, K, V>::or_insert_with",
+        &["entryOrInsertWith"],
+        "TableApi.Entry.CallbackCalls",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "table::Entry::<'a, 'k, K, V>::or_insert_with_key",
+        &["entryOrInsertWithKey"],
+        "TableApi.Entry.CallbackCalls",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "table::Entry::<'a, 'k, K, V>::and_modify",
+        &["entryAndModify"],
+        "TableApi.Entry.CallbackCalls",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "table::OccupiedEntry::<'a, 'k, K, V>::key",
+        &["occupiedKey"],
+        "TableApi.Entry.Keys",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "table::OccupiedEntry::<'a, 'k, K, V>::get",
+        &["occupiedGet"],
+        "TableApi.Entry.Access",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "table::OccupiedEntry::<'a, 'k, K, V>::get_mut",
+        &["occupiedGetMut"],
+        "TableApi.Entry.Access",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "table::OccupiedEntry::<'a, 'k, K, V>::into_mut",
+        &["occupiedIntoMut"],
+        "TableApi.Entry.Access",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "table::OccupiedEntry::<'a, 'k, K, V>::insert",
+        &["occupiedInsert"],
+        "TableApi.Entry.Inserting",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "table::OccupiedEntry::<'a, 'k, K, V>::remove",
+        &["occupiedRemove"],
+        "TableApi.Entry.Access",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "table::OccupiedEntry::<'a, 'k, K, V>::remove_entry",
+        &["occupiedRemoveEntry"],
+        "TableApi.Entry.Access",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "table::VacantEntry::<'a, 'k, K, V>::key",
+        &["vacantKey"],
+        "TableApi.Entry.Keys",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "table::VacantEntry::<'a, 'k, K, V>::into_key",
+        &["vacantIntoKey"],
+        "TableApi.Entry.Keys",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "table::VacantEntry::<'a, 'k, K, V>::insert",
+        &["vacantInsert"],
+        "TableApi.Entry.Inserting",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "tree_store::btree_base::AccessGuardMut::<'a, V>::insert",
+        &["entryGuardInsert"],
+        "TableApi.Entry.GuardInsert",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "tree_store::btree_base::AccessGuardMut::<'a, V>::value",
+        &["entryGuardValue"],
+        "TableApi.Entry.GuardValue",
+        "TableApi.Entry.Law",
+    ),
+    (
+        "<tree_store::btree_base::AccessGuardMutInPlace<'_, V> as core::convert::AsMut<<V as types::MutInPlaceValue>::BaseRefType>>::as_mut",
+        &["reservedBytes"],
+        "TableApi.Entry.ReservedSlice",
+        "TableApi.Entry.Law",
+    ),
 ];
 
 fn definition(path: &str) -> String {
@@ -753,7 +879,7 @@ pub(super) fn progress_claims() -> BTreeMap<&'static str, Value> {
     ] {
         assert!(closure::required(true).any(|(_, n)| n == required), "missing {required}");
     }
-    assert_eq!(claims.len(), 104);
+    assert_eq!(claims.len(), 125);
     claims
 }
 
@@ -798,12 +924,23 @@ fn link(report: &mut Value, source: &str) {
         assert_ne!(record["surface"], "trait declaration");
         let mut instances = BTreeMap::new();
         for &role in roles {
-            for (key, &(_, symbol)) in &entries[role] {
+            let layouts = &entries[role];
+            if role == "reservedBytes" {
+                // AsMut belongs to the byte guard and has no key parameter.
+                // Both table layouts must use that same impl.
+                assert_eq!(layouts["words"], layouts["slices"]);
+                let (_, symbol) = layouts["words"];
+                let keys: Vec<_> = layouts.keys().collect();
+                assert!(instances.insert(symbol, json!({"keys": keys, "role": role})).is_none());
+                continue;
+            }
+            for (key, &(_, symbol)) in layouts {
                 let instance = json!({"key": key, "role": role});
                 assert!(instances.insert(symbol, instance).is_none(), "duplicate {symbol}");
             }
         }
-        assert_eq!(instances.len(), 2 * roles.len());
+        let shared = usize::from(roles.contains(&"reservedBytes"));
+        assert_eq!(instances.len(), 2 * roles.len() - shared);
         let mut claim = json!({
             "module": super::TABLE_MODULE, "instances": instances,
             "result": result, "progress": progress,
@@ -1155,7 +1292,7 @@ fn table_contracts_match_reviewed_roles() {
     let digest = Sha256::digest(serde_json::to_vec(METHODS).unwrap());
     assert_eq!(
         format!("{digest:x}"),
-        "5a017c95bfbe4f9283a051bb0de7954970d69827b1d69a9f5963d61375c88834",
+        "38c2bbbf288a8cea79ad4518776423e601c4a868c0bca023875efbdf58fbc0a9",
         "review the definition, roles, result and progress of every changed entry",
     );
 }
@@ -1218,6 +1355,16 @@ fn progress_roots_name_their_own_retained_contracts() {
         ),
         (&["multiDrop"], "TableProgress.Multi.FreeLaw"),
         (&["collection", "newLeafKeys", "newInline", "newSubtree"], "TableProgress.Multi.Opening"),
+        (
+            &[
+                "tableEntry",
+                "entryAndModify",
+                "occupiedRemoveEntry",
+                "entryGuardInsert",
+                "reservedBytes",
+            ],
+            "TableApi.Entry.Law",
+        ),
     ] {
         for role in roles {
             assert_eq!(
@@ -1227,7 +1374,7 @@ fn progress_roots_name_their_own_retained_contracts() {
             );
         }
     }
-    assert_eq!(roots.len(), 104);
+    assert_eq!(roots.len(), 125);
 }
 
 // Positioned and CursorStep start with a live inner cursor. The public

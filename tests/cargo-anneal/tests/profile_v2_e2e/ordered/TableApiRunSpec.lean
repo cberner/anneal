@@ -153,6 +153,44 @@ private def statements (loan : Loan) (s : Regs) : List Scan.Statement → Option
   | .live i :: rest | .dead i :: rest => statements loan (fastPut s i none) rest
   | .mention _ :: rest => statements loan s rest
 
+private def forgetGuard (g : Loan) (i : Nat) : Loan :=
+  g.filter fun (alias, owner) => i != alias && i != owner.slot
+
+-- The guard first borrows its entry enum, then reborrows the leaf
+-- lease inside that variant. Record the path from self to the lease.
+private def guardBorrow (g : Loan) : Scan.Statement → Loan
+  | .assign ⟨i, []⟩ (.borrow ⟨1, [.deref, .field 0]⟩ true) =>
+    some (i, ⟨1, [.deref, .field 0]⟩)
+  | .assign ⟨i, []⟩ (.borrow ⟨k, [.deref, .variant 0, .field 0]⟩ true) =>
+    match g with
+    | some (src, ⟨1, [.deref, .field 0]⟩) =>
+      if src = k then some (i, ⟨1, [.deref, .field 0, .variant 0, .field 0]⟩)
+      else forgetGuard g i
+    | _ => forgetGuard g i
+  | .assign ⟨i, []⟩ _ | .live i | .dead i => forgetGuard g i
+  | .assign ⟨1, _⟩ _ => none
+  | _ => g
+
+private def writeGuard (g : Loan) (s : Regs) (p : Scan.Place) : Option Regs :=
+  match g, p.parts with
+  | some (i, ⟨1, [.deref, .field 0, .variant 0, .field 0]⟩), [.deref, .field _] => do
+    if i ≠ p.slot then some s else
+      let .fields [.tagged 0 [_, idx], tree, width] ← s 1 | none
+      let lease ← s i
+      return fastPut s 1 (some (.fields [.tagged 0 [lease, idx], tree, width]))
+  | _, _ => some s
+
+private def guardStatements : Loan → Regs → List Scan.Statement →
+    Option (Regs × Loan)
+  | guard, s, [] => some (s, guard)
+  | guard, s, st :: rest => do
+    let r ← match st with
+      | .assign ⟨i, []⟩ x => some (fastPut s i (some (← expression s x)))
+      | .assign p x => writeGuard guard (← store s p (← expression s x)) p
+      | .live i | .dead i => some (fastPut s i none)
+      | .mention _ => some s
+    guardStatements (guardBorrow guard st) r rest
+
 -- The projected take and clear sites borrow a field, possibly reborrowing it
 -- immediately before the call. Clear the original field, not just the
 -- temporary. In particular editCursor checks the now empty insert_run.
@@ -229,6 +267,11 @@ private def service (s : State) (op : Service) (vs : List Data) : Answer :=
   | .isOk, [.tagged 1 [_]] => some (.word 0, s)
   | .unitBytes, [.fields []] => some (.bytes [], s)
   | .unitWidth, [] => some (.column (some 0), s)
+  | .initializeBytes, [.bytes _] => some (unit, s)
+  | .viewBytes, [x@(.bytes _)] => some (x, s)
+  | .concatEntry, [.fields [.bytes key, .bytes value]] => some (.bytes (key ++ value), s)
+  | .entryPrefix, [.bytes bytes, .fields [.word n]] => some (.bytes (bytes.take n), s)
+  | .entrySuffix, [.bytes bytes, .fields [.word n]] => some (.bytes (bytes.drop n), s)
   | .pairStart, [.fields [a, _]] => some (a, s)
   | .pairEnd, [.fields [_, b]] => some (b, s)
   | .halfStart, [.fields [a, _]] => some (.tagged 0 [a], s)
@@ -247,6 +290,10 @@ private def service (s : State) (op : Service) (vs : List Data) : Answer :=
   | .makeSubtree, _ | .memberHeader, _ | .memberRoot, _ | .memberTree, _
   | .mutNumber, _ | .pageMut, _ | .pageSize, _ | .requiredBytes, _
   | .shortCount, _ | .sliceMut, _ | .wrapGroup, _ | .zeros, _
+  | .entryLookup, _ | .entryBorrowMut, _ | .entryReserve, _ | .entryPut, _ | .entryErase, _
+  | .entryDefault, _ | .entryDefaultAtKey, _ | .entryModify, _ | .ownedMessage, _
+  | .canReplace, _ | .decodeEntry, _ | .entryLeaf, _ | .entryLeafMut, _
+  | .readLeafEntry, _ | .rebuildValue, _ | .replaceValue, _ | .valueOffset, _
   | .accessor, _ | .activate, _ | .applyPending, _ | .arm, _ | .below, _
   | .boundsEmpty, _ | .boxBack, _ | .boxNext, _ | .buffered, _
   | .cloneAllocator, _ | .closeLeaf, _ | .collection, _ | .cursorFinish, _
@@ -304,6 +351,10 @@ private def invoke (f : Invoke) (s : State) : Site → List Data → Answer
     return (.tagged 1 [v], t)
   | .mapOption _, [.tagged 0 [], _] => some (.tagged 0 [], s)
   | .mapOption m, [.tagged 1 [x], env] => mapped f m 1 env x s
+  | .okOrElse _, [.tagged 1 [x], _] => some (.tagged 0 [x], s)
+  | .okOrElse m, [.tagged 0 [], env] => do
+    let (error, t) ← f m [env] s
+    return (.tagged 1 [error], t)
   | .mapResult m, [.tagged 0 [x], env] => mapped f m 0 env x s
   | .bindResult m, [.tagged 0 [x], env] => f m [env, x] s
   | .mapResult _, [.tagged 1 [e], _] | .bindResult _, [.tagged 1 [e], _] =>
@@ -732,6 +783,49 @@ private def segmentFrom (f : Invoke) (code : List Block) :
 def segment (f : Invoke) (code : List Block) (steps : Nat) :=
   segmentFrom f code steps none
 
+inductive GuardStop where
+  | exit (v : Data) (locals : Regs) (state : State)
+  | pause (pc : Nat) (locals : Regs) (state : State) (alias : Option (Nat × Scan.Place))
+  | test (p : Prop) (yes no : Option Nat) (locals : Regs) (state : State)
+
+-- Entry guard replacement is the sole projection with this nested
+-- reborrow. The controller calls services through the same value model.
+private def guardService : Site → Bool
+  | .service .arrayRef | .service .borrow | .service .encode | .service .length
+  | .service .width | .service .pageBytes | .service .fixed | .service .entryLeaf
+  | .service .readLeafEntry | .service .optionUnwrap | .service .keyRef | .service .valueRef
+  | .service .canReplace | .service .pageMut | .service .entryLeafMut | .service .replaceValue
+  | .service .valueOffset | .service .concatEntry | .service .entryPrefix
+  | .service .rebuildValue | .service .branch | .service .residual => true
+  | _ => false
+
+private def guardSegment (f : Invoke) (code : List Block) :
+    Nat → Loan → Nat → Regs → State → Option GuardStop
+  | 0, guard, pc, s, t => some (.pause pc s t guard)
+  | n + 1, guard, pc, s, t => do
+    let b ← blockAt code pc
+    let (r, guard) ← guardStatements guard s b.statements
+    match b.exit with
+    | .done => return .exit (← r 0) r t
+    | .jump next | .drop _ _ next => guardSegment f code n guard next r t
+    | .switch a cases fallback =>
+      match ← arg r a with
+      | .word v => guardSegment f code n guard (branch v fallback cases) r t
+      | .test p =>
+        if guard.isSome then none else
+        return (.test p (some (branch 1 fallback cases)) (some (branch 0 fallback cases)) r t)
+      | _ => none
+    | .call site xs dst next =>
+      if !guardService site then none else
+        let (v, u) ← invoke f t site (← args r xs)
+        guardSegment f code n (forgetGuard guard dst) next (fastPut r dst (some v)) u
+    | .check a expected next =>
+      if guard.isSome then none else
+      let .test p ← arg r a | none
+      return (.test p (if expected then some next else none)
+        (if expected then none else some next) r t)
+    | .dead | .abort _ => none
+
 -- The wrappers have acyclic call graphs. The two structural bounds are
 -- checked by reduction: neither a recursive call that runs out of depth
 -- nor a segment that ends in a pause can produce a Run witness.
@@ -756,6 +850,9 @@ def Run (m : Method) (vs : List Data) (events : List Event) (out : Data) :=
     some (out, ⟨[], events.reverse⟩)
 
 def part (m : Method) := segment (callFrame 11 true) (Mir.code m)
+
+def guardPart (steps : Nat) (alias : Option (Nat × Scan.Place)) :=
+  guardSegment (callFrame 11 true) (Mir.code .entryGuardInsert) steps alias
 
 inductive Path (m : Method) (v : Data) (last : State) : Nat → Regs → State → Prop where
   -- Regs is a function. Re-express a frame after a back edge only

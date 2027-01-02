@@ -21,9 +21,21 @@ private theorem linked (tb : Bool) : Overlap.Linked tb := by
     ⟨rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl⟩,
     ⟨rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl⟩⟩
 
+private theorem sameHead {α : Type} {x : α} {xs ys : List α} (rest : xs = ys) :
+    x :: xs = x :: ys :=
+  congrArg (List.cons x) rest
+
+-- Compare the instance tables one row at a time so the proof does not
+-- elaborate every captured body in one kernel reduction.
+private theorem subjects : Subjects := by
+  refine ⟨⟨?_, ?_, ?_⟩, ⟨?_, ?_, ?_⟩, ?_, linked⟩
+  all_goals
+    repeat' apply sameHead
+    rfl
+
 theorem law (edit : Update.Production) (runs : Update.Native) : Law :=
   let pops := Pop.law edit runs
-  ⟨⟨⟨rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl⟩, rfl, linked⟩, readLaw, openLaw, rangeLaw,
-    boundLaw, cursorLaw, editLaw, pops, Pop.progress edit pops, session⟩
+  ⟨subjects, readLaw, openLaw, rangeLaw, boundLaw, cursorLaw, editLaw, pops,
+    Pop.progress edit pops, session⟩
 
 end TableApi

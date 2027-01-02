@@ -39,6 +39,7 @@
 -- anneal-assumes cursor cleanup merges pending frees before it returns.
 -- anneal-assumes the selected range and Borrow instances preserve keys.
 -- anneal-assumes comparisons and predicates return without unwinding.
+-- anneal-assumes a shared initial map and the exact selected deletion order.
 -- anneal-assumes a live box projects its pointee through the data pointer.
 -- anneal-assumes a mutable step consumes one live row or reports a fault.
 -- anneal-assumes decoding yields stored group bytes, counts and valid roots.
@@ -73,6 +74,7 @@ import RelocSpec
 import TableApiSpec
 import ProgressSpec
 import MultiSetSpec
+import PredicateMapSpec
 
 namespace Ordered
 open Spec TreeFlow
@@ -336,6 +338,8 @@ structure Calls : Prop where
   edits : MutCursor.Law
   updates : Edit.Law
   multimap : TableProgress.Multi.Map.Law
+  predicates : TableProgress.Predicates.Law
+  predicateExamples : TableProgress.Predicates.Examples
 
 open Trusted.MirSemantics
 noncomputable def specs : SpecsV2 :=

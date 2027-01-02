@@ -245,7 +245,7 @@ pub(crate) fn disclose(root: &str, source: &str, notes: &mut BTreeSet<String>) -
             include(include_str!("update/UpdateCheckSpec.lean"), 64, Some(&EDITS));
             include(include_str!("cursor/ScanSpec.lean"), 13, Some(&RANGE));
             include(include_str!("relocate/RelocSpec.lean"), 22, Some(&RELOCATE));
-            include(source, 51, Some(&TABLE_READS));
+            include(source, 52, Some(&TABLE_READS));
             for &(_, path) in INSERT_RUN.calls {
                 notes.insert(format!("the insert run contract for {path}"));
             }
@@ -910,6 +910,7 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         FilterCloseSpec,
         FilterLoopSpec,
         FilterClientSpec,
+        PredicateMapSpec,
         RetainLoopSpec,
         RetainFinishSpec,
         ParkResolveSpec,
@@ -975,6 +976,7 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         FilterClose,
         FilterLoop,
         FilterClient,
+        PredicateMap,
         RetainLoop,
         RetainFinish,
         ParkResolve,

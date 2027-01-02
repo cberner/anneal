@@ -1169,35 +1169,39 @@ const EXCLUDE_ALL: [&str; 4] = [
 
 /// Panics that format only integers, booleans, and `core` errors built from
 /// them cannot run a local impl, so excluding the traits removes the impls and
-/// nothing else.
+/// nothing else. This holds for each mode, also for those in which the claim
+/// leaves out some runs
+/// (`exclude_trait_refuses_erased_panics_that_the_claim_does_not_rule_out`).
 #[test]
 fn exclude_trait_keeps_panics_that_format_sysroot_types() {
-    let source = b"#[derive(Debug)]\n\
+    let source = "#[derive(Debug)]\n\
         pub struct Hidden(pub u8);\n\
         pub fn eq(a: &[u8], b: &[u8]) -> usize { assert_eq!(a.len(), b.len()); a.len() }\n\
         pub fn ne(a: u32, b: u32) -> u32 { assert_ne!(a, b, \"got {} and {:?}\", a, b); a }\n\
         pub fn debug_eq(a: bool, b: bool) -> bool { debug_assert_eq!(a, b); a }\n\
         pub fn message(a: u64) -> u64 { if a == 0 { panic!(\"{a}\") } a }\n\
         pub fn unwrap(r: Result<u32, core::num::TryFromIntError>) -> u32 { r.unwrap() }\n";
-    let program = |args: &[&str]| {
-        let fixture = Capture::new(source);
+    let program = |source: &str, args: &[&str]| {
+        let fixture = Capture::new(source.as_bytes());
         let out = fixture.command().args(args).output().unwrap();
         assert!(out.status.success(), "{args:?}: {}", stdout(&out));
         fixture.manifest()["program"]["bodies"].as_array().unwrap().clone()
     };
-    let excluded = program(&EXCLUDE_ALL);
-    assert_eq!(excluded.len(), 5, "{excluded:?}");
-    // The derived impl does not capture, so compare with a crate without it.
-    let text = std::str::from_utf8(source).unwrap().replace("#[derive(Debug)]", "");
-    let fixture = Capture::new(text.as_bytes());
-    let out = fixture.command().arg("--scope=crate").output().unwrap();
-    assert!(out.status.success(), "{}", stdout(&out));
-    let plain = fixture.manifest()["program"]["bodies"].as_array().unwrap().clone();
     let terminators = |bodies: &[serde_json::Value]| -> Vec<_> {
         let blocks = bodies.iter().flat_map(|b| b["blocks"].as_array().unwrap());
         blocks.map(|b| b["terminator"].clone()).collect()
     };
-    assert_eq!(terminators(&excluded), terminators(&plain));
+    for mode in [&[][..], &["--experimental-tree-borrows"], &["--concurrent"]] {
+        for panic in ["--panic=abort", "--panic=unwind"] {
+            let excluded = program(source, &[&EXCLUDE_ALL[..], mode, &[panic]].concat());
+            assert_eq!(excluded.len(), 5, "{excluded:?}");
+            // The derived impl does not capture. Compare with a crate without
+            // it.
+            let plain = source.replace("#[derive(Debug)]", "");
+            let plain = program(&plain, &[&["--scope=crate"][..], mode, &[panic]].concat());
+            assert_eq!(terminators(&excluded), terminators(&plain), "{mode:?} {panic}");
+        }
+    }
 }
 
 /// A bound on an excluded trait is accepted only for a closed set of types.

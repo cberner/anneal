@@ -1430,25 +1430,76 @@ theorem refute_step_v2_unsize_raw_dyn_to_dyn_vtable :
       [vtRvaluesDesc 1 false] = .error .undefined :=
   ⟨rfl, rfl⟩
 
-/-- Guard `step_v2_ptr_to_int_exposes_live_only`: `evalPtrToIntCastV2` does not
-record a dead allocation in `MemoryState.exposedAllocs`. -/
-theorem refute_step_v2_ptr_to_int_exposes_live_only :
-    let deadAlloc : Allocation := {
-      allocId := 2
-      alignLog2 := 0
-      mutability := .mut
-      bytes := [.init 7 none]
-      live := false
+/-- Allocation `aid` with two bytes, which has been exposed if `exposed`. -/
+private noncomputable def rvAddrMem (aid : AllocId) (live exposed : Bool) :
+    MemoryState where
+  nextAllocId := aid + 1
+  allocations := [{
+    allocId := aid
+    alignLog2 := 0
+    mutability := .mut
+    bytes := [.init 7 none, .init 9 none]
+    live := live
+  }]
+  exposedAllocs := if exposed then [(aid, .mut)] else []
+
+/-- Guards `step_v2_ptr_to_int_live`, `step_v2_ptr_to_int_representable`,
+`step_v2_ptr_to_int_in_bounds` and `step_v2_ptr_to_int_without_provenance`: only
+a pointer into a live allocation with an address in the model, or to its end,
+becomes an integer, and so does a small number without provenance. Nothing else
+could get the same pointer back. -/
+theorem refute_step_v2_ptr_to_int :
+    let cast (mem : MemoryState) (aid : Option AllocId) (off : UInt64) :=
+      match evalPtrToIntCastV2 mem (.rawPtr .shared rvU8Ty)
+          (.ptr ⟨aid, off, .isize⟩) (.int .isize false) with
+      | .ok _ => 0
+      | .error .unsupported => 1
+      | .error .undefined => 2
+    let mem := rvAddrMem 2 true false
+    cast mem (some 2) 2 = 0 ∧ cast (rvAddrMem 2 false false) (some 2) 0 = 1 ∧
+      cast (rvAddrMem 4294967296 true false) (some 4294967296) 0 = 1 ∧
+      cast mem (some 2) 3 = 1 ∧ cast mem none 4294967295 = 0 ∧
+      cast mem none 4294967296 = 1 :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `step_v2_int_to_ptr_dead` and `step_v2_int_to_ptr_dead_cast`: the
+address of an allocation that is dead by now gives no pointer, which would show
+the number that the model made up. -/
+theorem refute_step_v2_int_to_ptr_dead :
+    let refused (signed : Bool) :=
+      let addr : ScalarVal :=
+        ⟨.isize, signed, BitVec.ofNat 128 (allocBaseAddr 2)⟩
+      match evalRvalueV2 [.rawPtr .shared rvU8Ty, .int .isize signed]
+          [.immediate none, .immediate (some (.scalar addr))]
+          (rvAddrMem 2 false true) (.rawPtr .shared rvU8Ty)
+          (.cast .intToPtr (.copy ⟨1, []⟩) (.rawPtr .shared rvU8Ty)) with
+      | .error .unsupported => true
+      | _ => false
+    refused false = true ∧ refused true = true :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `tb_int_to_ptr_dead`: the same holds under Tree Borrows. -/
+theorem refute_tb_int_to_ptr_dead :
+    let st : StateTb := {
+      frames := []
+      nextFrameId := 1
+      nextTag := 8
+      tbState := { frames := [], allocTrees := [] }
+      memTags := []
+      allocRootTags := [(2, 7)]
+      callerMem := ⟨[]⟩
+      mem := rvAddrMem 2 false true
+      exposedTags := [(2, 7)]
     }
-    let mem : MemoryState := { nextAllocId := 3, allocations := [deadAlloc] }
-    (match evalPtrToIntCastV2 mem (.rawPtr .shared (.int .i8 false))
-        (.ptr ⟨some 2, 0, .isize⟩) (.int .isize false) with
-     | .ok (_, mem') =>
-       match mem'.exposedAllocs with
-       | [] => True
-       | _ :: _ => False
-     | .error _ => False) :=
-  trivial
+    let addr : ScalarVal := ⟨.isize, false, BitVec.ofNat 128 (allocBaseAddr 2)⟩
+    (match evalRvalueTb { localFacts := [] } Option.none
+        [.rawPtr .shared rvU8Ty, .int .isize false]
+        [.immediate none, .immediate (some (.scalar addr))]
+        [.none, .none] st (.rawPtr .shared rvU8Ty)
+        (.cast .intToPtr (.copy ⟨1, []⟩) (.rawPtr .shared rvU8Ty)) with
+      | .error .unsupported => true
+      | _ => false) = true :=
+  rfl
 
 /-- Guard `step_v2_int_to_ptr_no_const_to_mut_upgrade`: `.cast .intToPtr` in
 Profile v2 fails closed with `.error .unsupported` when reconstituting a `*mut`

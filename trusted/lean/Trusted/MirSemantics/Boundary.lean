@@ -1061,11 +1061,120 @@ noncomputable def targetCallsAdmittedV2 (p : Program) (body : Body) : Bool :=
       p.bodies.all (fun b => buildCoversX86 p body b.targetFeature)
     | _ => true)
 
-/-- Check hardware, self-recursive types, vtables and the data layout together
-to preserve `BodyStaticAdmittedV2`'s 14-conjunct boolean shape. -/
+/-- Whether `body` casts a pointer to an integer. -/
+noncomputable def bodyMakesAddressV2 (body : Body) : Bool :=
+  body.basicBlocks.any fun bb => bb.statements.any fun stmt =>
+    match stmt with
+    | .assign _ (.cast .ptrToInt _ _) => true
+    | _ => false
+
+/-- The locals of `body` that get an address: the result of a cast of a pointer
+to an integer, or a copy of such a local that comes later in the list of
+blocks. `stmtConfinesAddressesV2` refuses every other copy. -/
+noncomputable def addressLocalsV2 (body : Body) : List LocalId :=
+  body.basicBlocks.foldl (fun known bb =>
+    bb.statements.foldl (fun known stmt =>
+      match stmt with
+      | .assign dst (.cast .ptrToInt _ _) => dst.localId :: known
+      | .assign dst (.use op) =>
+        if known.any (operandMentionsLocalV2 · op) then dst.localId :: known
+        else known
+      | _ => known) known) []
+
+/-- Whether `p` is one of the locals `addrs`, and no part of one. -/
+noncomputable def isAddressPlaceV2 (addrs : List LocalId) (p : Place) : Bool :=
+  p.projection.isEmpty && addrs.any (Nat.beq p.localId)
+
+/-- Whether `op` is the value of one of the locals `addrs`. -/
+noncomputable def isAddressOperandV2 (addrs : List LocalId) : Operand → Bool
+  | .copy p | .move p => isAddressPlaceV2 addrs p
+  | .constant _ => false
+
+/-- Whether an integer type has the width of an address, so that a cast to it
+keeps every bit of a 64-bit address. Other targets have no addresses
+(`allocAddrRepresentable`). -/
+noncomputable def isAddressTyV2 : MirTy → Bool
+  | .int .isize _ | .int .i64 _ => true
+  | _ => false
+
+/-- Whether `stmt` only passes on what is in the locals `addrs`:
+
+- a cast of a pointer to an integer gives an address to one of them;
+- an assignment copies one of them to another;
+- a cast of an integer to a pointer uses one of them.
+
+Nothing else may name them, and nothing else may write to them. -/
+noncomputable def stmtConfinesAddressesV2 (addrs : List LocalId) :
+    StatementKind → Bool
+  | .storageLive _ | .storageDead _ | .nop | .unsupported => true
+  | .assign dst rv =>
+    let others := !addrs.any (fun l =>
+      placeMentionsLocalV2 l dst || rvalueMentionsLocalV2 l rv)
+    match rv with
+    | .cast .ptrToInt op ty =>
+      isAddressPlaceV2 addrs dst && isAddressTyV2 ty &&
+        !addrs.any (operandMentionsLocalV2 · op)
+    | .use op =>
+      if isAddressOperandV2 addrs op then isAddressPlaceV2 addrs dst else others
+    | .cast .intToPtr op _ =>
+      if isAddressOperandV2 addrs op then
+        !addrs.any (placeMentionsLocalV2 · dst)
+      else others
+    | _ => others
+  | .placeMention p | .setDiscriminant p _ =>
+    !addrs.any (placeMentionsLocalV2 · p)
+  | .intrinsicAssume op => !addrs.any (operandMentionsLocalV2 · op)
+  | .intrinsicCopyNonoverlapping _ src dst count =>
+    !addrs.any (operandListMentionsLocalV2 · [src, dst, count])
+
+/-- Whether `body` casts an integer to a pointer that can be the address of an
+allocation in the model, and is none of the locals `addrs`. A constant below the
+first address (`allocBaseAddr`) is not one. -/
+noncomputable def bodyGuessesAddressV2 (addrs : List LocalId) (body : Body) :
+    Bool :=
+  body.basicBlocks.any fun bb => bb.statements.any fun stmt =>
+    match stmt with
+    | .assign _ (.cast .intToPtr (.constant ⟨_, .scalar bits⟩) _) =>
+      !Nat.blt bits.toNat allocBaseAddrStride
+    | .assign _ (.cast .intToPtr op _) => !isAddressOperandV2 addrs op
+    | _ => false
+
+/-- Whether what `body` does is the same for every address that the allocations
+of a run may have.
+
+The model gives allocation `n` the address `n * 2^32` (`allocBaseAddr`). In a
+real run, any address that has the alignment of the allocation is possible, and
+two allocations may be neighbors. So a claim must not depend on an address
+(#152).
+
+- The integer that a cast of a pointer makes may only be cast to a pointer
+  again (`stmtConfinesAddressesV2`). It stays in locals of this body that are no
+  arguments and not the returned value, and no terminator uses them. Then the
+  second cast gives back the same pointer, if its allocation is still live.
+- If a body of `p` makes such an integer, `body` may cast no other integer to a
+  pointer (`bodyGuessesAddressV2`). It could be the address in the model by
+  chance, as the constant `1 << 32` is. `evalPtrToIntCastV2` does the same for
+  the number of a pointer without provenance.
+
+`ptr::is_aligned` answers only what holds at every address (`ptrIsAligned`), and
+a comparison of raw pointers faults. Nothing else shows an address. A body that
+reads the bytes of a pointer as an integer gets no address, but it may get the
+offset of the pointer in its allocation (#151). -/
+noncomputable def bodyConfinesAddressesV2 (p : Program) (body : Body) : Bool :=
+  let addrs := addressLocalsV2 body
+  (addrs.isEmpty ||
+    addrs.all (Nat.blt body.argumentCount ·) &&
+    body.basicBlocks.all fun bb =>
+      bb.statements.all (stmtConfinesAddressesV2 addrs) &&
+      !addrs.any (terminatorMentionsLocalV2 · bb.terminator)) &&
+  (!bodyGuessesAddressV2 addrs body || !p.bodies.any bodyMakesAddressV2)
+
+/-- Check addresses, the data layout, hardware, self-recursive types, and
+vtables together to preserve `BodyStaticAdmittedV2`'s 14-conjunct boolean shape.
+-/
 noncomputable def programRecTysAndVTablesAdmittedV2 (p : Program) (body : Body) :
     Bool :=
-  targetLayoutAdmittedV2 p &&
+  bodyConfinesAddressesV2 p body && targetLayoutAdmittedV2 p &&
     targetCallsAdmittedV2 p body && programRecTysAdmittedV2 p &&
     programVTablesAdmittedV2 p body
 
@@ -1076,8 +1185,9 @@ raw-pointer locals outside `singleArrayAccessV2` (`bodyMixesRefsAndRawPtrsV2`),
 misuse `Rvalue.fakeAddressOf` (`bodyFakeAddressOfValidV2`), return a reference
 to a place that holds references (`bodyReturnsNestedRefV2`), take a reference or
 a heap buffer in a cell (`bodyTakesPtrInCellV2`),
-belong to a program whose self-recursive struct types are ill-formed or
-incoherent (`programRecTysAdmittedV2`), or carry incoherent vtable descriptors
+let an address reach anything but a pointer (`bodyConfinesAddressesV2`), belong
+to a program whose self-recursive struct types are ill-formed or incoherent
+(`programRecTysAdmittedV2`), or carry incoherent vtable descriptors
 (`programVTablesAdmittedV2`). -/
 noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits tp.ptrBits &&

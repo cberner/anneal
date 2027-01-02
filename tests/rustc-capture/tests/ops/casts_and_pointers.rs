@@ -1576,39 +1576,79 @@ fn pointer_expose_and_with_exposed_provenance_casts_capture() {
     // Thin raw pointers cast to integer types (`PointerExposeProvenance` ->
     // `CastKind::PtrToInt`) and integer types cast to thin raw pointers
     // (`PointerWithExposedProvenance` -> `CastKind::IntToPtr`) capture cleanly
-    // in Profile v2, including zerocopy's `AsAddress::addr`-style `p as usize`.
-    let ok_src = b"pub fn as_addr_const(p: *const u8) -> usize { p as usize }\n\
-        pub fn as_addr_mut(p: *mut u32) -> usize { p as usize }\n\
-        pub fn as_addr_i64(p: *const u32) -> i64 { p as i64 }\n\
-        pub fn as_addr_u8(p: *const u8) -> u8 { p as u8 }\n\
-        pub fn from_usize_const(a: usize) -> *const u8 { a as *const u8 }\n\
-        pub fn from_i64_mut(a: i64) -> *mut u32 { a as *mut u32 }\n\
-        pub fn roundtrip_read(x: u32) -> u32 {\n\
+    // in Profile v2. One program casts addresses, and the other one integers
+    // that are no addresses (see the next test).
+    let fixture = Capture::new(
+        b"pub fn roundtrip_read(x: u32) -> u32 {\n\
             let p: *const u32 = &raw const x;\n\
             let a: usize = p as usize;\n\
             let q: *const u32 = a as *const u32;\n\
             unsafe { *q }\n\
-        }\n";
-    let ok_fixture = Capture::new(ok_src);
-    let ok_out = ok_fixture
-        .command()
-        .args([
-            "--select=as_addr_const",
-            "--select=as_addr_mut",
-            "--select=as_addr_i64",
-            "--select=as_addr_u8",
-            "--select=from_usize_const",
-            "--select=from_i64_mut",
-            "--select=roundtrip_read",
-        ])
-        .output()
-        .unwrap();
-    assert!(ok_out.status.success(), "{ok_out:?}");
-    assert_eq!(ok_fixture.manifest()["program"]["mir_profile_version"], 2);
-    let ok_lean = ok_fixture.lean_source();
-    assert!(ok_lean.contains("CastKind.ptrToInt"), "{ok_lean}");
-    assert!(ok_lean.contains("CastKind.intToPtr"), "{ok_lean}");
-    compile_captured_lean_if_trusted_sources_present(&ok_fixture.output.join("Captured.lean"));
+        }\n\
+        pub fn roundtrip_i64(p: *mut u32) -> *mut u32 { p as i64 as *mut u32 }\n\
+        pub fn from_usize_const(a: usize) -> *const u8 { a as *const u8 }\n\
+        pub fn from_i64_mut(a: i64) -> *mut u32 { a as *mut u32 }\n",
+    );
+    for (select, exposes) in [
+        (&["roundtrip_read", "roundtrip_i64"], true),
+        (&["from_usize_const", "from_i64_mut"], false),
+    ] {
+        for mode in [None, Some("--experimental-tree-borrows")] {
+            let _ = std::fs::remove_dir_all(&fixture.output);
+            let mut command = fixture.command();
+            command.args(select.map(|name| format!("--select={name}"))).args(mode);
+            let out = command.output().unwrap();
+            assert!(out.status.success(), "{select:?} {mode:?}: {out:?}");
+            let lean = fixture.lean_source();
+            assert_eq!(lean.contains("CastKind.ptrToInt"), exposes, "{lean}");
+            assert!(lean.contains("CastKind.intToPtr"), "{lean}");
+            compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+        }
+    }
+}
+
+#[test]
+fn no_body_computes_with_the_address_of_an_allocation() {
+    // The model gives each allocation one address, and a real run may give it
+    // any other one. Each of the first three claims `-> true` or `-> false`
+    // would have a proof about the one in the model (#152).
+    let refused = [
+        ("odd", "() -> bool { let a = [0u8; 2]; (&raw const a) as usize % 2 == 1 }"),
+        (
+            "neighbors",
+            "() -> bool { let a = [0u8; 8]; let b = [0u8; 8]; \
+             (&raw const a) as usize + 8 == (&raw const b) as usize }",
+        ),
+        ("zero_bits", "() -> u32 { let a = 0u8; (&raw const a) as usize as u32 }"),
+        ("result", "(p: *const u8) -> usize { p as usize }"),
+        ("narrow", "(p: *const u8) -> u8 { p as u8 }"),
+        ("offset", "(p: *const u8) -> *const u8 { (p as usize + 1) as *const u8 }"),
+        ("argument", "(p: *const u8) -> *const u8 { from(p as usize) }"),
+        ("branch", "(p: *const u8) -> u8 { match p as usize { 0 => 0, _ => 1 } }"),
+    ];
+    let guesses = [
+        ("constant", "() -> *const u8 { 0x1_0000_0000usize as *const u8 }"),
+        ("from", "(a: usize) -> *const u8 { a as *const u8 }"),
+    ];
+    let source: String = (refused.iter().chain(&guesses))
+        .map(|(name, body)| format!("pub fn {name}{body}\n"))
+        .chain(["pub fn back(p: *const u8) -> *const u8 { p as usize as *const u8 }\n".into()])
+        .collect();
+    let fixture = Capture::new(source.as_bytes());
+    for mode in [None, Some("--experimental-tree-borrows")] {
+        let refuse = |names: &[&str], needle: &str| {
+            let mut command = fixture.command();
+            command.args(names.iter().map(|name| format!("--select={name}"))).args(mode);
+            let out = command.output().unwrap();
+            assert_refused(names[0], &fixture, &out, needle);
+        };
+        for (name, _) in refused {
+            refuse(&[name], "uses the integer for more than a cast back to a pointer");
+        }
+        for (name, _) in guesses {
+            refuse(&[name, "back"], "could be the address of an allocation by chance");
+        }
+    }
 }
 
 #[test]

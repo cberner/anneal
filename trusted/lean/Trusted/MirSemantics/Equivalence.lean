@@ -77,11 +77,12 @@ gives its caller a new buffer, `g` can replace it only if `g` allocates the same
 number of times before that buffer.
 
 The model gives allocation `n` the address `n * 2^32` (`allocBaseAddr`), but no
-claim depends on that. `AlwaysSafeV2` covers callers with allocations of any
-number, and from `2^32` on, the model refuses to cast a pointer into an
-allocation to an integer. So `ReplacesV2` holds for no function that can reach
-such a cast. A bound on the numbers in `validCallerMemory` would change this
-(#152).
+claim depends on that, because such an address can only be cast back to a
+pointer (`bodyConfinesAddressesV2`). `ReplacesV2` even holds for no function
+that can reach a cast of a pointer into an allocation to an integer:
+`AlwaysSafeV2` covers callers with allocations of any number, and from `2^32`
+on, the model refuses this cast. So neither function exposes an allocation. A
+bound on the numbers in `validCallerMemory` would change this.
 
 `ReplacesV2` also refuses programs that cast an integer to a pointer
 (`noIntToPtrCastV2`). Such a pointer can access the allocation at this address

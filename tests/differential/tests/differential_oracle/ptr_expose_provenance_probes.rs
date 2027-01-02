@@ -10,20 +10,19 @@
 //! for `CastKind::PointerExposeProvenance` (`CastKind.ptrToInt`) and
 //! `CastKind::PointerWithExposedProvenance` (`CastKind.intToPtr`):
 //!
-//! 1. Positive round-trip probes: exposing `*const T` / `*mut T` to integer
-//!    addresses (`usize`, `i64`, `u64`), adding byte offsets, casting back to
-//!    raw pointers, and dereferencing or mutating live exposed allocations.
-//! 2. Address invariants: exposed live pointer addresses are non-null, aligned
-//!    to the pointee alignment, preserve pointer differences across offsets,
-//!    and round-trip provenance-less dangling integers verbatim.
-//! 3. Negative UB probes: dereferencing a pointer cast from an unexposed
-//!    integer address (`8usize as *const u8`), or reconstituting a pointer
-//!    after the exposed stack local's storage has ended (use-after-free),
-//!    faults with `.undefined` in Lean matching live Miri UB.
-//! 4. Casts in a callee: `addr as *const u8` finds what the caller has exposed,
-//!    and `null().wrapping_add(addr)` does not. At the entry of an execution,
-//!    where nothing is exposed, both return the same (#221), so
-//!    `Trusted.MirSemantics.ReplacesV2` refuses programs with such a cast.
+//! 1. Round trips: a pointer into a live allocation or to its end, cast to
+//!    `usize` or `i64` and back, still reads and writes the allocation.
+//! 2. UB: reading through a pointer cast from an unexposed address
+//!    (`8usize as *const u8`), or past the end through a recovered pointer.
+//! 3. A recovered pointer to a local whose storage has ended. Miri reports the
+//!    read as UB. The model stops at the cast, because the pointer would show
+//!    the address that it made up, so it has no verdict.
+//!
+//! Every other use of an address is refused before any run, because the model
+//! knows only one address of each allocation (#152,
+//! `Trusted.MirSemantics.bodyConfinesAddressesV2`). See
+//! `no_body_computes_with_the_address_of_an_allocation` in
+//! `tests/rustc-capture`.
 
 #![forbid(unsafe_code)]
 
@@ -57,12 +56,19 @@ pub fn expose_mut_roundtrip_write(mut x: u32, y: u32) -> u32 {
     x
 }
 
-pub fn expose_array_offset_read(b0: u8, b1: u8, b2: u8, b3: u8) -> u8 {
-    let arr: [u8; 4] = [b0, b1, b2, b3];
-    let p: *const u8 = (&raw const arr) as *const u8;
-    let addr: usize = p as usize;
-    let q: *const u8 = addr.wrapping_add(2) as *const u8;
+pub fn expose_element_read(b0: u8, b1: u8, b2: u8) -> u8 {
+    let arr: [u8; 3] = [b0, b1, b2];
+    let addr: usize = (&raw const arr[1]) as usize;
+    let q: *const u8 = addr as *const u8;
     unsafe { *q }
+}
+
+pub fn expose_end_read(b0: u8, b1: u8) -> u8 {
+    let arr: [u8; 2] = [b0, b1];
+    let p: *const u8 = (&raw const arr) as *const u8;
+    let addr: usize = unsafe { p.add(2) } as usize;
+    let q: *const u8 = addr as *const u8;
+    unsafe { *q.sub(1) }
 }
 
 pub fn expose_two_allocs_roundtrip(a: u32, b: u32) -> u32 {
@@ -82,58 +88,24 @@ pub fn expose_i64_roundtrip_read(x: u32) -> u32 {
     unsafe { *q }
 }
 
-pub fn expose_addr_nonzero_and_aligned(x: u32) -> u8 {
-    let p: *const u32 = &raw const x;
-    let addr: usize = p as usize;
-    if addr != 0 && (addr & 3) == 0 { 1 } else { 0 }
-}
-
-pub fn expose_dangling_int_roundtrip(addr: usize) -> usize {
-    let p: *const u8 = addr as *const u8;
-    p as usize
-}
-
-pub fn expose_narrow_u8_offset_diff() -> u8 {
-    let arr: [u32; 2] = [10, 20];
-    let p0: *const u32 = (&raw const arr) as *const u32;
-    let p1: *const u32 = unsafe { p0.add(1) };
-    let lo0: u8 = p0 as u8;
-    let lo1: u8 = p1 as u8;
-    lo1.wrapping_sub(lo0)
-}
-
-fn addr_as_ptr(addr: usize) -> *const u8 {
-    addr as *const u8
-}
-
-fn null_plus_addr(addr: usize) -> *const u8 {
-    core::ptr::null::<u8>().wrapping_add(addr)
-}
-
-pub fn expose_callee_cast_read(x: u8) -> u8 {
-    let p = addr_as_ptr((&raw const x) as usize);
-    unsafe { *p }
-}
-
-pub fn ub_exposed_callee_null_add() -> u8 {
-    let x = 7u8;
-    let p = null_plus_addr((&raw const x) as usize);
-    unsafe { *p }
-}
-
 pub fn ub_unexposed_int_deref() -> u8 {
     let q: *const u8 = 8usize as *const u8;
     unsafe { *q }
 }
 
-#[inline(never)]
-fn expose_dangling_stack_addr() -> usize {
-    let local: u32 = 77;
-    (&raw const local) as usize
+pub fn ub_recovered_past_end() -> u8 {
+    let x: u8 = 7;
+    let addr: usize = (&raw const x) as usize;
+    let q: *const u8 = addr as *const u8;
+    unsafe { *q.add(1) }
 }
 
-pub fn ub_exposed_stack_uaf() -> u32 {
-    let addr: usize = expose_dangling_stack_addr();
+pub fn exposed_stack_uaf() -> u32 {
+    let addr: usize;
+    {
+        let local: u32 = 77;
+        addr = (&raw const local) as usize;
+    }
     let q: *const u32 = addr as *const u32;
     unsafe { *q }
 }
@@ -155,16 +127,13 @@ fn ptr_expose_provenance_differential_probes_pass_live() {
     let selected = [
         "expose_const_roundtrip_read",
         "expose_mut_roundtrip_write",
-        "expose_array_offset_read",
+        "expose_element_read",
+        "expose_end_read",
         "expose_two_allocs_roundtrip",
         "expose_i64_roundtrip_read",
-        "expose_addr_nonzero_and_aligned",
-        "expose_dangling_int_roundtrip",
-        "expose_narrow_u8_offset_diff",
-        "expose_callee_cast_read",
-        "ub_exposed_callee_null_add",
         "ub_unexposed_int_deref",
-        "ub_exposed_stack_uaf",
+        "ub_recovered_past_end",
+        "exposed_stack_uaf",
     ];
     let compiled = env.capture_and_compile_v2(&cap_dir, "ptr_expose_v2", &src_path, &selected);
 
@@ -198,18 +167,26 @@ fn ptr_expose_provenance_differential_probes_pass_live() {
             expected: 99,
         },
         PassProbe {
-            id: "array_offset",
-            func: "expose_array_offset_read",
+            id: "element",
+            func: "expose_element_read",
             args: vec![
                 (LeanIntWidth::I8, 10, "u8"),
                 (LeanIntWidth::I8, 20, "u8"),
                 (LeanIntWidth::I8, 30, "u8"),
-                (LeanIntWidth::I8, 40, "u8"),
             ],
             ret_w: LeanIntWidth::I8,
             ret_kind: IntKind::U8,
             ret_rust: "u8",
-            expected: 30,
+            expected: 20,
+        },
+        PassProbe {
+            id: "end",
+            func: "expose_end_read",
+            args: vec![(LeanIntWidth::I8, 10, "u8"), (LeanIntWidth::I8, 20, "u8")],
+            ret_w: LeanIntWidth::I8,
+            ret_kind: IntKind::U8,
+            ret_rust: "u8",
+            expected: 20,
         },
         PassProbe {
             id: "two_allocs",
@@ -229,54 +206,30 @@ fn ptr_expose_provenance_differential_probes_pass_live() {
             ret_rust: "u32",
             expected: 1234,
         },
-        PassProbe {
-            id: "nonzero_aligned",
-            func: "expose_addr_nonzero_and_aligned",
-            args: vec![(LeanIntWidth::I32, 5, "u32")],
-            ret_w: LeanIntWidth::I8,
-            ret_kind: IntKind::U8,
-            ret_rust: "u8",
-            expected: 1,
-        },
-        PassProbe {
-            id: "dangling_roundtrip",
-            func: "expose_dangling_int_roundtrip",
-            args: vec![(LeanIntWidth::Isize, 0x1234, "usize")],
-            ret_w: LeanIntWidth::Isize,
-            ret_kind: IntKind::Usize,
-            ret_rust: "usize",
-            expected: 0x1234,
-        },
-        PassProbe {
-            id: "narrow_u8_diff",
-            func: "expose_narrow_u8_offset_diff",
-            args: vec![],
-            ret_w: LeanIntWidth::I8,
-            ret_kind: IntKind::U8,
-            ret_rust: "u8",
-            expected: 4,
-        },
-        PassProbe {
-            id: "callee_cast",
-            func: "expose_callee_cast_read",
-            args: vec![(LeanIntWidth::I8, 7, "u8")],
-            ret_w: LeanIntWidth::I8,
-            ret_kind: IntKind::U8,
-            ret_rust: "u8",
-            expected: 7,
-        },
     ];
 
     struct UbProbe {
         id: &'static str,
         func: &'static str,
         ret_rust: &'static str,
+        /// Whether the model reports UB. It refuses the run if not.
+        in_model: bool,
     }
 
     let ub_probes = [
-        UbProbe { id: "ub_callee_null_add", func: "ub_exposed_callee_null_add", ret_rust: "u8" },
-        UbProbe { id: "ub_unexposed", func: "ub_unexposed_int_deref", ret_rust: "u8" },
-        UbProbe { id: "ub_uaf", func: "ub_exposed_stack_uaf", ret_rust: "u32" },
+        UbProbe {
+            id: "ub_unexposed",
+            func: "ub_unexposed_int_deref",
+            ret_rust: "u8",
+            in_model: true,
+        },
+        UbProbe {
+            id: "ub_past_end",
+            func: "ub_recovered_past_end",
+            ret_rust: "u8",
+            in_model: true,
+        },
+        UbProbe { id: "ub_uaf", func: "exposed_stack_uaf", ret_rust: "u32", in_model: false },
     ];
 
     let mk_query = |args: &[(LeanIntWidth, u128, &str)]| LeanQuery {
@@ -284,7 +237,12 @@ fn ptr_expose_provenance_differential_probes_pass_live() {
         caller_mem: vec![],
     };
 
-    let mut batch_lean = format!("{BATCH_LEAN_PREAMBLE}\n");
+    let mut batch_lean = format!(
+        "{BATCH_LEAN_PREAMBLE}\n\
+         private def isUnsupported : Option (StepResult State TerminalOut) → Bool\n\
+         \x20 | some (.fault .unsupported) => true\n\
+         \x20 | _ => false\n\n"
+    );
     for p in &pass_probes {
         let q = mk_query(&p.args);
         let q_lit = render_lean_query_literal(&q);
@@ -300,8 +258,9 @@ fn ptr_expose_provenance_differential_probes_pass_live() {
     for u in &ub_probes {
         let q = mk_query(&[]);
         let q_lit = render_lean_query_literal(&q);
+        let verdict = if u.in_model { "isUb" } else { "isUnsupported" };
         batch_lean.push_str(&format!(
-            "theorem case_{} : isUb (runCase prog_{} {q_lit}) = true := by decide +kernel\n",
+            "theorem case_{} : {verdict} (runCase prog_{} {q_lit}) = true := by decide +kernel\n",
             u.id, u.func
         ));
     }
@@ -376,23 +335,35 @@ fn ptr_expose_provenance_differential_probes_pass_live() {
     }
 
     for u in &ub_probes {
-        let lean_leg = LegOutcome::Ub("lean_undefined".into());
+        let lean_leg = if u.in_model {
+            LegOutcome::Ub("lean_undefined".into())
+        } else {
+            LegOutcome::Unsupported("lean_unsupported".into())
+        };
         let miri_leg = observed_to_leg(&miri_outcomes[u.id]);
         let body_id = compiled.body_ids_by_fn[u.func];
         let mirror_leg = env
             .run_mir_eval_query(&cap_dir, &compiled.capture_json, body_id, &mk_query(&[]))
             .unwrap_or_else(|| LegOutcome::Unsupported("mir_eval_not_opted_in".into()));
-        let v = classify_three_way(&miri_leg, &lean_leg, &mirror_leg, true, false);
+        let v = classify_three_way(&miri_leg, &lean_leg, &mirror_leg, u.in_model, false);
         assert!(
             !v.blocks_merge,
             "three-way UB gate blocked on {}: miri={miri_leg:?} lean={lean_leg:?} \
              mirror={mirror_leg:?} verdict={v:?}",
             u.id
         );
-        assert!(
-            matches!(v.disposition, ThreeWayDisposition::Pass3Way | ThreeWayDisposition::MirrorLag),
-            "{}: miri={miri_leg:?} lean={lean_leg:?} mirror={mirror_leg:?}",
-            u.id
-        );
+        assert!(matches!(miri_leg, LegOutcome::Ub(_)), "{}: {miri_leg:?}", u.id);
+        if u.in_model {
+            assert!(
+                matches!(
+                    v.disposition,
+                    ThreeWayDisposition::Pass3Way | ThreeWayDisposition::MirrorLag
+                ),
+                "{}: miri={miri_leg:?} lean={lean_leg:?} mirror={mirror_leg:?}",
+                u.id
+            );
+        } else {
+            assert!(matches!(mirror_leg, LegOutcome::Unsupported(_)), "{}: {mirror_leg:?}", u.id);
+        }
     }
 }

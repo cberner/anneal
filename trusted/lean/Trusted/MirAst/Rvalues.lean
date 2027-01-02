@@ -154,6 +154,7 @@ end BinOp
   Profile v2/v3 executes it on thin raw pointers targeting any integer type,
   marking a live allocation's `AllocId` exposed in `MemoryState.exposedAllocs`
   and returning the truncated integer address (see `evalPtrToIntCastV2`).
+  The integer may only be cast back to a pointer (`bodyConfinesAddressesV2`).
 - `.unsize` corresponds to
   `CastKind::PointerCoercion(PointerCoercion::Unsize, _)` (Profile v2;
   `compiler/rustc_middle/src/ty/adjustment.rs`, `rust-lang/rust`

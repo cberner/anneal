@@ -497,6 +497,12 @@ impl MemoryState {
         None
     }
 
+    /// Whether `addr` is in the window of an exposed allocation, so that it is
+    /// an address only in the model (`Trusted.MirSemantics.isExposedAddr`).
+    pub fn is_exposed_addr(&self, addr: u64) -> bool {
+        self.exposed_allocs.iter().any(|&(aid, _)| addr / ALLOC_BASE_ADDR_STRIDE == aid)
+    }
+
     /// Profile v2 entry memory for `(param_tys, args)`, matching
     /// `Trusted.MirSemantics.entryMemoryForArgsV2` by additionally advancing
     /// `next_alloc_id` past provenance ids carried in raw-pointer parameters.

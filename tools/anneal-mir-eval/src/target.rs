@@ -154,9 +154,8 @@ impl TargetLayout {
 
     /// Whether the synthetic addresses of `crate::memory::alloc_base_addr`
     /// fit the pointer width, as `Trusted.MirSemantics.allocAddrRepresentable`
-    /// and `Trusted.MirSemantics.danglingAddrRefusedV2` decide it. Without them
-    /// the address of an allocation is not modeled, and exposing one is
-    /// refused.
+    /// decides it. Without them the address of an allocation is not modeled,
+    /// and exposing one is refused.
     pub const fn has_synthetic_addrs(self) -> bool {
         self.pointer_bits == 64
     }

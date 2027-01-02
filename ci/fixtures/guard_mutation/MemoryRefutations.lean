@@ -532,13 +532,6 @@ theorem refute_mem_v2_no_synthetic_addrs_narrow :
       allocAddrRepresentable ⟨1, 0, .mut, [.uninit], true⟩ = true :=
   ⟨rfl, rfl⟩
 
-/-- Guard `mem_v2_dangling_addr_narrow`: nor has a pointer to an allocation that
-is gone an address there. -/
-theorem refute_mem_v2_dangling_addr_narrow :
-    @danglingAddrRefusedV2 arm32Layout 1 = true ∧
-      danglingAddrRefusedV2 1 = false :=
-  ⟨rfl, rfl⟩
-
 /-- Guard `mem_v2_wrap_addr_16_bit`: with 16-bit pointers the last address is
 65535, and the next one wraps to 0. -/
 theorem refute_mem_v2_wrap_addr_16_bit :
@@ -551,11 +544,17 @@ theorem refute_mem_v2_no_synthetic_addrs_16_bit :
     @allocAddrRepresentable msp430Layout ⟨1, 0, .mut, [.uninit], true⟩ = false :=
   rfl
 
-/-- Guard `mem_v2_dangling_addr_16_bit`: a pointer to an allocation that is gone
-has no address there. -/
-theorem refute_mem_v2_dangling_addr_16_bit :
-    @danglingAddrRefusedV2 msp430Layout 1 = true :=
-  rfl
+/-- Guards `mem_v2_exposed_addr_start` and `mem_v2_exposed_addr_end`: every
+address in the window of an exposed allocation is one that the model made up,
+and no other number is. -/
+theorem refute_mem_v2_exposed_addr :
+    let mem : MemoryState :=
+      { nextAllocId := 4, allocations := [], exposedAllocs := [(2, .shared)] }
+    isExposedAddr mem (allocBaseAddr 2) = true ∧
+      isExposedAddr mem (allocBaseAddr 3 - 1) = true ∧
+      isExposedAddr mem (allocBaseAddr 2 - 1) = false ∧
+      isExposedAddr mem (allocBaseAddr 3) = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Guards `mem_tb_reaches_behind_pointer` and `mem_tb_reaches_fields`: a type
 reaches what a raw pointer in one of its fields points to. -/

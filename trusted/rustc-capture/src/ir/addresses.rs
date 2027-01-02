@@ -6,11 +6,178 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Addresses in concurrent programs. The model knows only one address of each
-//! allocation and of each function, so no operation of a concurrent body may
-//! show one as data (`Trusted.MirSemantics.bodyHidesAddressesV2`).
+//! The model knows only one address of each allocation and of each function, so
+//! no claim may depend on one. A body may cast a pointer to an integer only to
+//! cast the integer back to a pointer
+//! (`Trusted.MirSemantics.bodyConfinesAddressesV2`). No operation of a
+//! concurrent body may show an address as data at all
+//! (`Trusted.MirSemantics.bodyHidesAddressesV2`).
 
-use super::{CastKind, CoreCallOp, Operand, PlaceElem, Rvalue, Statement, Terminator, Ty};
+use super::body::{
+    operand_mentions_local_v2, place_mentions_local_v2, rvalue_mentions_local_v2,
+    terminator_mentions_local_v2,
+};
+use super::{
+    Body, CastKind, ConstLit, CoreCallOp, IntTy, IntWidth, Operand, Place, PlaceElem, Rvalue,
+    Statement, Terminator, Ty,
+};
+
+/// The address that the model gives the first allocation
+/// (`Trusted.MirSemantics.allocBaseAddr`). No allocation has a smaller one.
+const FIRST_ADDRESS: u128 = 1 << 32;
+
+/// The place and the value of an assignment. The place is a local with a
+/// projection, which is empty for the whole local.
+fn assignment(stmt: &Statement) -> Option<(u32, &[PlaceElem], &Rvalue)> {
+    match stmt {
+        Statement::Assign { local, value } => Some((*local, &[], value)),
+        Statement::AssignPlace { place, value } => Some((place.local, &place.projection, value)),
+        Statement::StorageLive { .. }
+        | Statement::StorageDead { .. }
+        | Statement::PlaceMention { .. }
+        | Statement::PlaceMentionPlace { .. }
+        | Statement::IntrinsicAssume { .. }
+        | Statement::IntrinsicCopyNonoverlapping { .. }
+        | Statement::SetDiscriminant { .. }
+        | Statement::Nop => None,
+    }
+}
+
+/// Whether `body` casts a pointer to an integer
+/// (`Trusted.MirSemantics.bodyMakesAddressV2`).
+fn makes_address(body: &Body) -> bool {
+    body.blocks.iter().flat_map(|block| &block.statements).any(|stmt| {
+        matches!(
+            assignment(stmt),
+            Some((_, _, Rvalue::Cast { cast_kind: CastKind::PtrToInt, .. }))
+        )
+    })
+}
+
+/// The locals of `body` that get an address
+/// (`Trusted.MirSemantics.addressLocalsV2`).
+fn address_locals(body: &Body) -> Vec<u32> {
+    let mut known = Vec::new();
+    for (local, _, value) in
+        body.blocks.iter().flat_map(|block| &block.statements).filter_map(assignment)
+    {
+        let gets = match value {
+            Rvalue::Cast { cast_kind: CastKind::PtrToInt, .. } => true,
+            Rvalue::Use { operand, .. } => {
+                known.iter().any(|&l| operand_mentions_local_v2(operand, l))
+            }
+            _ => false,
+        };
+        if gets && !known.contains(&local) {
+            known.push(local);
+        }
+    }
+    known
+}
+
+/// Whether `op` is the value of one of the locals `addrs`
+/// (`Trusted.MirSemantics.isAddressOperandV2`).
+fn is_address(addrs: &[u32], op: &Operand) -> bool {
+    match op {
+        Operand::Copy { local } | Operand::Move { local } => addrs.contains(local),
+        Operand::CopyPlace { place } | Operand::MovePlace { place } => {
+            place.projection.is_empty() && addrs.contains(&place.local)
+        }
+        Operand::Constant { .. } => false,
+    }
+}
+
+/// Whether `stmt` only passes on what is in the locals `addrs`
+/// (`Trusted.MirSemantics.stmtConfinesAddressesV2`).
+fn confines_addresses(addrs: &[u32], stmt: &Statement) -> bool {
+    let operand = |op: &Operand| !addrs.iter().any(|&l| operand_mentions_local_v2(op, l));
+    let place = |place: &Place| !addrs.iter().any(|&l| place_mentions_local_v2(place, l));
+    match stmt {
+        Statement::StorageLive { .. } | Statement::StorageDead { .. } | Statement::Nop => true,
+        Statement::Assign { .. } | Statement::AssignPlace { .. } => {
+            let Some((local, projection, value)) = assignment(stmt) else { return false };
+            let to_address = projection.is_empty() && addrs.contains(&local);
+            let to_other = match stmt {
+                Statement::AssignPlace { place: dst, .. } => place(dst),
+                _ => !addrs.contains(&local),
+            };
+            match value {
+                Rvalue::Cast { cast_kind: CastKind::PtrToInt, operand: op, ty } => {
+                    to_address
+                        && matches!(
+                            ty,
+                            Ty::Int(IntTy { width: IntWidth::Isize | IntWidth::I64, .. })
+                        )
+                        && operand(op)
+                }
+                Rvalue::Use { operand: op, .. } if is_address(addrs, op) => to_address,
+                Rvalue::Cast { cast_kind: CastKind::IntToPtr, operand: op, .. }
+                    if is_address(addrs, op) =>
+                {
+                    to_other
+                }
+                _ => to_other && !addrs.iter().any(|&l| rvalue_mentions_local_v2(value, l)),
+            }
+        }
+        Statement::PlaceMention { local } => !addrs.contains(local),
+        Statement::PlaceMentionPlace { place: at }
+        | Statement::SetDiscriminant { place: at, .. } => place(at),
+        Statement::IntrinsicAssume { cond } => operand(cond),
+        Statement::IntrinsicCopyNonoverlapping { src, dst, count, .. } => {
+            operand(src) && operand(dst) && operand(count)
+        }
+    }
+}
+
+/// Whether `body` casts an integer to a pointer that can be the address of an
+/// allocation in the model, and is none of the locals `addrs`
+/// (`Trusted.MirSemantics.bodyGuessesAddressV2`).
+fn guesses_address(addrs: &[u32], body: &Body) -> bool {
+    body.blocks.iter().flat_map(|block| &block.statements).any(|stmt| {
+        let Some((_, _, Rvalue::Cast { cast_kind: CastKind::IntToPtr, operand, .. })) =
+            assignment(stmt)
+        else {
+            return false;
+        };
+        match operand {
+            Operand::Constant { lit: ConstLit::Scalar { bits }, .. } => *bits >= FIRST_ADDRESS,
+            _ => !is_address(addrs, operand),
+        }
+    })
+}
+
+/// Checks `Trusted.MirSemantics.bodyConfinesAddressesV2` for each body of a
+/// program.
+pub(super) fn check_confined(bodies: &[Body]) -> Result<(), String> {
+    let maker = bodies.iter().find(|body| makes_address(body));
+    for body in bodies {
+        let addrs = address_locals(body);
+        let confined = addrs.iter().all(|&local| local as usize > body.arg_count)
+            && body.blocks.iter().all(|block| {
+                block.statements.iter().all(|stmt| confines_addresses(&addrs, stmt))
+                    && !addrs.iter().any(|&l| terminator_mentions_local_v2(&block.terminator, l))
+            });
+        if !addrs.is_empty() && !confined {
+            return Err(format!(
+                "`{}` casts a pointer to an integer and uses the integer for more than a cast \
+                 back to a pointer in the same body, but the model knows only one address of each \
+                 allocation",
+                body.identity
+            ));
+        }
+        if let Some(maker) = maker
+            && guesses_address(&addrs, body)
+        {
+            return Err(format!(
+                "`{}` casts an integer to a pointer that could be the address of an allocation by \
+                 chance, because `{}` casts a pointer to an integer, and the model knows only one \
+                 address of each allocation",
+                body.identity, maker.identity
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// Whether no byte of a value of type `ty` belongs to an address
 /// (`Trusted.MirSemantics.tyHoldsNoAddressV2`). Each type has its name here, so

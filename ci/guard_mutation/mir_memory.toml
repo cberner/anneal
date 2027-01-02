@@ -1024,18 +1024,6 @@ sanity_module = "MemorySanity"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "mem_v2_dangling_addr_narrow"
-target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
-target_module = "Trusted/MirSemantics/Memory"
-description = "A pointer to an allocation that is gone has no address on a target with 32-bit pointers"
-anchor = "  | { ptrWidth := .p32, .. } => true"
-replacement = "  | { ptrWidth := .p32, .. } => false"
-fixture_module = "MemoryRefutations"
-theorem_name = "refute_mem_v2_dangling_addr_narrow"
-sanity_module = "MemorySanity"
-needs_wf_helper = false
-
-[[guards]]
 guard_id = "mem_v2_wrap_addr_16_bit"
 target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
 target_module = "Trusted/MirSemantics/Memory"
@@ -1060,14 +1048,32 @@ sanity_module = "MemorySanity"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "mem_v2_dangling_addr_16_bit"
+guard_id = "mem_v2_exposed_addr_start"
 target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
 target_module = "Trusted/MirSemantics/Memory"
-description = "With 16-bit pointers no pointer to a freed allocation has an address"
-anchor = "  | { ptrWidth := .p16, .. } => true"
-replacement = "  | { ptrWidth := .p16, .. } => false"
+description = "isExposedAddr starts at the address of the allocation"
+anchor = """
+    Nat.ble (allocBaseAddr aid) addr &&
+      Nat.blt addr (allocBaseAddr aid + allocBaseAddrStride)"""
+replacement = """
+    Nat.blt addr (allocBaseAddr aid + allocBaseAddrStride)"""
 fixture_module = "MemoryRefutations"
-theorem_name = "refute_mem_v2_dangling_addr_16_bit"
+theorem_name = "refute_mem_v2_exposed_addr"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_exposed_addr_end"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "isExposedAddr ends where the next allocation starts"
+anchor = """
+    Nat.ble (allocBaseAddr aid) addr &&
+      Nat.blt addr (allocBaseAddr aid + allocBaseAddrStride)"""
+replacement = """
+    Nat.ble (allocBaseAddr aid) addr"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_exposed_addr"
 sanity_module = "MemorySanity"
 needs_wf_helper = false
 

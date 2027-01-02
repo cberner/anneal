@@ -2665,3 +2665,48 @@ description = "range_op_index admits only ranges over usize outside the default 
 anchor = "        .filter(|index| mode == AliasingMode::NoAliasingV2 || **index == usize_ty)"
 replacement = "        .filter(|index| mode == AliasingMode::NoAliasingV2 || **index != usize_ty || true)"
 unit_test_name = "ir::tests::core_calls::range_core_calls_need_a_range_of_core_and_its_profile"
+
+[[guards]]
+guard_id = "extract_ir_address_use"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "check_confined refuses a body that uses the integer of a pointer for more than a cast back"
+anchor = "        if !addrs.is_empty() && !confined {"
+replacement = "        if false && !addrs.is_empty() && !confined {"
+unit_test_name = "ir::tests::addresses::an_address_has_no_other_use"
+
+[[guards]]
+guard_id = "extract_ir_address_argument"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "check_confined counts the result and the arguments of a body as uses of an address"
+anchor = "        let confined = addrs.iter().all(|&local| local as usize > body.arg_count)"
+replacement = "        let confined = true"
+unit_test_name = "ir::tests::addresses::an_address_has_no_other_use"
+
+[[guards]]
+guard_id = "extract_ir_address_terminator"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "check_confined looks for an address in the terminators"
+anchor = "                    && !addrs.iter().any(|&l| terminator_mentions_local_v2(&block.terminator, l))"
+replacement = "                    && true"
+unit_test_name = "ir::tests::addresses::an_address_has_no_other_use"
+
+[[guards]]
+guard_id = "extract_ir_address_width"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "confines_addresses refuses a cast of a pointer that drops a part of the address"
+anchor = "                            Ty::Int(IntTy { width: IntWidth::Isize | IntWidth::I64, .. })"
+replacement = "                            Ty::Int(IntTy { .. })"
+unit_test_name = "ir::tests::addresses::an_address_has_no_other_use"
+
+[[guards]]
+guard_id = "extract_ir_address_guess"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "check_confined refuses an integer that could be an address beside a cast of a pointer"
+anchor = "            && guesses_address(&addrs, body)"
+replacement = "            && false && guesses_address(&addrs, body)"
+unit_test_name = "ir::tests::addresses::no_other_integer_becomes_a_pointer_beside_an_address"

@@ -1283,18 +1283,16 @@ noncomputable def evalTransmuteV2 (mem : MemoryState) (srcTy : MirTy)
 
 /-- Evaluate `CastKind.ptrToInt` (`CastKind::PointerExposeProvenance`) on a
 thin raw pointer `srcVal : srcTy` targeting integer type `castTy`:
-- When `p.allocId = some aid`:
-  - If `aid` resolves to a live allocation `a` in `mem`, require
-    `allocAddrRepresentable a` (failing closed with `.unsupported` otherwise),
-    mark `(aid, srcMut)` exposed in `mem.exposedAllocs`, and compute
-    `rawAddr = allocBaseAddr aid + p.offsetBytes.toNat`.
-  - If `aid` refers to a dead allocation or is missing from `mem` (dangling
-    provenance), do not expose any allocation; require `0 < aid < 2^32` on a
-    target with 64-bit pointers, and refuse any other (`danglingAddrRefusedV2`,
-    and `allocAddrRepresentable a` when present), and compute
-    `rawAddr = allocBaseAddr aid + p.offsetBytes.toNat`.
+- When `p.allocId = some aid`, `p` must point into the live allocation `a` with
+  this number or to its end, and `a` must have an address
+  (`allocAddrRepresentable a`). Mark `(aid, srcMut)` exposed in
+  `mem.exposedAllocs`, and compute
+  `rawAddr = allocBaseAddr aid + p.offsetBytes.toNat`. So every such address is
+  in the window of an exposed allocation (`isExposedAddr`), and a cast to a
+  pointer finds this one. Anything else is `.unsupported`.
 - When `p.allocId = none` (provenance-less integer pointer), do not expose any
-  allocation and use `rawAddr = p.offsetBytes.toNat`.
+  allocation and use `rawAddr = p.offsetBytes.toNat`. From `2^32` on, this could
+  be the address of an allocation, but only by chance, so it is `.unsupported`.
 The unsigned pointer address is truncated to `(w, s)`, matching
 `cast_from_int_like` (`ty::RawPtr => scalar.to_uint(ptr_size)` then
 `size.truncate(v)`). -/
@@ -1308,33 +1306,26 @@ noncomputable def evalPtrToIntCastV2 (mem : MemoryState) (srcTy : MirTy)
     else
       match p.allocId with
       | none =>
-        let addr64 :=
-          (truncateBits .isize (BitVec.ofNat 128 p.offsetBytes.toNat)).toNat
-        .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 addr64)⟩, mem)
+        if Nat.blt p.offsetBytes.toNat allocBaseAddrStride then
+          let addr64 :=
+            (truncateBits .isize (BitVec.ofNat 128 p.offsetBytes.toNat)).toNat
+          .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 addr64)⟩, mem)
+        else
+          .error .unsupported
       | some aid =>
         match findAllocation aid mem.allocations with
         | some a =>
-          if !allocAddrRepresentable a then
-            .error .unsupported
-          else
+          if a.live && allocAddrRepresentable a &&
+              Nat.ble p.offsetBytes.toNat a.bytes.length then
             let rawAddr := allocBaseAddr aid + p.offsetBytes.toNat
             let addr64 :=
               (truncateBits .isize (BitVec.ofNat 128 rawAddr)).toNat
-            let mem' :=
-              if a.live then
-                { mem with
-                  exposedAllocs := markAllocExposed aid srcMut mem.exposedAllocs }
-              else
-                mem
+            let mem' := { mem with
+              exposedAllocs := markAllocExposed aid srcMut mem.exposedAllocs }
             .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 addr64)⟩, mem')
-        | none =>
-          if danglingAddrRefusedV2 aid then
-            .error .unsupported
           else
-            let rawAddr := allocBaseAddr aid + p.offsetBytes.toNat
-            let addr64 :=
-              (truncateBits .isize (BitVec.ofNat 128 rawAddr)).toNat
-            .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 addr64)⟩, mem)
+            .error .unsupported
+        | none => .error .unsupported
   | _, _, _ => .error .unsupported
 
 /-- Evaluate `CastKind.boxAsRef`: the shared dereference `&*b` of a
@@ -1860,13 +1851,16 @@ The Profile v2 arms correspond to rustc as follows (`rust-lang/rust`
   (`cast_from_int_like`), then `findExposedAllocAt` checks live exposed
   allocations whose closed `[base, base + size]` footprint contains `addr`.
   When no exposed allocation matches (including whenever `exposedAllocs = []`),
-  the result has `none` provenance (`Pointer::without_provenance(addr)`).
+  the result has `none` provenance (`Pointer::without_provenance(addr)`), unless
+  `addr` is in the window of an exposed allocation (`isExposedAddr`), which is
+  dead then. This fails closed with `.unsupported`.
   In Profile v2 (which has no borrow tracker), reconstituting a `*mut` pointer
   from an allocation exposed only as `*const` fails closed with `.unsupported`
   so an immutable binding cannot be mutated through an expose/reconstitute
   round-trip.
 - `.cast .ptrToInt` is `CastKind::PointerExposeProvenance` from a thin raw
-  pointer to any integer type (see `evalPtrToIntCastV2`).
+  pointer to any integer type (see `evalPtrToIntCastV2`). Admission lets a body
+  use the integer only for `.cast .intToPtr` (`bodyConfinesAddressesV2`).
 - `.ref`, `.addressOf`, and `.fakeAddressOf` are `Rvalue::Ref` and
   `Rvalue::RawPtr` (see `evalRefRvalueV2`, `evalAddressOfRvalueV2`, and
   `evalFakeAddressOfRvalueV2`).
@@ -2076,7 +2070,9 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
           | .ok (.int .isize false, some (.scalar sv), locals1, mem1) =>
             match findExposedAllocAt mem1 sv.bits.toNat with
             | none =>
-              .ok (.ptr ⟨none, UInt64.ofNat sv.bits.toNat, .isize⟩, locals1, mem1)
+              if isExposedAddr mem1 sv.bits.toNat then .error .unsupported
+              else
+                .ok (.ptr ⟨none, UInt64.ofNat sv.bits.toNat, .isize⟩, locals1, mem1)
             | some (aid, off, expMut) =>
               if Mutability.beq castMut .mut && Mutability.beq expMut .shared then
                 .error .unsupported
@@ -2088,7 +2084,9 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
             | .ok (.scalar usv) =>
               match findExposedAllocAt mem1 usv.bits.toNat with
               | none =>
-                .ok (.ptr ⟨none, UInt64.ofNat usv.bits.toNat, .isize⟩, locals1, mem1)
+                if isExposedAddr mem1 usv.bits.toNat then .error .unsupported
+                else
+                  .ok (.ptr ⟨none, UInt64.ofNat usv.bits.toNat, .isize⟩, locals1, mem1)
               | some (aid, off, expMut) =>
                 if Mutability.beq castMut .mut && Mutability.beq expMut .shared then
                   .error .unsupported
@@ -3328,7 +3326,9 @@ noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
         andThen addrRes fun (addr, ls1, ts1, st1) =>
           match findExposedAllocAt st1.mem addr with
           | Option.none =>
-            .ok (.ptr ⟨Option.none, UInt64.ofNat addr, .isize⟩, .none, ls1, ts1, st1)
+            if isExposedAddr st1.mem addr then .error .unsupported
+            else
+              .ok (.ptr ⟨Option.none, UInt64.ofNat addr, .isize⟩, .none, ls1, ts1, st1)
           | Option.some (aid, off, _) =>
             .ok (.ptr ⟨Option.some aid, UInt64.ofNat off, .isize⟩,
               .ptrTag (tbLookupExposedTag aid st1.exposedTags), ls1, ts1, st1)

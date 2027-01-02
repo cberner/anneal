@@ -12,6 +12,7 @@ use super::serialize::*;
 use super::terminators::*;
 use super::types::*;
 
+mod addresses;
 mod body_places;
 mod calls_terminators;
 mod concurrent_pointers;

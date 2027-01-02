@@ -6416,6 +6416,9 @@ fn eval_rvalue_v2(
                 _ => return Err(FaultDetail::unsupported("IntToPtr requires integer operand")),
             };
             match mem.find_exposed_alloc_at(addr) {
+                None if mem.is_exposed_addr(addr) => Err(FaultDetail::unsupported(
+                    "IntToPtr of the address of an allocation that is dead by now",
+                )),
                 None => Ok(Val::Ptr(PtrVal {
                     alloc_id: None,
                     offset_bytes: addr,
@@ -6460,29 +6463,25 @@ fn eval_rvalue_v2(
                 return Err(FaultDetail::unsupported("PtrToInt source must be sized"));
             }
             let addr64: u64 = match p.alloc_id {
-                None => p.offset_bytes,
+                None if p.offset_bytes < crate::memory::ALLOC_BASE_ADDR_STRIDE => p.offset_bytes,
+                None => {
+                    return Err(FaultDetail::unsupported(
+                        "PtrToInt of a number that could be the address of an allocation",
+                    ));
+                }
                 Some(aid) => {
-                    if let Some(a) = mem.find(aid) {
-                        if !crate::memory::alloc_addr_representable(a) {
-                            return Err(FaultDetail::unsupported(
-                                "PtrToInt allocation not address-representable",
-                            ));
-                        }
-                        let live = a.live;
-                        if live {
-                            mem.mark_alloc_exposed(aid, src_mut);
-                        }
-                        crate::memory::alloc_base_addr(aid).wrapping_add(p.offset_bytes)
-                    } else if aid == 0
-                        || aid >= crate::memory::ALLOC_BASE_ADDR_STRIDE
-                        || !TargetLayout::current().has_synthetic_addrs()
-                    {
+                    let in_bounds = mem.find(aid).is_some_and(|a| {
+                        a.live
+                            && crate::memory::alloc_addr_representable(a)
+                            && p.offset_bytes <= a.bytes.len() as u64
+                    });
+                    if !in_bounds {
                         return Err(FaultDetail::unsupported(
-                            "PtrToInt dangling alloc_id outside representable range",
+                            "PtrToInt needs a pointer into a live allocation with an address",
                         ));
-                    } else {
-                        crate::memory::alloc_base_addr(aid).wrapping_add(p.offset_bytes)
                     }
+                    mem.mark_alloc_exposed(aid, src_mut);
+                    crate::memory::alloc_base_addr(aid).wrapping_add(p.offset_bytes)
                 }
             };
             Ok(Val::Scalar(ScalarVal::new(dst_int.width, dst_int.signed, addr64 as u128)))

@@ -10,6 +10,7 @@
 //! mirroring `Trusted.MirSemantics.{State,Boundary}`. Every check that fails
 //! makes the evaluator report `Unsupported` instead of running the body.
 
+mod addresses;
 mod cursors;
 mod views;
 
@@ -652,8 +653,9 @@ fn target_calls_admitted_v2(program: &Program, body: &Body) -> bool {
     })
 }
 
-/// Check `Trusted.MirSemantics.targetCallsAdmittedV2` for `root` and every
-/// body it reaches. A call through a pointer or a vtable may reach any body.
+/// Check `Trusted.MirSemantics.targetCallsAdmittedV2` and
+/// `Trusted.MirSemantics.bodyConfinesAddressesV2` for `root` and every body it
+/// reaches. A call through a pointer or a vtable may reach any body.
 ///
 /// Lean requires this of every body of a verified program. The evaluator runs
 /// one root at a time and checks the bodies that the root can reach.
@@ -673,6 +675,12 @@ pub(super) fn check_reachable_targets_v2(
             return Err(FaultDetail::unsupported(
                 "a reachable call has no captured callee, or its callee needs target features \
                  that the caller has not detected",
+            ));
+        }
+        if !addresses::confined(program, body) {
+            return Err(FaultDetail::unsupported(
+                "a reachable body uses the address of an allocation for more than a cast back to \
+                 a pointer, or casts an integer to a pointer that could be such an address",
             ));
         }
         for bb in &body.blocks {

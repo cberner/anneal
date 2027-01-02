@@ -975,16 +975,6 @@ noncomputable def allocAddrRepresentable (a : Allocation) : Bool :=
       Nat.blt a.allocId allocBaseAddrStride &&
       Nat.blt a.bytes.length allocBaseAddrStride
 
-/-- Whether a pointer to the allocation `aid`, which `mem` no longer has, has no
-address either: `aid` has no window, or the target has narrow pointers
-(`allocAddrRepresentable`). -/
-@[reducible] noncomputable def danglingAddrRefusedV2 (aid : AllocId) : Bool :=
-  match tp with
-  | { ptrWidth := .p16, .. } => true
-  | { ptrWidth := .p32, .. } => true
-  | { ptrWidth := .p64, .. } =>
-    Nat.beq aid 0 || !Nat.blt aid allocBaseAddrStride
-
 /-- Record that `aid` was exposed by `CastKind.ptrToInt` with pointer
 mutability `m` (`.mut` dominates `.shared` so exposing `*const` then `*mut`
 preserves mutable exposure). -/
@@ -1025,6 +1015,15 @@ definitionally to `none` when `m.exposedAllocs = []`. -/
 noncomputable def findExposedAllocAt (m : MemoryState) (addr : Nat) :
     Option (AllocId × Nat × Mutability) :=
   findExposedAllocAtLoop m.allocations addr m.exposedAllocs
+
+/-- Whether `addr` is in the window of an allocation that `m` has exposed, so
+that it is an address only in the model (`allocBaseAddr`). If
+`findExposedAllocAt` finds nothing there, the allocation is dead. A pointer that
+keeps the number `addr` would show it, for example to `ptr::is_aligned`. -/
+noncomputable def isExposedAddr (m : MemoryState) (addr : Nat) : Bool :=
+  m.exposedAllocs.any fun (aid, _) =>
+    Nat.ble (allocBaseAddr aid) addr &&
+      Nat.blt addr (allocBaseAddr aid + allocBaseAddrStride)
 
 /-- Lookup stored pointer provenance tag at `(aid, off)`. -/
 noncomputable def tbLookupMemTag (aid off : Nat) :

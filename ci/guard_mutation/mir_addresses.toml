@@ -1,0 +1,220 @@
+# Copyright 2027 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# MIR semantics guards for the uses of an address: a body may cast a pointer to
+# an integer only to cast the integer back to a pointer.
+[[guards]]
+guard_id = "addr_v2_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "BodyStaticAdmittedV2 and BodyStaticAdmittedTb keep the address of an allocation from every use but a cast back to a pointer"
+anchor = "  bodyConfinesAddressesV2 p body && targetLayoutAdmittedV2 p &&"
+replacement = "  targetLayoutAdmittedV2 p &&"
+fixture_module = "AddressRefutations"
+theorem_name = "refute_addr_v2_result"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "addr_v2_locals"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "addressLocalsV2 finds the locals that get the result of a cast of a pointer to an integer"
+anchor = "      | .assign dst (.cast .ptrToInt _ _) => dst.localId :: known"
+replacement = "      | .assign _ (.cast .ptrToInt _ _) => known"
+fixture_module = "AddressRefutations"
+theorem_name = "refute_addr_v2_result"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "addr_v2_result"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "bodyConfinesAddressesV2 keeps addresses out of the returned value and the arguments"
+anchor = "    addrs.all (Nat.blt body.argumentCount ·) &&"
+replacement = "    true &&"
+fixture_module = "AddressRefutations"
+theorem_name = "refute_addr_v2_result"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "addr_v2_other_use"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "stmtConfinesAddressesV2 refuses a computation with an address"
+anchor = "      placeMentionsLocalV2 l dst || rvalueMentionsLocalV2 l rv)"
+replacement = "      placeMentionsLocalV2 l dst)"
+fixture_module = "AddressRefutations"
+theorem_name = "refute_addr_v2_other_use"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "addr_v2_other_value"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "stmtConfinesAddressesV2 keeps other values out of a local that gets an address"
+anchor = "      placeMentionsLocalV2 l dst || rvalueMentionsLocalV2 l rv)"
+replacement = "      rvalueMentionsLocalV2 l rv)"
+fixture_module = "AddressRefutations"
+theorem_name = "refute_addr_v2_other_value"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "addr_v2_terminator"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "bodyConfinesAddressesV2 keeps addresses out of terminators"
+anchor = "      !addrs.any (terminatorMentionsLocalV2 · bb.terminator)) &&"
+replacement = "      true) &&"
+fixture_module = "AddressRefutations"
+theorem_name = "refute_addr_v2_terminator"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "addr_v2_narrow"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "stmtConfinesAddressesV2 refuses a cast of a pointer to a narrow integer type"
+anchor = "      isAddressPlaceV2 addrs dst && isAddressTyV2 ty &&"
+replacement = "      isAddressPlaceV2 addrs dst &&"
+fixture_module = "AddressRefutations"
+theorem_name = "refute_addr_v2_narrow"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "addr_v2_cast_part"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "stmtConfinesAddressesV2 lets a cast of a pointer write only a whole local"
+anchor = "      isAddressPlaceV2 addrs dst && isAddressTyV2 ty &&"
+replacement = "      isAddressTyV2 ty &&"
+fixture_module = "AddressRefutations"
+theorem_name = "refute_addr_v2_part"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "addr_v2_copy_part"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "stmtConfinesAddressesV2 lets a copy of an address write only a whole local"
+anchor = "      if isAddressOperandV2 addrs op then isAddressPlaceV2 addrs dst else others"
+replacement = "      if isAddressOperandV2 addrs op then true else others"
+fixture_module = "AddressRefutations"
+theorem_name = "refute_addr_v2_part"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "addr_v2_cast_source"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "stmtConfinesAddressesV2 refuses an address as an index of the pointer that a cast reads"
+anchor = """
+        !addrs.any (operandMentionsLocalV2 · op)
+    | .use op =>"""
+replacement = """
+        true
+    | .use op =>"""
+fixture_module = "AddressRefutations"
+theorem_name = "refute_addr_v2_index"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "addr_v2_recover_place"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "stmtConfinesAddressesV2 refuses an address as an index of the place that a cast to a pointer writes"
+anchor = """
+      if isAddressOperandV2 addrs op then
+        !addrs.any (placeMentionsLocalV2 · dst)"""
+replacement = """
+      if isAddressOperandV2 addrs op then
+        true"""
+fixture_module = "AddressRefutations"
+theorem_name = "refute_addr_v2_index"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "addr_v2_mention"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "stmtConfinesAddressesV2 refuses a mention of an address"
+anchor = """
+  | .placeMention p | .setDiscriminant p _ =>
+    !addrs.any (placeMentionsLocalV2 · p)
+  | .intrinsicAssume op =>"""
+replacement = """
+  | .placeMention _ | .setDiscriminant _ _ =>
+    true
+  | .intrinsicAssume op =>"""
+fixture_module = "AddressRefutations"
+theorem_name = "refute_addr_v2_statements"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "addr_v2_assume"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "stmtConfinesAddressesV2 refuses an assumption about an address"
+anchor = "  | .intrinsicAssume op => !addrs.any (operandMentionsLocalV2 · op)"
+replacement = "  | .intrinsicAssume _ => true"
+fixture_module = "AddressRefutations"
+theorem_name = "refute_addr_v2_statements"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "addr_v2_copy_nonoverlapping"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "stmtConfinesAddressesV2 refuses an address as an operand of copy_nonoverlapping"
+anchor = "    !addrs.any (operandListMentionsLocalV2 · [src, dst, count])"
+replacement = "    !addrs.any (operandListMentionsLocalV2 · [src, dst])"
+fixture_module = "AddressRefutations"
+theorem_name = "refute_addr_v2_statements"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "addr_v2_makes"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "bodyMakesAddressV2 finds a cast of a pointer to an integer"
+anchor = "    | .assign _ (.cast .ptrToInt _ _) => true"
+replacement = "    | .assign _ (.cast .ptrToInt _ _) => false"
+fixture_module = "AddressRefutations"
+theorem_name = "refute_addr_v2_guess_operand"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "addr_v2_guess"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "bodyConfinesAddressesV2 refuses a cast of another integer to a pointer beside a cast of a pointer to an integer"
+anchor = "  (!bodyGuessesAddressV2 addrs body || !p.bodies.any bodyMakesAddressV2)"
+replacement = "  true"
+fixture_module = "AddressRefutations"
+theorem_name = "refute_addr_v2_guess_operand"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "addr_v2_guess_operand"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "bodyGuessesAddressV2 finds a cast of an integer that is no address"
+anchor = "    | .assign _ (.cast .intToPtr op _) => !isAddressOperandV2 addrs op"
+replacement = "    | .assign _ (.cast .intToPtr _ _) => false"
+fixture_module = "AddressRefutations"
+theorem_name = "refute_addr_v2_guess_operand"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "addr_v2_guess_constant"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "bodyGuessesAddressV2 finds a cast of a constant that is the address of an allocation"
+anchor = "      !Nat.blt bits.toNat allocBaseAddrStride"
+replacement = "      false"
+fixture_module = "AddressRefutations"
+theorem_name = "refute_addr_v2_guess_constant"
+needs_wf_helper = false

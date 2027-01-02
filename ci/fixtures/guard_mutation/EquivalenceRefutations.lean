@@ -362,25 +362,24 @@ noncomputable def returnsBareAddr (p : Program) (i : DefId) (a : Nat) : Bool :=
 
 /-- A cast of an integer to a pointer has the same result as `nullAddFn` in the
 executions of a claim, because nothing is exposed at their start (#221). If a
-caller has exposed the allocation at the address, only the cast gives access to
-it: see `expose_callee_cast_read` and `ub_exposed_callee_null_add` in
-`tests/differential/tests/differential_oracle/ptr_expose_provenance_probes.rs`.
-So `noIntToPtrCastV2` has to refuse the cast. -/
+Rust caller has exposed the allocation at the address, only the cast gives
+access to it: `p.wrapping_add(n)` keeps the provenance of `p`, and a null
+pointer has none. So `noIntToPtrCastV2` has to refuse the cast. -/
 theorem int_to_ptr_looks_equal :
     (returnsBareAddr (pair castFn (nullAddFn "g")) 0 (allocBaseAddr 2) &&
       returnsBareAddr (pair castFn (nullAddFn "g")) 1 (allocBaseAddr 2)) =
         true := by
   decide +kernel
 
-/-- `unsafe fn() -> usize`, which returns the address of a local. -/
+/-- `unsafe fn()`, which casts a pointer to a local to an integer. -/
 noncomputable def addrFn (name : String) : Body where
   argumentCount := 0
-  locals := [.int .isize false, u8Ty, .rawPtr .shared u8Ty]
+  locals := [.unit, u8Ty, .rawPtr .shared u8Ty, .int .isize false]
   basicBlocks := [{
     statements := [
       .assign ⟨1, []⟩ (.use (.constant ⟨u8Ty, .scalar (BitVec.ofNat 128 0)⟩)),
       .assign ⟨2, []⟩ (.addressOf .shared ⟨1, []⟩),
-      .assign ⟨0, []⟩ (.cast .ptrToInt (.move ⟨2, []⟩) (.int .isize false))]
+      .assign ⟨3, []⟩ (.cast .ptrToInt (.move ⟨2, []⟩) (.int .isize false))]
     terminator := .return_
   }]
   isUnsafe := true
@@ -664,12 +663,14 @@ noncomputable def farQuery : Query := ⟨[], ⟨[
   { allocId := Nat.pow 2 32, alignLog2 := 0, mutability := .mut, live := true
     bytes := [] }]⟩⟩
 
-/-- Such callers are not left out either. So the address that the model gives to
-a local cannot be part of a claim. -/
+/-- Such callers are not left out either. So no claim is about a function that
+casts a pointer to an integer, although the body is admitted. -/
 theorem refute_equivalence_address :
+    BodyStaticAdmittedV2 (pair (addrFn "f") (constFn "g" 1)) (addrFn "f") =
+      true ∧
     ¬ AlwaysSafeV2 (pair (addrFn "f") (constFn "g" 1)) 0 (addrFn "f") :=
-  fun h => (h.1.2.2 farQuery ⟨rfl, rfl, rfl, rfl, rfl⟩ (fun _ => trivial)).2
+  ⟨rfl, fun h => (h.1.2.2 farQuery ⟨rfl, rfl, rfl, rfl, rfl⟩ (fun _ => trivial)).2
     .unsupported ⟨_, .tail (.tail (.refl _) ⟨0, rfl, rfl⟩) ⟨0, rfl, rfl⟩,
-      ⟨0, rfl, rfl⟩⟩
+      ⟨0, rfl, rfl⟩⟩⟩
 
 end GuardMutation

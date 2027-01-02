@@ -975,6 +975,7 @@ impl Program {
             }
         }
         check_ref_sources(&bodies)?;
+        super::addresses::check_confined(&bodies)?;
         for body in &mut bodies {
             body.unchecked_lifetimes = body.makes_up_lifetimes();
         }

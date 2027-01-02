@@ -44,7 +44,7 @@ theorem mentionField [UnitEntry] (field : Field s.mem aid off 2 16 widthTy (optW
   change (match (match readPlaceV2 valueEndBody.locals (tagSlots p unset) s.mem false (widthPlace 2) with
     | .error k => Except.error k
     | .ok (ty,_,_,_) => .ok ty) with
-    | .error k => (StepResult.fault k : StepResult StateTb TerminalOut)
+    | .error _ => (StepResult.fault _ : StepResult StateTb TerminalOut)
     | .ok ty => match placeMentionZstDerefV2 (widthPlace 2) ty with
       | true => .fault .unsupported
       | false => .step (beforeTag p s)) = _

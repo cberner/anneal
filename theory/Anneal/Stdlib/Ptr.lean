@@ -1521,6 +1521,7 @@ theorem ptrOffset_nonzero_noProv_no_ret (cm : CallerMemory)
     rw [hOp2]
     dsimp only
     rw [hOffErr]
+    rfl
   have hReaches : ReachesResultV2 (stdlibProg b)
       { args := [.ptr p, .scalar countSv], callerMem := cm }
       (.fault .undefined) := by

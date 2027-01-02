@@ -1804,6 +1804,166 @@ noncomputable def placeMentionZstDerefV2 (place : Place) (ty : MirTy) :
     | none => true
   | _ => false
 
+/-- The byte offset from a pointer to a slice of `len` elements of type `elem`
+to the place `projs` in it, where `projs` is a chain of `.subslice` projections
+that may end in an element (`.constantIndex`, after `resolveIndexProjsV2`) and a
+place in that one. This looks at no memory. An index out of bounds is
+`.undefined`, as in `sliceElemAddrV2`. -/
+noncomputable def slicePlaceOffsetV2 (elem : MirTy) (len : Nat) :
+    List ProjectionElem → Except FaultKind Nat
+  | [] => .ok 0
+  | .subslice fromIdx toIdx fromEnd :: rest =>
+    match layoutOfTyV2 elem, subsliceRange len fromIdx toIdx fromEnd with
+    | none, _ => .error .unsupported
+    | _, .error k => .error k
+    | some elemLay, .ok (startIdx, subLen) =>
+      match slicePlaceOffsetV2 elem subLen rest with
+      | .error k => .error k
+      | .ok off => .ok (startIdx * elemLay.size + off)
+  | .constantIndex off minLen fromEnd :: rest =>
+    match layoutOfTyV2 elem, constantIndexOffset len off minLen fromEnd with
+    | none, _ => .error .unsupported
+    | _, .error k => .error k
+    | some elemLay, .ok idx =>
+      match projectMemoryLayoutV2 elem rest with
+      | .error k => .error k
+      | .ok (_, subOff) => .ok (idx * elemLay.size + subOff)
+  | _ => .error .unsupported
+
+/-- The fault of a `PlaceMention` of `place` if the model cannot read `place`
+and that read faults with `k`. Rust only evaluates `place` and reads nothing
+from it (see `evalStatementV2`). So the mention is `.undefined` only if the
+evaluation alone is undefined behavior:
+- An index local, or the local of the pointer that `place` dereferences, is
+  dead, or the index local is uninitialized.
+- An index is out of bounds (`constantIndexOffset`, `subsliceRange`).
+- The offset of the place from that pointer is not zero and leaves the
+  allocation of the pointer (`ptrAddInMem`). `project_field`, `project_index`,
+  and `project_subslice` (`projection.rs#L400`, see below) add such offsets with
+  `OffsetMode::Inbounds`. They do so one by one, and each one stays in bounds
+  iff their sum does.
+
+Otherwise the model has no verdict (`.unsupported`). This is the case if the
+place is dangling or misaligned, or if no valid value is there. It is also the
+case in these places:
+- The local of the dereferenced pointer has no value. In the model, a move
+  leaves none, but Rust keeps the pointer. Borrow checking lets safe code
+  mention a place behind a moved reference, and nothing here tells such a local
+  from one that never got a value.
+- The place is in a dead local, and nothing is dereferenced. The interpreter
+  does not check that (`local_to_place`,
+  `compiler/rustc_const_eval/src/interpret/place.rs` `#L519-L536`,
+  `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), although the
+  documentation of MIR calls it undefined behavior: "Using a local in any way
+  (not only reading/writing from it) while it is unallocated is UB."
+  (`compiler/rustc_middle/src/mir/syntax.rs#L371-L372`). So there is no verdict.
+- The place goes through an enum variant. Rust does not check if that variant is
+  active: "no check about whether this is even the active variant -- that's by
+  design" (`project_downcast`, `projection.rs#L219-L222` in the same directory).
+  The model computes no offset for such a place here. -/
+noncomputable def placeMentionFaultV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (place : Place) :
+    FaultKind → FaultKind
+  | .unsupported => .unsupported
+  | .undefined =>
+    match getElem? bodyLocals place.localId, getElem? locals place.localId with
+    | some baseTy, some slot =>
+      match resolveIndexProjsV2 bodyLocals locals mem place.projection with
+      | .error k => k
+      | .ok (.deref :: rest) =>
+        let ptrRes : Except FaultKind (Option Val) :=
+          match slot with
+          | .immediate optVal => .ok optVal
+          | .indirect mplace =>
+            -- A reference that is not valid is no reason to fault here: Rust
+            -- reads the pointer with `read_immediate`, which only asks that it
+            -- is initialized.
+            match loadIndirectV2 mem baseTy mplace with
+            | .ok optVal => .ok optVal
+            | .error _ => .error .unsupported
+          | .dead => .error .undefined
+          | .partialTuple _ | .movedEnumDiscr _ => .error .unsupported
+        let offRes : Except FaultKind (PtrVal × Nat) :=
+          match baseTy, ptrRes with
+          | _, .error k => .error k
+          | _, .ok none => .error .unsupported
+          | .ref _ (.slice elem), .ok (some (.slicePtr p len))
+          | .rawPtr _ (.slice elem), .ok (some (.slicePtr p len)) =>
+            match slicePlaceOffsetV2 elem len.toNat rest with
+            | .error k => .error k
+            | .ok off => .ok (p, off)
+          | .ref _ pt, .ok (some (.ptr p))
+          | .rawPtr _ pt, .ok (some (.ptr p)) =>
+            match projectMemoryLayoutV2 pt rest with
+            | .error k => .error k
+            | .ok (_, off) => .ok (p, off)
+          | _, _ => .error .unsupported
+        match offRes with
+        | .error k => k
+        | .ok (p, off) =>
+          if Nat.beq off 0 then .unsupported
+          else
+            match ptrAddInMem mem 1 p off with
+            | .error k => k
+            | .ok _ => .unsupported
+      | .ok projs =>
+        match projectMemoryLayoutV2 baseTy projs with
+        | .error k => k
+        | .ok _ => .unsupported
+    | _, _ => .unsupported
+
+/-- The fault of an assignment of `rvalue` to a place of type `dstTy` if
+`rvalue` faults with `k`. It is `.unsupported` if `rvalue` copies a pointer from
+a place that has no value, or through a local that has none.
+
+MIR leaves open whether a move deinitializes its place (see `readPlaceV2`). In
+the model it does, but Miri keeps the value, and `rustc` relies on that. Borrow
+checking lets safe code mention a place behind a moved pointer, as in
+`drop(p); let _ = **p;`. To get to that place, `rustc` copies each pointer on
+the way into a temporary, also the moved one
+(`compiler/rustc_mir_transform/src/deref_separator.rs#L50-L59`, and
+`elaborate_box_derefs.rs#L70-L81` in the same directory for a `Box`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "// We are adding current p_ref's projections to our
+> // temp value, excluding projections we already covered.
+> let deref_place = Place::from(place_local)
+>     .project_deeper(&p_ref.projection[last_len..], self.tcx);
+>
+> self.patcher.add_assign(
+>     loc,
+>     Place::from(temp),
+>     if self.add_deref_metadata {
+>         Rvalue::CopyForDeref(deref_place)"
+
+So such a copy is no undefined behavior. Nothing here tells a moved place from
+one that never got a value, so there is no verdict about that one either. -/
+noncomputable def assignFaultV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (dstTy : MirTy)
+    (rvalue : Rvalue) (k : FaultKind) : FaultKind :=
+  match dstTy, rvalue with
+  | .ref _ _, .use (.copy place) | .rawPtr _ _, .use (.copy place)
+  | .box _, .use (.copy place) | .ref _ _, .cast .boxAsRef (.copy place) _ =>
+    match getElem? bodyLocals place.localId, getElem? locals place.localId with
+    | some baseTy, some slot =>
+      match slot, place.projection with
+      | .immediate none, _ | .movedEnumDiscr _, _ => .unsupported
+      | .partialTuple fs, .field idx _ :: _ =>
+        match getElem? fs idx with
+        | some none => .unsupported
+        | _ => k
+      | .indirect mplace, .deref :: _ =>
+        match loadIndirectV2 mem baseTy mplace with
+        | .ok none => .unsupported
+        | _ => k
+      | .indirect _, _ =>
+        match readPlaceV2 bodyLocals locals mem false place with
+        | .ok (_, none, _, _) => .unsupported
+        | _ => k
+      | _, _ => k
+    | _, _ => k
+  | _, _ => k
+
 /-- Evaluate one `StatementKind` in Profile v2.
 
 `.assign dst rvalue` resolves `dst` against the state before the rvalue runs
@@ -1835,15 +1995,15 @@ local to be live, checks the active variant of a downcast, and loads the
 value, which faults if its bytes are initialized but not valid (except in a
 union in a local, `readUnionPartV2`). So every fault of `eval_place` (a dead
 or uninitialized pointer local, an offset or an index out of bounds) is also a
-fault here, and the model may fault where Miri does not. That is conservative
-for proving the absence of undefined behavior. FIXME(#189): it is not for
-proving its presence. A place that is dangling or misaligned, or that holds an
-invalid value, is `.undefined`, although Rust does not read it.
+fault here, and only those can be `.undefined` (`placeMentionFaultV2`). The
+model has no verdict (`.unsupported`) about a pointer local without a value,
+because Rust keeps the pointer that a move takes from there. Nor has it one if
+only the read fails, as for a place that is dangling or misaligned or that holds
+an invalid value: Rust goes on.
 
 Zero-sized leaves behind a deref are conservatively refused with `.unsupported`
-(`placeMentionZstDerefV2`): `readDerefProjectedV2` faults with `.undefined` on
-any non-zero raw-pointer projection offset without live in-bounds provenance,
-while zero-offset zero-sized reads check neither bounds nor liveness. -/
+(`placeMentionZstDerefV2`), because a read of one at offset zero checks neither
+bounds nor liveness. -/
 noncomputable def evalStatementV2 (body : Body) (frame : FrameState)
     (mem : MemoryState) (callerMem : CallerMemory) (stmt : StatementKind) :
     StepResult State TerminalOut :=
@@ -1903,7 +2063,8 @@ noncomputable def evalStatementV2 (body : Body) (frame : FrameState)
       | .error k => .fault k
       | .ok dest =>
         match evalRvalueV2 body.locals frame.locals mem dstTy rvalue body.vtables with
-        | .error k => .fault k
+        | .error k =>
+          .fault (assignFaultV2 body.locals frame.locals mem dstTy rvalue k)
         | .ok (val, locals1, mem1) =>
           match writePlaceDestV2 locals1 mem1 dest dstTy val with
           | .error k => .fault k
@@ -1923,7 +2084,8 @@ noncomputable def evalStatementV2 (body : Body) (frame : FrameState)
               }
   | .placeMention place =>
     match readPlaceV2 body.locals frame.locals mem false place with
-    | .error k => .fault k
+    | .error k =>
+      .fault (placeMentionFaultV2 body.locals frame.locals mem place k)
     | .ok (ty, _, _, _) =>
       if placeMentionZstDerefV2 place ty then
         .fault .unsupported
@@ -2422,7 +2584,8 @@ noncomputable def evalStatementTb (tmeta : TbTypeMeta) (body : Body)
         let dstIdOpt := if dst.projection.isEmpty then Option.some dst.localId else Option.none
         match evalRvalueTb tmeta dstIdOpt body.locals f.frame.locals
             f.localTags st0 dstTy rvalue body.vtables with
-        | .error k => .fault k
+        | .error k =>
+          .fault (assignFaultV2 body.locals f.frame.locals st.mem dstTy rvalue k)
         | .ok (val, tval, locals1, lTags1, st1) =>
           match writePlaceDestTb locals1 lTags1 st1 dest dstTy val tval with
           | .error k => .fault k
@@ -2437,7 +2600,9 @@ noncomputable def evalStatementTb (tmeta : TbTypeMeta) (body : Body)
                   localTags := lTags2 } :: rest }
   | .placeMention place =>
     match getElem? body.locals place.localId, getElem? f.frame.locals place.localId with
-    | Option.some _, Option.some .dead => .fault .undefined
+    | Option.some _, Option.some .dead =>
+      .fault (placeMentionFaultV2 body.locals f.frame.locals st.mem place
+        .undefined)
     | Option.some baseTy, Option.some slot =>
       let lTag := (getElem? f.localTags place.localId).getD .none
       match tbTouchIndexProjs body.locals f.frame.locals st place.projection,
@@ -2445,10 +2610,13 @@ noncomputable def evalStatementTb (tmeta : TbTypeMeta) (body : Body)
       | .error k, _ | _, .error k => .fault k
       | .ok st0, .ok projs' =>
         match tbReadDerefPtrInfo st0 baseTy slot lTag projs' with
-        | .error k => .fault k
+        | .error k =>
+          .fault (placeMentionFaultV2 body.locals f.frame.locals st0.mem place k)
         | .ok (ptrInfo, st1) =>
           match tbCheckDowncastProjs st1 baseTy slot ptrInfo projs' with
-          | .error k => .fault k
+          | .error k =>
+            .fault (placeMentionFaultV2 body.locals f.frame.locals st1.mem
+              place k)
           | .ok st2 =>
             let validRes : Except FaultKind MirTy :=
               if place.projection.isEmpty then
@@ -2467,7 +2635,9 @@ noncomputable def evalStatementTb (tmeta : TbTypeMeta) (body : Body)
                 | .error k => .error k
                 | .ok (ty, _, _, _) => .ok ty
             match validRes with
-            | .error k => .fault k
+            | .error k =>
+              .fault (placeMentionFaultV2 body.locals f.frame.locals st2.mem
+                place k)
             | .ok ty =>
               match placeMentionZstDerefV2 place ty with
               | true => .fault .unsupported

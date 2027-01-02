@@ -18,16 +18,16 @@ use alloc::{collections::BTreeSet, format, string::String, sync::Arc};
 
 use super::{
     CallReturnTarget, CoreCallValue, EvalConfig, FrameState, LocalSlot, MachineState, MoveTracker,
-    MoveView, ReadSlotVal, StepOutcome, TerminalOut, call_args_match_body,
+    MoveView, ReadSlotVal, StepOutcome, TerminalOut, assign_fault_v2, call_args_match_body,
     calls_v2::{CallResult, CallSite, call_result, free_unfinished_box},
     check_assign_copy_hazard_v2, core_call_operands_admitted_v2, deallocate_local,
     drops_v2::drop_place_v2,
     enums_v2::set_discriminant_v2,
     eval_arg_operands_v2, eval_operand_to_slot_v2, eval_primitive_operand_v2, eval_rvalue_v2,
     eval_switch_target, exec_core_call_op, exec_ptr_copy_nonoverlapping, has_escaping_rodata_ptr,
-    live_uninit_slot, load_indirect, move_definitely_disjoint, place_static_ty_v2, read_place_v2,
-    resolve_place_dest_v2, sysroot_num_bin_op, sysroot_num_body, uninit_class,
-    validate_panic_abort_args, write_place_dest_v2,
+    live_uninit_slot, load_indirect, move_definitely_disjoint, place_mention_fault_v2,
+    place_static_ty_v2, read_place_v2, resolve_place_dest_v2, sysroot_num_bin_op, sysroot_num_body,
+    uninit_class, validate_panic_abort_args, write_place_dest_v2,
 };
 use crate::{
     ir::{
@@ -202,7 +202,10 @@ impl MachineState {
                 let hazard = check_assign_copy_hazard_v2(
                     tys, old_locals, mem, &dest, &dst_ty, value, endian,
                 );
-                let val = eval_rvalue_v2(tys, locals, &mut moved, mem, &dst_ty, value, endian)?;
+                let val = eval_rvalue_v2(tys, locals, &mut moved, mem, &dst_ty, value, endian)
+                    .map_err(|fault| {
+                        assign_fault_v2(tys, locals, &mut moved, mem, &dst_ty, value, endian, fault)
+                    })?;
                 write_place_dest_v2(locals, &mut moved, mem, &dest, &dst_ty, val, endian)?;
                 hazard?;
                 if projection.is_empty() {
@@ -267,6 +270,7 @@ impl MachineState {
     }
 
     /// `evalStatementV2`'s `placeMention`: read the place and drop the value.
+    /// If it cannot be read, that alone is not undefined behavior.
     fn mention_place_v2(
         &mut self,
         body: &Body,
@@ -284,7 +288,12 @@ impl MachineState {
             local,
             projection,
             config.endian,
-        )?;
+        )
+        .map_err(|fault| {
+            let place = (local, projection);
+            let tys = &body.local_tys;
+            place_mention_fault_v2(tys, locals, moved.as_view(), mem, place, config.endian, fault)
+        })?;
         if matches!(projection.first(), Some(ProjectionElem::Deref))
             && layout_of_ty(&ty, true).is_none_or(|lay| lay.size == 0)
         {

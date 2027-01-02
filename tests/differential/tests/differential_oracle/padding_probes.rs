@@ -104,14 +104,20 @@ pub(super) enum Machine {
     /// and `anneal-mir-eval` refuse.
     Refused,
     TreeBorrows,
+    /// The Tree Borrows machine, for programs that Rust defines and that the
+    /// model refuses.
+    TreeBorrowsRefused,
 }
 
-const IS_UNSUPPORTED: &str = "
-private noncomputable def isUnsupported :
-    Option (StepResult State TerminalOut) → Bool
-  | some (.fault .unsupported) => true
-  | _ => false
-";
+impl Machine {
+    fn refuses(self) -> bool {
+        matches!(self, Self::Refused | Self::TreeBorrowsRefused)
+    }
+
+    fn tree_borrows(self) -> bool {
+        matches!(self, Self::TreeBorrows | Self::TreeBorrowsRefused)
+    }
+}
 
 /// Run functions of `src` in live Miri, in the kernel on `machine`, and for the
 /// default machine in `anneal-mir-eval` if it is opted in. `programs` has the
@@ -132,26 +138,29 @@ pub(super) fn check_byte_programs(
     let src_path = work_dir.join(format!("{name}.rs"));
     fs::write(&src_path, src).expect("write programs");
     let ids: Vec<_> = programs.iter().map(|program| program.0).collect();
-    let (compiled, preamble, tb) = match machine {
-        Machine::Default | Machine::KernelOnly | Machine::Refused => {
-            (env.capture_and_compile_v2(&work_dir, name, &src_path, &ids), BATCH_LEAN_PREAMBLE, "")
-        }
-        Machine::TreeBorrows => (
-            env.capture_and_compile_v3_tb(&work_dir, name, &src_path, &ids),
-            BATCH_TB_LEAN_PREAMBLE,
-            "Tb",
-        ),
+    let (compiled, preamble, tb) = if machine.tree_borrows() {
+        let compiled = env.capture_and_compile_v3_tb(&work_dir, name, &src_path, &ids);
+        (compiled, BATCH_TB_LEAN_PREAMBLE, "Tb")
+    } else {
+        (env.capture_and_compile_v2(&work_dir, name, &src_path, &ids), BATCH_LEAN_PREAMBLE, "")
     };
 
     let query = LeanQuery { args: Vec::new(), caller_mem: Vec::new() };
     let query_lean = render_lean_query_literal(&query);
     let mut lean = preamble.to_owned();
-    if machine == Machine::Refused {
-        lean.push_str(IS_UNSUPPORTED);
+    if machine.refuses() {
+        lean.push_str(&format!(
+            "
+private noncomputable def isUnsupported :
+    Option (StepResult State{tb} TerminalOut) → Bool
+  | some (.fault .unsupported) => true
+  | _ => false
+"
+        ));
     }
     for (id, result) in programs {
         let outcome = match result {
-            _ if machine == Machine::Refused => "isUnsupported".to_owned(),
+            _ if machine.refuses() => "isUnsupported".to_owned(),
             Some(value) => format!("isScalar{tb} .i8 {value}"),
             None => format!("isUb{tb}"),
         };
@@ -171,23 +180,23 @@ pub(super) fn check_byte_programs(
         })
         .collect();
     let miri_outcomes = env.miri_session.run_cases(&miri_cases).expect("execute live Miri batch");
-    let evaluated = machine != Machine::TreeBorrows && env.mir_eval.is_some();
+    let evaluated = !machine.tree_borrows() && env.mir_eval.is_some();
     for (id, result) in programs {
         let miri_leg = observed_to_leg(&miri_outcomes[*id]);
         // The verdict below does not compare Miri with a program's own result.
         let as_expected = match (&miri_leg, result) {
-            (LegOutcome::Ok(found), Some(result)) => {
-                *found == canonical_mir_value(&value(*result))
-            }
+            (LegOutcome::Ok(found), Some(result)) => *found == canonical_mir_value(&value(*result)),
             // A wrong program can have undefined behavior for another reason.
             (LegOutcome::Ub(reason), None) => {
-                ["uninitialized", "invalid tag"].iter().any(|part| reason.contains(part))
+                ["uninitialized", "invalid tag", "invalid value", "in-bounds pointer arithmetic"]
+                    .iter()
+                    .any(|part| reason.contains(part))
             }
             _ => false,
         };
         assert!(as_expected, "{id}: Miri has {miri_leg:?}, but the program says {result:?}");
         let lean_leg = match result {
-            _ if machine == Machine::Refused => LegOutcome::Unsupported("refused".into()),
+            _ if machine.refuses() => LegOutcome::Unsupported("refused".into()),
             Some(result) => LegOutcome::Ok(canonical_mir_value(&value(*result))),
             None => LegOutcome::Ub("undefined behavior".to_owned()),
         };
@@ -198,11 +207,13 @@ pub(super) fn check_byte_programs(
             })
             .flatten()
             .unwrap_or_else(|| LegOutcome::Unsupported("mir_eval_not_run".into()));
-        let supported = machine != Machine::Refused;
+        let supported = !machine.refuses();
         let v = classify_three_way(&miri_leg, &lean_leg, &mirror_leg, supported, false);
         let expected = match machine {
             Machine::Default if evaluated => ThreeWayDisposition::Pass3Way,
-            Machine::Refused => ThreeWayDisposition::UnbridgedLeanRefusal,
+            Machine::Refused | Machine::TreeBorrowsRefused => {
+                ThreeWayDisposition::UnbridgedLeanRefusal
+            }
             _ => ThreeWayDisposition::MirrorLag,
         };
         let mirror_refuses = matches!(mirror_leg, LegOutcome::Unsupported(_));
@@ -225,7 +236,7 @@ pub(super) fn check_programs(
 ) {
     let byte = match machine {
         Machine::Default | Machine::KernelOnly | Machine::Refused => BY_REFERENCE,
-        Machine::TreeBorrows => BY_POINTER,
+        Machine::TreeBorrows | Machine::TreeBorrowsRefused => BY_POINTER,
     };
     let mut src = format!("{TYPES}{byte}{definitions}");
     for (id, body, _) in programs {

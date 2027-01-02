@@ -4363,6 +4363,169 @@ fn copy_projected_local_v2(
     }
 }
 
+/// The byte offset from a pointer to a slice of `len` elements to the place
+/// `projs` in it, matching `Trusted.MirSemantics.slicePlaceOffsetV2`.
+fn slice_place_offset_v2(
+    elem_ty: &Ty,
+    len: u64,
+    projs: &[ProjectionElem],
+) -> Result<u64, FaultDetail> {
+    let overflow = || {
+        FaultDetail::undefined_classified(
+            UbClass::PtrOffsetOverflowOrOob,
+            "slice place byte offset overflow",
+        )
+    };
+    let (idx, rest_off) = match projs {
+        [] => return Ok(0),
+        [ProjectionElem::Subslice { from, to, from_end }, rest @ ..] => {
+            let (start_idx, sub_len) = subslice_range(len, *from, *to, *from_end)?;
+            (start_idx, slice_place_offset_v2(elem_ty, sub_len, rest)?)
+        }
+        [ProjectionElem::ConstantIndex { offset, min_length, from_end }, rest @ ..] => {
+            let idx = constant_index_offset(len, *offset, *min_length, *from_end)?;
+            (idx, project_memory_layout_v2(elem_ty, rest)?.1)
+        }
+        _ => {
+            return Err(FaultDetail::unsupported("unsupported projection of a slice in a mention"));
+        }
+    };
+    let Some(elem_lay) = layout_of_array_elem_v2(elem_ty) else {
+        return Err(FaultDetail::unsupported("slice element has no Profile v2 layout"));
+    };
+    idx.checked_mul(elem_lay.size).and_then(|off| off.checked_add(rest_off)).ok_or_else(overflow)
+}
+
+/// Check what Rust checks when it only evaluates a place: the pointer that the
+/// place dereferences, each index, and the offset from that pointer.
+fn eval_mentioned_place_v2(
+    body_locals: &[Ty],
+    locals: &[LocalSlot],
+    moved: MoveView<'_>,
+    mem: &MemoryState,
+    local: u32,
+    projection: &[ProjectionElem],
+    endian: TargetEndian,
+) -> Result<(), FaultDetail> {
+    let idx = local as usize;
+    let (Some(base_ty), Some(slot)) = (body_locals.get(idx), locals.get(idx)) else {
+        return Err(FaultDetail::unsupported("mentioned local out of bounds"));
+    };
+    let projs = resolve_index_projs_v2(body_locals, locals, moved, mem, projection, endian)?;
+    let [ProjectionElem::Deref, rest @ ..] = projs.as_slice() else {
+        return project_memory_layout_v2(base_ty, &projs).map(|_| ());
+    };
+    // A moved pointer has no value here, but Rust still has it.
+    let no_pointer = || FaultDetail::unsupported("mention through a pointer without a value");
+    let ptr = match slot {
+        LocalSlot::Dead => {
+            return Err(FaultDetail::undefined_classified(
+                UbClass::DeadLocalAccess,
+                "mention of `*p` reads a dead local",
+            ));
+        }
+        LocalSlot::Immediate { val } => val.clone().ok_or_else(no_pointer)?,
+        LocalSlot::Indirect { place } => load_indirect(mem, endian, base_ty, *place, true)
+            .map_err(|err| FaultDetail::unsupported(err.reason))?
+            .ok_or_else(no_pointer)?,
+        LocalSlot::PartialTuple { .. } | LocalSlot::MovedEnum { .. } => {
+            return Err(FaultDetail::unsupported("mention through a local without a pointer"));
+        }
+    };
+    let (ptr, off) = match (base_ty, ptr) {
+        (Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. }, Val::SlicePtr { ptr, len }) => {
+            let Ty::Slice { elem } = pointee.as_ref() else {
+                return Err(FaultDetail::unsupported("mention through a wide pointer"));
+            };
+            (ptr, slice_place_offset_v2(elem, len, rest)?)
+        }
+        (Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. }, Val::Ptr(ptr)) => {
+            (ptr, project_memory_layout_v2(pointee, rest)?.1)
+        }
+        _ => return Err(FaultDetail::unsupported("mention through a local without a pointer")),
+    };
+    if off != 0 {
+        ptr_add_in_mem(mem, 1, ptr, off)?;
+    }
+    Ok(())
+}
+
+/// The fault of a `PlaceMention` of a place that cannot be read because of
+/// `fault`, matching `Trusted.MirSemantics.placeMentionFaultV2`. Rust reads
+/// nothing from the place. So there is no verdict about a place that is only
+/// dangling or misaligned, or that only holds no valid value.
+fn place_mention_fault_v2(
+    body_locals: &[Ty],
+    locals: &[LocalSlot],
+    moved: MoveView<'_>,
+    mem: &MemoryState,
+    (local, projection): (u32, &[ProjectionElem]),
+    endian: TargetEndian,
+    fault: FaultDetail,
+) -> FaultDetail {
+    if fault.kind == FaultKind::Unsupported {
+        return fault;
+    }
+    match eval_mentioned_place_v2(body_locals, locals, moved, mem, local, projection, endian) {
+        Err(place_fault) if place_fault.kind == FaultKind::Undefined => place_fault,
+        _ => FaultDetail::unsupported(format!(
+            "PlaceMention of a place that cannot be read: {}",
+            fault.reason
+        )),
+    }
+}
+
+/// The fault of an assignment of `rvalue` to a `dst_ty` because of `fault`,
+/// matching `Trusted.MirSemantics.assignFaultV2`. `rustc` copies even a moved
+/// pointer into a temporary to mention a place behind it, and Rust still has
+/// that pointer. So there is no verdict about a copy of a pointer that is no
+/// longer in its place, or through a local that no longer has one.
+#[allow(clippy::too_many_arguments)]
+fn assign_fault_v2(
+    body_locals: &[Ty],
+    locals: &mut [LocalSlot],
+    moved: &mut MoveTracker<'_>,
+    mem: &mut MemoryState,
+    dst_ty: &Ty,
+    rvalue: &Rvalue,
+    endian: TargetEndian,
+    fault: FaultDetail,
+) -> FaultDetail {
+    let (
+        Ty::Ref { .. } | Ty::RawPtr { .. } | Ty::Box { .. },
+        Rvalue::Use { operand, .. } | Rvalue::Cast { cast_kind: CastKind::BoxAsRef, operand, .. },
+    ) = (dst_ty, rvalue)
+    else {
+        return fault;
+    };
+    let Some((local, projection, false)) = operand.as_place() else {
+        return fault;
+    };
+    let idx = local as usize;
+    let (Some(base_ty), Some(slot)) = (body_locals.get(idx), locals.get(idx)) else {
+        return fault;
+    };
+    let has_no_value = match (slot, projection) {
+        (LocalSlot::Immediate { val: None } | LocalSlot::MovedEnum { .. }, _) => true,
+        (LocalSlot::PartialTuple { fields }, [ProjectionElem::Field { field_idx, .. }, ..]) => {
+            matches!(fields.get(*field_idx as usize), Some(None))
+        }
+        (LocalSlot::Indirect { place }, [ProjectionElem::Deref, ..]) => {
+            matches!(load_indirect(mem, endian, base_ty, *place, true), Ok(None))
+        }
+        (LocalSlot::Indirect { .. }, _) => matches!(
+            read_place_v2(body_locals, locals, moved, mem, false, local, projection, endian),
+            Ok((_, ReadSlotVal::Uninit(_)))
+        ),
+        _ => false,
+    };
+    if has_no_value {
+        FaultDetail::unsupported(format!("copy of a moved pointer: {}", fault.reason))
+    } else {
+        fault
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn read_place_v2(
     body_locals: &[Ty],

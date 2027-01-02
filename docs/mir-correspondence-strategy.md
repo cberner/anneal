@@ -742,11 +742,15 @@ four outcome cases:
    `Trusted.Correspondence` and `CanaryD17AssertPanicAbortClaim` in
    `ci/fixtures/canaries/`, including non-UB negative controls for
    `MisalignedPointerDereference` and `NullPointerDereference`). In unbridged
-   Profile v2 (`evalTerminatorV2`), under opt-in `--panic abort` (when the
-   crate defines no crate-local `#[panic_handler]`), failed non-optional safe
-   `Terminator::Assert`s and `--overflow-checks` optional overflow checks map
-   to `TerminalOut.aborted` carrying `extractCallerMemory callerMem mem1`
-   (preserving pre-abort caller-memory mutations), while
+   Profile v2 (`evalTerminatorV2`), when the crate defines no crate-local
+   `#[panic_handler]`, failed non-optional safe `Terminator::Assert`s and
+   `--overflow-checks` optional overflow checks panic. Under opt-in
+   `--panic abort` they map to `TerminalOut.aborted` carrying
+   `extractCallerMemory callerMem mem1` (preserving pre-abort caller-memory
+   mutations). Under default `--panic unwind` they run the cleanup blocks of
+   each frame and map to `TerminalOut.unwound` carrying the memory that the
+   caller can reach then (`extractReturnMemoryV2`), or to
+   `TerminalOut.aborted` at an `UnwindAction::Terminate`, while
    `MisalignedPointerDereference` and `NullPointerDereference` fail closed as
    `FaultKind.unsupported` (never UB), and `ProfileV2RefMachine` likewise uses
    `PurePanicHooks` to fail closed as `.blocked` until panic lang-item shims
@@ -770,10 +774,11 @@ four outcome cases:
    `EnvelopeTheorem` gates
    `terminates = true` on `noAbort = true` and `noUnwind = true` whenever
    `DisclosedGap.panicRuntimeAbstraction` is disclosed in `gaps`. Crates with a
-   crate-local `#[panic_handler]`,
-   `UnwindAction::Terminate` in general, optional overflow checks elided under
+   crate-local `#[panic_handler]`, optional overflow checks elided under
    `-Coverflow-checks=no`, and abort intrinsics remain unmodeled or fail closed
-   as `FaultKind.unsupported` (covered by Case 1).
+   as `FaultKind.unsupported` (covered by Case 1). A panic under
+   `--panic unwind` at an `UnwindAction::Unreachable` is
+   `FaultKind.undefined` (also Case 1).
 4. **Diverging executions (paired $M_{\text{ref}} \to M_{\text{anneal}}$;
    bidirectional whenever reverse totality holds):** For every choice-coupled
    pair of valid executions, whenever the $M_{\text{ref}}$ execution

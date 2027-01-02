@@ -723,6 +723,16 @@ theorem no_refs {fs : List MirTy} (h : fs.all (· matches .int _ _) = true) :
     | int => exact ih (bool_and_right h)
     | _ => cases hf
 
+theorem no_objects {fs : List MirTy}
+    (h : fs.all (· matches .int _ _) = true) : tyListHasDynV2 fs = false := by
+  induction fs with
+  | nil => rfl
+  | cons f fs ih =>
+    have hf := bool_and_left h
+    cases f with
+    | int => exact ih (bool_and_right h)
+    | _ => cases hf
+
 section Slices
 
 variable {e : Env} {m : MemoryState} {a : Allocation} {l : StructLayout}
@@ -1016,6 +1026,11 @@ theorem HasVec.kept (hv : HasVec e m a)
       (vs := [usize e.i, usize e.j]) (by rw [hrun]) (by rw [hrun])
       (by rw [hcm]; exact { hslab with find := hv.given }) hoffs rfl
       (no_refs hfs) rfl)
+    (by
+      rw [hrun]
+      show (tyListHasDynV2 fs || false) = false
+      rw [no_objects hfs]
+      rfl)
   rw [hrun] at hsize
   have hsize : (layoutOfTyV2 (.struct_ l (.vec byte :: fs))).map (·.size) =
       some size := hsize

@@ -22,11 +22,35 @@ sanity_module = "RunEndTbSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "shared_run_stored"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadOnlyKept looks at the places behind stored references"
+anchor = "  !(p.path.stored || p.path.owned && !p.path.empty) || p.path.unique ||"
+replacement = "  !(p.path.owned && !p.path.empty) || p.path.unique ||"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_write"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_owned"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadOnlyKept looks at the buffer of a shared Vec, which a function can reach with the pointer in the handle"
+anchor = "  !(p.path.stored || p.path.owned && !p.path.empty) || p.path.unique ||"
+replacement = "  !p.path.stored || p.path.unique ||"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_buffer"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "shared_run_passed"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "tbReadOnlyKept asks nothing about the place of a reference that is an argument"
-anchor = "  !(p.path.owned && !p.path.empty) || p.path.unique ||"
+anchor = "  !(p.path.stored || p.path.owned && !p.path.empty) || p.path.unique ||"
 replacement = "  p.path.unique ||"
 fixture_module = "SharedRunRefutations"
 theorem_name = "refute_shared_run_passed"
@@ -38,8 +62,8 @@ guard_id = "shared_run_empty"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "A Vec without a buffer shares nothing, also if tbReadOnlyKept alone has to say so (tbPointersKept refuses each run in which this matters)"
-anchor = "  !(p.path.owned && !p.path.empty) || p.path.unique ||"
-replacement = "  !p.path.owned || p.path.unique ||"
+anchor = "  !(p.path.stored || p.path.owned && !p.path.empty) || p.path.unique ||"
+replacement = "  !(p.path.stored || p.path.owned) || p.path.unique ||"
 fixture_module = "SharedRunRefutations"
 theorem_name = "refute_shared_run_empty"
 sanity_module = "RunEndTbSanity"
@@ -74,8 +98,8 @@ guard_id = "shared_run_unique"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "A run may write to a place that only its caller can use"
-anchor = "  !(p.path.owned && !p.path.empty) || p.path.unique ||"
-replacement = "  !(p.path.owned && !p.path.empty) ||"
+anchor = "  !(p.path.stored || p.path.owned && !p.path.empty) || p.path.unique ||"
+replacement = "  !(p.path.stored || p.path.owned && !p.path.empty) ||"
 fixture_module = "SharedRunRefutations"
 theorem_name = "refute_shared_run_buffer"
 sanity_module = "RunEndTbSanity"
@@ -188,6 +212,22 @@ sanity_module = "RunEndTbSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "shared_run_object"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbUsesKept refuses a run that gets a trait object"
+anchor = """
+      !tyListHasDynV2 st.run.argTys &&
+"""
+replacement = """
+      true &&
+"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_object"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "shared_run_readable"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
@@ -266,6 +306,18 @@ replacement = """
 """
 fixture_module = "SharedRunRefutations"
 theorem_name = "refute_shared_run_needed"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_needed_stored"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "A place behind a stored reference needs a witness"
+anchor = "  tyStoresRefTb ty || tyReachesTb (fun ty => match ty with"
+replacement = "  tyReachesTb (fun ty => match ty with"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_needed_stored"
 sanity_module = "RunEndTbSanity"
 needs_wf_helper = false
 

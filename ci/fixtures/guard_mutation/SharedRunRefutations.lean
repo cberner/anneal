@@ -16,9 +16,11 @@ import RunEndTbSanity
 /-!
 # Negative Refutations for Writes to Places That the Caller Shares
 
-A shared reference to a `Vec` does not restrict the pointer in it. So the
-machine itself accepts a write to the buffer. Safe code of the caller can have a
-reference to an element, and such a write ends it. Each theorem refuses a run
+The tag of a reference that is stored in memory permits every access, and a
+shared reference to a `Vec` does not restrict the pointer in it. So the machine
+itself accepts some writes to a place that the caller shares, for example
+through a `&mut T` behind a `&`. Safe code of the caller can have another
+reference to the place, and such a write ends it. Each theorem refuses a run
 that wrote to such a place, and accepts a similar run that is sound. The kernel
 evaluates some of these runs much faster than `rfl`.
 -/
@@ -60,14 +62,38 @@ private noncomputable def vector (cap : UInt64 := 4) (len : UInt64 := 2) :
      bytes := encodeVecHandleV2 .little ⟨some 2, 0, .isize⟩ cap len },
     endMemory 2 [1, 1, 1, 1]]
 
-/-- Guards `shared_run_checked`, `shared_run_read`, `shared_run_unique`, and
-`shared_run_witness_frozen`: a run may write to the buffer of a `Vec` only if
-its reference to that is mutable. It may always read there. -/
+/-- Guards `shared_run_checked`, `shared_run_owned`, `shared_run_read`,
+`shared_run_unique`, and `shared_run_witness_frozen`: a run may write to the
+buffer of a `Vec` only if its reference to that is mutable. It may always read
+there. -/
 theorem refute_shared_run_buffer :
     let ends (ref : Mutability) (kind : MiriAccessKind) :=
       kept (after [(.ref ref vecTy, endPtr 1)] vector 2 kind)
     ends .shared .read = true ∧ ends .shared .write = false ∧
       ends .mut .write = true := by
+  decide +kernel
+
+/-- Guard `shared_run_stored`: a run may write behind two references only if
+both are mutable. It may always read there. -/
+theorem refute_shared_run_write :
+    let ends (outer inner : Mutability) (kind : MiriAccessKind) :=
+      kept (after [(.ref outer (.ref inner endByte), endPtr 1)]
+        [endSlot 1 2, endMemory 2 [1]] 2 kind)
+    ends .shared .mut .read = true ∧ ends .shared .mut .write = false ∧
+      ends .mut .shared .read = true ∧ ends .mut .shared .write = false ∧
+      ends .mut .mut .write = true := by
+  decide +kernel
+
+/-- Every reference on the way to a place counts, also one that is not the last
+one or that is in a struct. -/
+theorem refute_shared_run_deep :
+    let holder : MirTy := .struct_
+      { id := 1, size := 8, alignLog2 := 3, fieldOffsets := [0] }
+      [endMut endByte]
+    let ends (middle : Mutability) (aid : AllocId) :=
+      kept (after [(endMut (.ref middle holder), endPtr 1)]
+        [endSlot 1 2, endSlot 2 3, endMemory 3 [1]] aid .write)
+    ends .shared 3 = false ∧ ends .shared 2 = false ∧ ends .mut 3 = true := by
   decide +kernel
 
 /-- Guards `shared_run_offset` and `shared_run_size`: that goes for every byte
@@ -159,6 +185,28 @@ theorem refute_shared_run_needed :
       tyNeedsWitnessTb = true ∧
       [vecTy, endMut vecTy, endShared endByte].any tyNeedsWitnessTb = false :=
   ⟨rfl, rfl⟩
+
+/-- Guard `shared_run_needed_stored`: also if the reference is in a `Vec`, and
+whatever it leads to. -/
+theorem refute_shared_run_needed_stored :
+    [endMut (endShared endByte), endShared (endMut endByte),
+      .vec (endMut endByte)].all tyNeedsWitnessTb = true :=
+  rfl
+
+/-- Guard `shared_run_object`: a run that can break references may not get a
+trait object, whose type can have an `UnsafeCell` anywhere. -/
+theorem refute_shared_run_object :
+    let vtable : VTableDesc :=
+      { traitId := 0, concreteTy := endByte, size := 1, alignLog2 := 0
+        methods := [] }
+    let kept (breaks : Bool) :=
+      let st := endState [endShared (.dynTrait 0)]
+        [.dynPtr ⟨some 1, 0, .isize⟩ 0] [endMemory 1 [1]] [endMemory 1 [1]]
+      let st := tbTrackPointers
+        { st with run := { st.run with mayBreakRefs := breaks } }
+      (tbPointersKept [vtable] st, tbUsesKept [vtable] st)
+    kept false = (true, true) ∧ kept true = (true, false) := by
+  decide +kernel
 
 /-- Guard `shared_run_witness_size`: the witness is no access. Otherwise, the
 run could not write any more through the tag 10 here, which the last write went

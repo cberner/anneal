@@ -1030,7 +1030,9 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     callerRawPtrAliasing until caller-side provenance narrowing is modeled), \
     and root-tagged references stored inside caller pointees under shallow \
     entry retags (retaining callerNestedRefAliasing on bodies whose return or \
-    argument locals hold a reference behind another pointer); \
+    argument locals hold a reference behind another pointer, except that a \
+    write to a place that the caller shares through such a reference is \
+    refused); \
     a caller of a safe function whose memory has bytes of a pointer where no \
     parameter type stores one is represented by the same bytes without \
     provenance, so the claim does not say which provenance such bytes have \
@@ -1041,10 +1043,10 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     if a call with an accepted claim left it this Vec, and an unsafe function \
     that needs its caller to have no such Vec must say so in its contract; \
     a run must use each reference of its caller only for the bytes that this \
-    leads to, and write to no buffer of a Vec or Box that the caller shares, \
-    also if it aborts or never ends, and the values and borrow states that it \
-    leaves its caller are checked at its end, but only if the run uses a raw \
-    pointer, \
+    leads to, and write to no place that the caller shares behind another \
+    reference or as the buffer of a Vec or Box, also if it aborts or never \
+    ends, and the values and borrow states that it leaves its caller are \
+    checked at its end, but only if the run uses a raw pointer, \
     slice::from_raw_parts, or a transmute to a type with references, Box, Vec \
     or function pointers; for other runs the claim relies on the borrow \
     checker of the pinned rustc; a safe function that accesses memory through \
@@ -12524,8 +12526,8 @@ mod tests {
     fn profile_v3_receipt_discloses_what_the_end_of_a_run_checks() {
         for requirement in [
             "must use each reference of its caller only for the bytes that this leads to",
-            "write to no buffer of a Vec or Box that the caller shares, also if it aborts or \
-             never ends",
+            "write to no place that the caller shares behind another reference or as the buffer of \
+             a Vec or Box, also if it aborts or never ends",
             "values and borrow states that it leaves its caller are checked at its end",
             "only if the run uses a raw pointer, slice::from_raw_parts, or a transmute",
             "relies on the borrow checker of the pinned rustc",
@@ -12549,6 +12551,17 @@ mod tests {
             "is represented by the same address without provenance",
             "also if a call with an accepted claim left it this Vec",
             "an unsafe function that needs its caller to have no such Vec must say so",
+        ] {
+            assert!(PROFILE_V3_TB_SEMANTICS_ASSUMPTION.contains(requirement), "{requirement}");
+        }
+    }
+
+    #[test]
+    fn profile_v3_receipt_discloses_which_nested_aliasing_is_checked() {
+        for requirement in [
+            "retaining callerNestedRefAliasing on bodies",
+            "except that a write to a place that the caller shares through such a reference is \
+             refused",
         ] {
             assert!(PROFILE_V3_TB_SEMANTICS_ASSUMPTION.contains(requirement), "{requirement}");
         }

@@ -4472,9 +4472,9 @@ mutual
   access through a stored reference when it happens. So its checks do not ask
   that the place which a stored reference leads to overlaps nothing else. A
   state with such an overlap must stay among the entry states of a claim: a
-  write through a `&mut` behind a shared reference is undefined in some of them,
-  and only they refute a claim about a safe function that writes there
-  (#148). -/
+  write through a `&mut` behind a shared reference is undefined in some of them.
+  In the others, it only breaks a rule of the machine for the uses of a pointer
+  (`tbReadOnlyKept`). -/
   noncomputable def storedRefsAsRawV2 (behind : Bool) (ty : MirTy) : MirTy :=
     match ty with
     | .ref m t =>

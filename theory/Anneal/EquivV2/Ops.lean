@@ -85,6 +85,7 @@ inductive OpCode where
   | .vec .extendVec => some (.plain 37)
   | .vec (.indexRange .shared) => some (.plain 38)
   | .vec (.indexRange .mut) => some (.plain 39)
+  | .vec .pushDrop => some (.plain 40)
   | .numIsMultipleOf w s => some (.int 0 w s)
   | .numNextMultipleOf w s => some (.int 1 w s)
   | .numDivCeil w s => some (.int 2 w s)
@@ -228,6 +229,7 @@ inductive OpCode where
   | 37 => some (.vec .extendVec)
   | 38 => some (.vec (.indexRange .shared))
   | 39 => some (.vec (.indexRange .mut))
+  | 40 => some (.vec .pushDrop)
   | _ => none
 
 /-- The core operation on an integer type that has a number. -/

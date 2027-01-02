@@ -123,6 +123,7 @@ impl CoreCallOp {
                 | VecOp::Clear
                 | VecOp::Truncate
                 | VecOp::Insert
+                | VecOp::PushDrop
                 | VecOp::ExtendVec => return None,
             },
             Self::Slice { op } => match op {

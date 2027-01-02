@@ -2541,8 +2541,10 @@ noncomputable def startCollectV2 (p : Program) (unwind : UnwindAction)
     match getElem? ls dst.localId, collectPlanV2 false ty v elem cb with
     | some .dead, _ => .fault .undefined
     | some _, some (env, f, n) =>
-      let overflow := evalSingleFrameUnwindPanicV2 body { frame with locals := ls }
-        mem cm p.panicStrategy unwind p.hasLocalPanicHandler
+      let overflow := match panicOwningV2 ty v with
+        | .fault k => .fault k
+        | _ => evalSingleFrameUnwindPanicV2 body { frame with locals := ls }
+            mem cm p.panicStrategy unwind p.hasLocalPanicHandler
       if !Nat.blt n (Nat.pow 2 64) then overflow
       else match evalVecWithCapacityOutcome mem elem (UInt64.ofNat n) with
         | .fault k => .fault k

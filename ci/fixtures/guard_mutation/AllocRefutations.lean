@@ -1202,4 +1202,34 @@ theorem refute_cursor_index_queue :
     call .vecTakeWord .unit = .error .unsupported :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Guard `vec_panic_owned_value`: a call that panics while it owns a `Vec<u8>`
+with a buffer is refused, since the model would leave the buffer allocated. -/
+theorem refute_vec_panic_owned_value :
+    let byte := MirTy.int .i8 false
+    panicOwningV2 (.vec byte) (.vec ⟨some 4, 0, .isize⟩ 1 1) =
+        .fault .unsupported ∧
+      panicOwningV2 (.vec byte) (.vec ⟨none, 1, .isize⟩ 0 0) = .panicked ∧
+      panicOwningV2 byte (.scalar ⟨.i8, false, 5⟩) = .panicked :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `vec_push_owned_value`: when `Vec::push` cannot grow the buffer, it
+panics and drops the value. So it has no verdict if the value owns a buffer. The
+smallest full buffer with such values has 16 KiB, which is too much to run here
+(the evaluator has a test for it). -/
+theorem refute_vec_push_owned_value {m : MemoryState} {elem : MirTy} {p : PtrVal}
+    {v : Val} {old : VecModel} {lay : LayoutData} {bytes : List AllocByte}
+    (valid : checkValV2 v elem = true)
+    (loans : pushLoansOkV2 m elem p v = true)
+    (read : readVecFromRef m true elem p = .ok old)
+    (layout : layoutOfTyV2 elem = some lay)
+    (encoded : encodeValV2 profileV2TargetEndian elem v = .ok bytes)
+    (full : ensureVecCapacityOutcome m lay old (old.len.toNat + 1) = none)
+    (owner : panicOwningV2 elem v = .fault .unsupported) :
+    evalVecPushOutcome m elem p v = .fault .unsupported := by
+  unfold evalVecPushOutcome
+  rw [valid, loans, read, layout, encoded]
+  dsimp only
+  rw [full]
+  exact owner
+
 end GuardMutation

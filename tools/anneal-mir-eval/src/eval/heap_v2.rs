@@ -14,6 +14,7 @@ use alloc::{boxed::Box, vec::Vec};
 use super::{
     CoreCallValue, MoveTracker, store_indirect_tracked,
     values_v2::{OpResult, int_arg, returned, signature_mismatch},
+    vec_ops_v2::panic_owning,
 };
 use crate::{
     ir::{CoreCallOp, IntTy, IntWidth, Mutability, Ty},
@@ -364,10 +365,17 @@ fn deque_op(
         }
         _ => return Err(signature_mismatch()),
     };
-    let Some(need) = len.checked_add(extra) else { return Ok(CAPACITY_OVERFLOW) };
-    if !buf.ensure_capacity(mem, moved, need)? {
-        return Ok(CAPACITY_OVERFLOW);
-    }
+    let need = len.checked_add(extra);
+    let grown = need.map_or(Ok(false), |need| buf.ensure_capacity(mem, moved, need))?;
+    let Some(need) = need.filter(|_| grown) else {
+        // An extension drops its source (`panicOwningV2`).
+        return match (op, rest) {
+            (CoreCallOp::DequeExtend, [(ty, v)]) => {
+                panic_owning(endian, ty, v, "deque capacity overflow")
+            }
+            _ => Ok(CAPACITY_OVERFLOW),
+        };
+    };
     if buf.cap != *cap && head + len > *cap {
         let first = cap - head;
         let last = len - first;
@@ -531,13 +539,16 @@ pub(super) fn exec_heap_op_v2(
                         false => Err(FaultDetail::undefined("overlapping Vec::push loans")),
                     })
                     .map_err(|err| {
-                        let held =
-                            crate::memory::Held { mem, endian, tys: &tys, vals: &vals };
+                        let held = crate::memory::Held { mem, endian, tys: &tys, vals: &vals };
                         crate::memory::values_fault(held, err)
                     })?;
             }
             let bytes = encode_val(endian, vec.elem, val, true)?;
-            vec.append(mem, moved, endian, 1, &bytes)
+            let elem = vec.elem;
+            match vec.append(mem, moved, endian, 1, &bytes)? {
+                CoreCallValue::Panicked(reason) => panic_owning(endian, elem, val, reason),
+                done => Ok(done),
+            }
         }
         (CoreCallOp::VecResize, [arg, len, (val_ty, val)]) => {
             let mut vec = VecPlace::read(mem, endian, arg, Mutability::Mut)?;
@@ -580,7 +591,10 @@ pub(super) fn exec_heap_op_v2(
             }
             let bytes = read(mem, dest.lay, *ptr, len * dest.lay.size)?;
             let result = dest.append(mem, moved, endian, *len, &bytes)?;
-            if matches!(&result, CoreCallValue::Returned(_)) && *cap != 0 {
+            if let CoreCallValue::Panicked(reason) = result {
+                return panic_owning(endian, src, v, reason);
+            }
+            if *cap != 0 {
                 free_buffer(mem, *ptr)?;
             }
             Ok(result)

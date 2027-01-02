@@ -1165,8 +1165,9 @@ theorem allocCall_vecPush_inCap_ok {m m1 m2 : MemoryState} {elem : MirTy}
   exact ⟨hExec, by rw [hNext2, hNext1], by rw [hFind2, hFind1]⟩
 
 /-- Bounds/panic law for `CoreCallOp.vecPush` when capacity is exhausted and
-`vecGrowCap` overflows (`none`): a valid loan check leads to a panic. An invalid
-loan faults before the growth attempt. -/
+`vecGrowCap` overflows (`none`): a valid loan check leads to a panic that drops
+the value (`panicOwningV2`). An invalid loan faults before the growth attempt.
+-/
 theorem allocCall_vecPush_panics_of_overflow {m : MemoryState} {elem : MirTy}
     {lay : LayoutData} {selfPtr : PtrVal} {value : Val}
     {valBytes : List AllocByte} {v : VecModel}
@@ -1182,7 +1183,7 @@ theorem allocCall_vecPush_panics_of_overflow {m : MemoryState} {elem : MirTy}
       some (if !pushLoansOkV2 m elem selfPtr value then
         .fault (valuesFaultV2 [] m [.ref .mut (.vec elem), elem]
           [.ptr selfPtr, value])
-      else .panicked) := by
+      else panicOwningV2 elem value) := by
   have hNotDst : (!MirTy.beq .unit .unit) = false := rfl
   have hNotVal : (!pushElementMatchesV2 elem elem) = false := by
     rw [pushElementMatchesV2, mirTy_beq_refl elem]; rfl

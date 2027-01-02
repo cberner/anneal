@@ -114,6 +114,7 @@ pub enum VecOp {
     Truncate,
     Pop,
     Insert,
+    PushDrop,
     Remove,
     SwapRemove,
     ExtendVec,
@@ -135,6 +136,7 @@ impl VecOp {
             | Self::Truncate
             | Self::Pop
             | Self::Insert
+            | Self::PushDrop
             | Self::Remove
             | Self::SwapRemove
             | Self::ExtendVec
@@ -180,6 +182,7 @@ impl VecOp {
                     (Self::Insert, [index, value]) => {
                         is_mut && is_usize(index) && *value == **elem && *dst == Ty::Unit
                     }
+                    (Self::PushDrop, [value]) => is_mut && *value == **elem && *dst == Ty::Unit,
                     (Self::Remove | Self::SwapRemove, [index]) => {
                         is_mut && is_usize(index) && *dst == **elem
                     }

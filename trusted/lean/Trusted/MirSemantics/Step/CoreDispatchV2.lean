@@ -3711,7 +3711,8 @@ noncomputable def tbGrowScalarBuffer (st : StateTb) (m : MemoryState)
 /-- Paths store a pointer-free lease token (opaqueTokenV2) and an index.
 Grow only at capacity. Register the fresh root and retire the old buffer
 before appending through the new pointer. See evalVecPushOutcome and
-ensureVecCapacityOutcome for the pinned growth policy.
+ensureVecCapacityOutcome for the pinned growth policy, and panicOwningV2
+for a path that cannot grow.
 "if len == self.buf.capacity() {", "self.buf.grow_one();"
 rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
 library/alloc/src/vec/mod.rs:1035-1047. -/
@@ -3723,7 +3724,7 @@ noncomputable def tbPushPath (st : StateTb) (e : MirTy) (p : PtrVal)
     if Nat.blt old.len.toNat old.cap.toNat then tbPushInCapacity e s p tag v .none
     else
       match ensureVecCapacityOutcome s.mem lay old (old.len.toNat + 1) with
-      | Option.none => (.panicked, .none, s)
+      | Option.none => (panicOwningV2 e v, .none, s)
       | Option.some (.error k) => (.fault k, .none, s)
       | Option.some (.ok (m, fresh)) =>
         let off := p.offsetBytes.toNat
@@ -3904,6 +3905,7 @@ Charge the old storage read and retirement, then move the initialized
 elements' pointer tags to the new allocation before writing the slot.
 The length is unchanged until that write succeeds. In particular a
 zero-capacity plan has no old allocation or buffer tag to access.
+If the buffer cannot grow, the panic drops the value (panicOwningV2).
 "if len == self.buf.capacity() {", "self.buf.grow_one();"
 rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
 library/alloc/src/vec/mod.rs:1035-1049. -/
@@ -3915,7 +3917,7 @@ noncomputable def tbPushGrowing (elem : MirTy) (st : StateTb)
   | .ok (s, v, _), Option.some aid, Option.some lay =>
     if Nat.blt v.len.toNat v.cap.toNat then tbPushInCapacity elem s p tag value valueTag
     else match ensureVecCapacityOutcome s.mem lay v (v.len.toNat + 1) with
-      | Option.none => (.panicked, .none, s)
+      | Option.none => (panicOwningV2 elem value, .none, s)
       | Option.some (.error k) => (.fault k, .none, s)
       | Option.some (.ok (m, w)) =>
         let off := p.offsetBytes.toNat

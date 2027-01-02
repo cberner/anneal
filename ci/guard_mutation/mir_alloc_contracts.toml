@@ -416,6 +416,18 @@ sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "vec_push_owned_value"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "evalVecPushOutcome has no verdict when the Vec cannot grow and the value owns a buffer"
+anchor = "      | none => panicOwningV2 elem value"
+replacement = "      | none => .panicked"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_vec_push_owned_value"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "alloc_vec_reserve_len_overflow_panics"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"

@@ -11,7 +11,7 @@ those terms. -->
        python3 -I -B ci/generate_semantics_profile_card.py --write
      Schema: anneal-semantics-profile-card/1
      Canonical-Content-SHA256:
-       0ccabcbb1917ef26dbad426a72228d758638ac6c342e64d71f14475d24247a56 -->
+       8da22fed5e9b231e3870dec49d3e0b3042810e9d2ade71cfe936cdaefef5b0b9 -->
 
 # Anneal Semantics Profile Card
 
@@ -40,7 +40,7 @@ specific verification run.
 | Field | Value |
 | :--- | :--- |
 | Schema | `anneal-semantics-profile-card/1` |
-| Canonical Content Hash (`SHA-256`) | `0ccabcbb1917ef26dbad426a72228d758638ac6c342e64d71f14475d24247a56` |
+| Canonical Content Hash (`SHA-256`) | `8da22fed5e9b231e3870dec49d3e0b3042810e9d2ade71cfe936cdaefef5b0b9` |
 | Lean Toolchain (`trusted/lean/lean-toolchain`) | `leanprover/lean4:v4.35.0` |
 | Sysroot Foundation Manifest (`SHA-256`) | `8b5ba347abb4df0b4c0113ced81ba23099de6a420051b9aa2d8d693134fbceb9` |
 | Profile v1 Identifier | `mir-profile-v1` (`mirProfileVersion = 1`, locked Pass 2 correspondence) |
@@ -102,7 +102,7 @@ and `trusted/lean/Trusted/MirModel.lean`:
 | `IteratorOp` | 10 | `sizeHint`, `sliceNextBack`, `sliceNth`, `arrayIntoIter`, `arrayNext`, `vecIntoIter`, `vecNext`, `vecDrain`, `drainNext`, `drainDrop` |
 | `SliceOp` | 3 | `swap`, `reverse`, `binarySearch` |
 | `StructuralOp` | 3 | `clone`, `eq`, `cmp` |
-| `VecOp` | 12 | `isEmpty`, `clear`, `truncate`, `pop`, `insert`, `remove`, `swapRemove`, `extendVec`, `indexRange`, `fromElem`, `fromSlice`, `memTake` |
+| `VecOp` | 13 | `isEmpty`, `clear`, `truncate`, `pop`, `insert`, `pushDrop`, `remove`, `swapRemove`, `extendVec`, `indexRange`, `fromElem`, `fromSlice`, `memTake` |
 | `X86Op` | 10 | `set1Epi8`, `shuffleEpi8`, `mm256AndnotSi256`, `mm256CmpeqEpi8`, `mm512BroadcastI32x4`, `mm512MaskzMovEpi8`, `mm512Gf2p8affineEpi64Epi8`, `mm512MaskzLoaduEpi8`, `mm512MaskStoreuEpi8`, `bextr2U32` |
 
 ## 3. Memory Model, Provenance, and Aliasing Status

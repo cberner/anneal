@@ -120,6 +120,7 @@ fn each_operation_of_a_family_names_its_source() {
         (VecOp::Truncate, None),
         (VecOp::Pop, Some(RefSource::Moved)),
         (VecOp::Insert, None),
+        (VecOp::PushDrop, None),
         (VecOp::Remove, Some(RefSource::Moved)),
         (VecOp::SwapRemove, Some(RefSource::Moved)),
         (VecOp::ExtendVec, None),

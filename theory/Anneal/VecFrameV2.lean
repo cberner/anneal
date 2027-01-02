@@ -1450,6 +1450,14 @@ theorem unitOutcomeOfExcept_ok {r : Except FaultKind MemoryState} {v : Val}
     injection h with hv hm
     exact ⟨hv.symm, by rw [hm]⟩
 
+/-- A call that panics while it owns a value does not return. -/
+theorem panicOwningV2_not_ok {α : Prop} {ty : MirTy} {v r : Val}
+    {m : MemoryState} (h : panicOwningV2 ty v = .ok r m) : α := by
+  unfold panicOwningV2 at h
+  cases hd : dropGlueV2 MemoryState.empty ty v with
+  | ok _ => rw [hd] at h; cases h
+  | error _ => rw [hd] at h; cases h
+
 /-- Inversion of a successful `evalVecPushOutcome`. -/
 theorem evalVecPush_inv {m m' : MemoryState} {elem : MirTy}
     {selfPtr : PtrVal} {val v : Val} (hFresh : FreshV2 m)
@@ -1480,7 +1488,7 @@ theorem evalVecPush_inv {m m' : MemoryState} {elem : MirTy}
           dsimp only at h
           let ⟨⟨aid, hAid⟩, hElem⟩ := readVecFromRef_inv hR
           cases hEn : ensureVecCapacityOutcome m lay vm (vm.len.toNat + 1) with
-          | none => rw [hEn] at h; cases h
+          | none => rw [hEn] at h; exact panicOwningV2_not_ok h
           | some r0 =>
             cases r0 with
             | error k => rw [hEn] at h; cases h
@@ -1578,7 +1586,7 @@ theorem vecPush_eval {m m' : MemoryState} {elem valTy dstTy : MirTy}
               dsimp only at h
               cases hEn : ensureVecCapacityOutcome m lay vm
                   (vm.len.toNat + 1) with
-              | none => rw [hEn] at h; cases h
+              | none => rw [hEn] at h; exact panicOwningV2_not_ok h
               | some r0 =>
                 cases r0 with
                 | error k => rw [hEn] at h; cases h

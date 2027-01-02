@@ -358,6 +358,46 @@ fn refuses_vec_operations_that_drop_elements_with_unmodeled_glue() {
     }
 }
 
+/// `push` drops its argument only if it panics because the `Vec` cannot grow.
+/// For an element type whose drop glue the model does not run, an operation of
+/// its own has no verdict then. The other models do not have it.
+#[test]
+fn captures_a_push_that_may_drop_an_element_with_unmodeled_glue() {
+    let prelude = "pub struct D(pub u32);\n\
+                   impl Drop for D {\n\
+                       fn drop(&mut self) { unsafe { core::hint::unreachable_unchecked() } }\n\
+                   }\n\
+                   pub struct Plain { pub n: u8, pub v: Vec<u8> }\n";
+    let push = |elem: &str, flags: &[&str]| {
+        let item = format!("pub fn selected(v: &mut Vec<{elem}>, x: {elem}) {{ v.push(x) }}");
+        let fixture = Capture::new(format!("{prelude}{item}").as_bytes());
+        let output = fixture.selected_command().args(flags).output().unwrap();
+        (fixture, output)
+    };
+    let drops = json!({"kind": "vec", "op": {"kind": "push_drop"}});
+    let plain = json!({"kind": "vec_push"});
+    for (elem, op) in [
+        ("D", &drops),
+        ("(u8, D)", &drops),
+        ("Option<D>", &drops),
+        ("Vec<D>", &drops),
+        ("Plain", &plain),
+        ("Vec<u8>", &plain),
+        ("u8", &plain),
+    ] {
+        for flags in [&["--panic=abort"][..], &["--panic=unwind"]] {
+            let (fixture, output) = push(elem, flags);
+            assert!(output.status.success(), "{elem} {flags:?}: {}", stderr(&output));
+            assert_eq!(&core_calls(&fixture.manifest())[0], op, "{elem} {flags:?}");
+        }
+    }
+    let (fixture, output) = push("D", &["--panic=abort", "--experimental-tree-borrows"]);
+    assert_refused("D", &fixture, &output, "may drop a value of type");
+    let (fixture, output) = push("u8", &["--panic=abort", "--experimental-tree-borrows"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(core_calls(&fixture.manifest()), [plain]);
+}
+
 #[test]
 fn refuses_unmodeled_vec_operations() {
     for (source, needle) in [

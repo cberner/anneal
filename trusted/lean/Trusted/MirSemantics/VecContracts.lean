@@ -41,17 +41,6 @@ overflow or a failed bounds check is a panic (`CoreCallOutcome.panicked`), and
 undefined behavior is `.undefined`.
 -/
 
-/-! ## Panics -/
-
-/-- The outcome of a call that panics while it owns `v : ty`. When the panic
-unwinds, the call drops `v`, but `CoreCallOutcome.panicked` cannot say that this
-freed a buffer. So the panic is modeled only for a `v` that owns no buffer: one
-that can be dropped in a memory without allocations. -/
-noncomputable def panicOwningV2 (ty : MirTy) (v : Val) : CoreCallOutcome :=
-  match dropGlueV2 MemoryState.empty ty v with
-  | .ok _ => .panicked
-  | .error _ => .fault .unsupported
-
 /-! ## Creating a `Vec` of Clones -/
 
 /-- `<[T]>::to_vec(&self) -> Vec<T>`, which is `self.to_vec_in(Global)`
@@ -332,6 +321,16 @@ noncomputable def evalVecInsertOutcome (m : MemoryState) (elem : MirTy)
               unitOutcomeOfExcept (writeVecToRef m2 selfPtr
                 { v1 with len := UInt64.ofNat newLen })
 
+/-- `Vec::<T>::push(&mut self, value: T)` for a `T` whose drop glue the model
+does not run. The call is the same as for any other type
+(`evalVecPushOutcome`), unless it panics because the `Vec` cannot grow. Then it
+drops `value`, which the model cannot follow, so it is `.unsupported`. -/
+noncomputable def evalVecPushDropOutcome (m : MemoryState) (elem : MirTy)
+    (selfPtr : PtrVal) (value : Val) : CoreCallOutcome :=
+  match evalVecPushOutcome m elem selfPtr value with
+  | .panicked => .fault .unsupported
+  | other => other
+
 /-- Take element `idx` out of a `Vec` and close the gap: with all elements after
 it, or only with the last one if `swap`.
 
@@ -565,6 +564,12 @@ noncomputable def execVecOpOutcome (m : MemoryState) (op : VecOp)
       .fault .unsupported
     else
       evalVecInsertOutcome m elem selfPtr (UInt64.ofNat idxSv.bits.toNat) val
+  | .pushDrop, [(.ref .mut (.vec elem), .ptr selfPtr), (valTy, val)] =>
+    if !MirTy.beq dstTy .unit || !MirTy.beq valTy elem ||
+        isPathElement elem then
+      .fault .unsupported
+    else
+      evalVecPushDropOutcome m elem selfPtr val
   | .remove,
       [(.ref .mut (.vec elem), .ptr selfPtr),
        (.int .isize false, .scalar idxSv)] =>

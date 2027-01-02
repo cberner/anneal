@@ -48,6 +48,7 @@ pub(super) fn vec_op(tys: &TyDefs, op: &VecOp, indent: usize) -> String {
         VecOp::Truncate => ("truncate", vec![]),
         VecOp::Pop => ("pop", vec![]),
         VecOp::Insert => ("insert", vec![]),
+        VecOp::PushDrop => ("pushDrop", vec![]),
         VecOp::Remove => ("remove", vec![]),
         VecOp::SwapRemove => ("swapRemove", vec![]),
         VecOp::ExtendVec => ("extendVec", vec![]),

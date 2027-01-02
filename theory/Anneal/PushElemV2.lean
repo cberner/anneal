@@ -111,7 +111,7 @@ theorem evalVecPush_parts {m m' : MemoryState} {elem : MirTy} {sp : PtrVal}
           rw [hE] at h
           dsimp only at h
           cases hEn : ensureVecCapacityOutcome m lay vm (vm.len.toNat + 1) with
-          | none => rw [hEn] at h; cases h
+          | none => rw [hEn] at h; exact panicOwningV2_not_ok h
           | some r0 =>
             cases r0 with
             | error k => rw [hEn] at h; cases h

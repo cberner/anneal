@@ -217,6 +217,10 @@ noncomputable def BTreeSetOp.types : BTreeSetOp → List MirTy
 - `.isEmpty`, `.clear`, `.truncate`, `.pop`, `.insert`, `.remove`, and
   `.swapRemove` are the methods of the same names of `Vec<T>`
   (`library/alloc/src/vec/mod.rs`). `T` is read from the receiver argument.
+- `.pushDrop` is `Vec::<T>::push` for a `T` whose drop glue the model does not
+  run, such as one with a `Drop` impl. `MirTy` does not record this, so capture
+  has to say it. For any other `T`, `push` is `CoreCallOp.vecPush` or
+  `CoreCallOp.vecPushPath`.
 - `.extendVec` is `<Vec<T> as Extend<&T>>::extend::<&Vec<T>>`.
 - `.indexRange mutability` indexes a `Vec<T>` by a range, whose kind is read
   from the index argument. Capture has `CoreCallOp.vecIndexFull` instead for
@@ -236,6 +240,7 @@ inductive VecOp where
   | truncate
   | pop
   | insert
+  | pushDrop
   | remove
   | swapRemove
   | extendVec
@@ -247,8 +252,8 @@ inductive VecOp where
 /-- The types that a `VecOp` names. -/
 noncomputable def VecOp.types : VecOp → List MirTy
   | .fromElem ty _ _ | .fromSlice ty _ | .memTake ty => [ty]
-  | .isEmpty | .clear | .truncate | .pop | .insert | .remove | .swapRemove
-  | .extendVec | .indexRange _ => []
+  | .isEmpty | .clear | .truncate | .pop | .insert | .pushDrop | .remove
+  | .swapRemove | .extendVec | .indexRange _ => []
 
 /-- The integer vector types `__m128i`, `__m256i`, and `__m512i`. -/
 inductive X86Vector where

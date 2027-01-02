@@ -349,6 +349,7 @@ pub(super) fn check_core_call<'tcx>(
         ir::CoreCallOp::VecNew { .. }
         | ir::CoreCallOp::VecPush
         | ir::CoreCallOp::VecPushPath
+        | ir::CoreCallOp::Vec { op: ir::VecOp::PushDrop }
         | ir::CoreCallOp::VecDeref
         | ir::CoreCallOp::VecIndex
         | ir::CoreCallOp::VecIndexMut

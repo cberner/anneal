@@ -310,12 +310,12 @@ target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
 description = "a selected function brings the closures that it returns, whose bodies are checked like any other"
 anchor = """
-    for callee in closures::held_closures(tcx, body.return_ty())? {
+    for callee in closures::held_callables(tcx, typing_env, body.return_ty())? {
         match callee {
             LocalCallTarget::Def(callee) => {
                 if seen_callees.insert(callee.local_def_index.as_u32()) {"""
 replacement = """
-    for callee in closures::held_closures(tcx, body.return_ty())? {
+    for callee in closures::held_callables(tcx, typing_env, body.return_ty())? {
         match callee {
             LocalCallTarget::Def(callee) => {
                 if false && seen_callees.insert(callee.local_def_index.as_u32()) {"""
@@ -347,6 +347,113 @@ pub fn selected() -> impl Fn() {
 }
 """
 expected_baseline_diagnostic = "unsupported terminator: asm!"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_fn_item_returned"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "a selected function brings the function items that it returns, whose bodies are checked like any other"
+anchor = """
+            ty::FnDef(def, args) => targets.extend(fn_item_target(tcx, typing_env, def, args)?),
+            _ => {}"""
+replacement = """
+            _ => {}"""
+negative_source = """
+fn stop() {
+    unsafe { core::arch::asm!("nop") }
+}
+pub fn selected() -> (u8, impl Fn()) {
+    (0, stop)
+}
+"""
+expected_baseline_diagnostic = "unsupported terminator: asm!"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_fn_item_returned_method"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "fn_item_target selects the impl of a trait method"
+anchor = """
+    if let Some(callee) = local_trait_impl_callee(tcx, typing_env, def, args)? {
+        return Ok(Some(callee));
+    }
+    let path = canonical_def_path(tcx, def);"""
+replacement = """
+    if let Some(_callee) = local_trait_impl_callee(tcx, typing_env, def, args)? {
+        return Ok(None);
+    }
+    let path = canonical_def_path(tcx, def);"""
+negative_source = """
+pub trait Stop {
+    fn stop(&self);
+}
+impl Stop for u8 {
+    fn stop(&self) {
+        unsafe { core::arch::asm!("nop") }
+    }
+}
+pub fn selected() -> impl Fn(&u8) {
+    <u8 as Stop>::stop
+}
+"""
+expected_baseline_diagnostic = "unsupported terminator: asm!"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_fn_item_returned_library"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "fn_item_target refuses a library function that can run an impl of the crate"
+anchor = """
+        if args.iter().flat_map(|arg| arg.walk()).any(|arg| names_other_item(tcx, arg)) {"""
+replacement = """
+        if false && args.iter().flat_map(|arg| arg.walk()).any(|arg| names_other_item(tcx, arg)) {"""
+negative_source = """
+pub struct Guard(pub u8);
+pub fn selected() -> impl Fn(Vec<Guard>) {
+    core::mem::drop::<Vec<Guard>>
+}
+"""
+expected_baseline_diagnostic = "with a type argument from outside core and alloc"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_fn_item_returned_external"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "fn_item_target refuses a function of a crate that no claim covers"
+anchor = """
+        if core_or_alloc_def_path(tcx, def).is_none() {"""
+replacement = """
+        if false && core_or_alloc_def_path(tcx, def).is_none() {"""
+negative_source = """
+pub fn selected() -> impl Fn() -> std::time::Instant {
+    std::time::Instant::now
+}
+"""
+expected_baseline_diagnostic = "is no function of core or alloc"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_fn_item_returned_coroutine"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "names_other_item knows the state of a coroutine, which can own values of the crate"
+anchor = "        ty::Coroutine(..) | ty::CoroutineClosure(..) | ty::CoroutineWitness(..) => true,"
+replacement = "        ty::Coroutine(..) | ty::CoroutineClosure(..) | ty::CoroutineWitness(..) => false,"
+negative_source = """
+pub fn selected() -> impl Copy {
+    let item = core::mem::drop;
+    loop {
+        return item;
+        #[allow(unreachable_code)]
+        item(async {})
+    }
+}
+"""
+expected_baseline_diagnostic = "with a type argument from outside core and alloc"
 panic_strategy = "abort"
 
 [[guards]]

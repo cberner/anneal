@@ -51,8 +51,12 @@ use rustc_span::def_id::{DefId, LocalDefId};
 
 use super::{
     RawTerminator, Result, canonical_def_path_with_args,
+    calls::local_trait_impl_callee,
     expand::Expansion,
-    generics::{LocalCallTarget, instance_identity, is_uninstantiated_callable, item_identity},
+    generics::{
+        LocalCallTarget, canonical_def_path, generic_call_instance, instance_identity,
+        is_uninstantiated_callable, item_identity,
+    },
     places::place,
     rvalues::operand,
     types::{RecVisit, current_aliasing_mode, ty_in},
@@ -1278,23 +1282,89 @@ fn may_cross_call<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
 
 /// Whether a function may return a value of type `t`, which mentions a closure.
 /// The bodies of its closures are captured with the function
-/// ([`held_closures`]), so whoever calls one runs a body that is verified for
+/// ([`held_callables`]), so whoever calls one runs a body that is verified for
 /// all arguments.
 fn may_return_closure<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
     current_aliasing_mode() == ir::AliasingMode::NoAliasingV2 && may_cross_call(tcx, t)
 }
 
-/// The bodies of the closures of the crate that a value of type `t` holds.
-pub(super) fn held_closures<'tcx>(
+/// The bodies of the crate that whoever gets a value of type `t` can run with
+/// it: those of the closures and of the function items that the value holds.
+///
+/// Every function item has a type of its own, `TyKind::FnDef`: "The anonymous
+/// type of a function declaration/definition. Each function has a unique type."
+/// So the type alone shows which functions the value can call, at any depth.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_type_ir/src/ty_kind.rs#L156-L159
+pub(super) fn held_callables<'tcx>(
     tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
     t: ty::Ty<'tcx>,
 ) -> Result<Vec<LocalCallTarget<'tcx>>> {
-    t.walk()
-        .filter_map(|arg| match *arg.as_type()?.kind() {
-            ty::Closure(def, _) if def.is_local() => Some(closure_target(tcx, arg.as_type()?)),
-            _ => None,
-        })
-        .collect()
+    let mut targets = Vec::new();
+    for held in t.walk().filter_map(|arg| arg.as_type()) {
+        match *held.kind() {
+            ty::Closure(def, _) if def.is_local() => targets.push(closure_target(tcx, held)?),
+            ty::FnDef(def, args) => targets.extend(fn_item_target(tcx, typing_env, def, args)?),
+            _ => {}
+        }
+    }
+    Ok(targets)
+}
+
+/// The body of the crate that a call of the function item `def` with the
+/// generic arguments `args` runs, or `None` if it runs no code of the crate.
+///
+/// The constructor of a tuple struct or variant only builds a value. Any caller
+/// can name a function of `core` or `alloc` without the crate. But if `args`
+/// name something that these do not define, such a function can run a trait
+/// impl that no captured body shows. This is refused, as is a function of any
+/// other crate, which no claim covers.
+fn fn_item_target<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    def: DefId,
+    args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<LocalCallTarget<'tcx>>> {
+    if matches!(tcx.def_kind(def), DefKind::Ctor(..)) {
+        return Ok(None);
+    }
+    if let Some(callee) = local_trait_impl_callee(tcx, typing_env, def, args)? {
+        return Ok(Some(callee));
+    }
+    let path = canonical_def_path(tcx, def);
+    let Some(local) = def.as_local() else {
+        if core_or_alloc_def_path(tcx, def).is_none() {
+            return Err(format!(
+                "the result holds the external function item `{path}`, which is no function of \
+                 core or alloc, and no captured body shows what a call of it runs"
+            ));
+        }
+        if args.iter().flat_map(|arg| arg.walk()).any(|arg| names_other_item(tcx, arg)) {
+            return Err(format!(
+                "the result holds the function item `{path}` with a type argument from outside \
+                 core and alloc, so a call of it can run code that no captured body shows"
+            ));
+        }
+        return Ok(None);
+    };
+    if is_uninstantiated_callable(tcx, def) {
+        return Ok(Some(LocalCallTarget::Def(local)));
+    }
+    generic_call_instance(tcx, def, args, &path).map(|found| Some(LocalCallTarget::Instance(found)))
+}
+
+/// Whether `arg` itself is a type that neither `core` nor `alloc` defines, or a
+/// trait object of a trait that neither defines. The state of a coroutine is
+/// never admitted.
+fn names_other_item(tcx: TyCtxt<'_>, arg: ty::GenericArg<'_>) -> bool {
+    let other = |def| core_or_alloc_def_path(tcx, def).is_none();
+    arg.as_type().is_some_and(|t| match *t.kind() {
+        ty::Adt(adt, _) => other(adt.did()),
+        ty::Closure(def, _) | ty::FnDef(def, _) | ty::Foreign(def) => other(def),
+        ty::Dynamic(bounds, ..) => bounds.principal_def_id().is_some_and(other),
+        ty::Coroutine(..) | ty::CoroutineClosure(..) | ty::CoroutineWitness(..) => true,
+        _ => false,
+    })
 }
 
 /// Whether a returning `TerminatorKind::Call` that passes, instantiates, or

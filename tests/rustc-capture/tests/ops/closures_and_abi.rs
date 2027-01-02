@@ -713,6 +713,103 @@ fn a_selected_function_brings_the_closures_that_it_returns() {
     fixture.assert_no_capture_artifacts();
 }
 
+/// A caller can run a function item that a selected function returns, as an
+/// `impl Fn`. The type of the result names the function, wherever it is in
+/// there. So the body that a call runs is captured with the selected function.
+#[test]
+fn a_selected_function_brings_the_function_items_that_it_returns() {
+    const ITEMS: &str = "
+        pub trait Look { fn look(&self) -> u8; fn twice(&self) -> u8 { self.look() ^ 1 } }
+        pub struct A(pub u8);
+        impl Look for A { fn look(&self) -> u8 { self.0 } }
+        pub struct Held<F> { pub f: F }
+        fn flip(x: u8) -> u8 { x ^ 1 }
+        fn id<T>(x: T) -> T { x }
+        fn inner() -> impl Fn(u8) -> u8 { flip }
+    ";
+    let select = |function: &str| {
+        let source = format!("{ITEMS} pub fn selected{function}\n");
+        let fixture = Capture::new(source.as_bytes());
+        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        (fixture, out)
+    };
+    let look = "<A as Look>::look";
+    for (function, brought) in [
+        ("() -> impl Fn(u8) -> u8 { flip }", &["flip"][..]),
+        ("() -> Option<impl Fn(u8) -> u8> { Some(flip) }", &["flip"]),
+        ("() -> (u8, impl Fn(u8) -> u8) { (0, flip) }", &["flip"]),
+        ("() -> Held<impl Fn(u8) -> u8> { Held { f: flip } }", &["flip"]),
+        ("() -> impl Fn(u8) -> u8 { inner() }", &["inner", "flip"]),
+        ("() -> impl Fn(u16) -> u16 { id::<u16> }", &["id::<u16>"]),
+        ("() -> impl Fn(&A) -> u8 { <A as Look>::look }", &[look]),
+        ("() -> impl Fn(&A) -> u8 { <A as Look>::twice }", &["<A as Look>::twice", look]),
+        ("(v: &[A]) -> impl Iterator<Item = u8> + '_ { v.iter().map(A::look) }", &[look]),
+        // A constructor builds a value, and everyone can name a function of the
+        // standard library.
+        ("() -> impl Fn(u8) -> A { A }", &[]),
+        ("() -> impl Fn(u8) -> u32 { u8::count_ones }", &[]),
+    ] {
+        let (fixture, out) = select(function);
+        assert!(out.status.success(), "{function}: {}\n{}", stdout(&out), stderr(&out));
+        let manifest = fixture.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        let got: Vec<_> = bodies.iter().map(|body| body["identity"].as_str().unwrap()).collect();
+        let want: Vec<_> = core::iter::once("selected")
+            .chain(brought.iter().copied())
+            .map(|name| format!("rust-path-v1::{name}"))
+            .collect();
+        assert_eq!(got, want, "{function}");
+    }
+
+    for (items, function, path, reason) in [
+        (
+            "fn stop(_: u8) { unsafe { core::arch::asm!(\"nop\") } }",
+            "() -> impl Fn(u8) { stop }",
+            "stop",
+            "asm!",
+        ),
+        (
+            "unsafe extern \"C\" { safe fn outside(x: u8); }",
+            "() -> impl Copy { outside }",
+            "outside",
+            "lacks an extractable callable MIR body",
+        ),
+        // `drop` runs the drop glue of `A`.
+        (
+            "",
+            "() -> impl Fn(A) { core::mem::drop::<A> }",
+            "selected",
+            "the function item `core::mem::drop` with a type argument from outside core and alloc",
+        ),
+        (
+            "",
+            "() -> impl Fn(Vec<A>) { core::mem::drop::<Vec<A>> }",
+            "selected",
+            "the function item `core::mem::drop` with a type argument from outside core and alloc",
+        ),
+        // No type names what the block owns.
+        (
+            "",
+            "() -> impl Copy { let f = core::mem::drop; loop { return f; f(async {}) } }",
+            "selected",
+            "the function item `core::mem::drop` with a type argument from outside core and alloc",
+        ),
+        (
+            "",
+            "() -> impl Fn() -> std::time::Instant { std::time::Instant::now }",
+            "selected",
+            "which is no function of core or alloc",
+        ),
+    ] {
+        let (fixture, out) = select(&format!("{function} {items}"));
+        assert_eq!(out.status.code(), Some(1), "{function}: {out:?}");
+        let refused = &status(&out)["unsupported"][0];
+        assert_eq!(refused["path"], path, "{function}: {refused}");
+        assert!(refused["reason"].as_str().unwrap().contains(reason), "{function}: {refused}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
 /// In the default profile, a closure may be a part of an argument or of the
 /// result of a captured function.
 /// `closures_that_escape_or_leave_the_admitted_fragment_fail_closed` tests that

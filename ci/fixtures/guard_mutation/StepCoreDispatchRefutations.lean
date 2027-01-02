@@ -171,12 +171,12 @@ theorem refute_step_v2_core_call_partial_eq_ne_routed :
 /-- Guard `step_v2_core_panic_abort_ref_valid`:
 `validatePanicAbortArgs` re-validates `refValidInMem` on `&str` arguments
 passed to `.coreCall .panicAbort`, faulting `.error .undefined` on a dangling
-`&str` slice pointer. -/
+`&str` slice pointer, or `.error .unsupported` if the string is empty. -/
 theorem refute_step_v2_core_panic_abort_ref_valid :
-    let danglingStr : Val := .slicePtr ⟨some 99, 0, .isize⟩ 0
-    validatePanicAbortArgs MemoryState.empty [(.ref .shared .str, danglingStr)] =
-      .error .undefined :=
-  rfl
+    let check := fun len : UInt64 => validatePanicAbortArgs MemoryState.empty
+      [(.ref .shared .str, .slicePtr ⟨some 99, 0, .isize⟩ len)]
+    check 0 = .error .unsupported ∧ check 1 = .error .undefined :=
+  ⟨rfl, rfl⟩
 
 /-- Guard `step_v2_core_panic_abort_non_utf8_unsupported`:
 `validatePanicAbortArgs` rejects initialized non-UTF-8 `&str` bytes passed to

@@ -907,7 +907,7 @@ theorem evalStepV2_returnToCaller_checkErr {p : Program}
         (if !tyHasDynV2 retTy then valueAccessSpans mem1 retTy r
          else valueAccessSpansWithVTables body.vtables mem1 retTy r)) = true) :
     evalStepV2 p (mkStateV2 (frame :: caller :: rest) cm mem) =
-      .fault .undefined := by
+      .fault (valuesFaultV2 body.vtables mem1 [retTy] [r]) := by
   unfold evalStepV2
   dsimp only
   rw [hBody]

@@ -82,7 +82,7 @@ private theorem branchValue {m : MemoryState}
     rfl
   change CoreCallOutcome.ofExcept
     (if !tryPayloadValidV2 m refBytes (subslice off len) then
-      .error .undefined else .ok (.adtVal 0 (.tuple [subslice off len]), m)) = _
+      .error _ else .ok (.adtVal 0 (.tuple [subslice off len]), m)) = _
   rw [payload]
   rfl
 

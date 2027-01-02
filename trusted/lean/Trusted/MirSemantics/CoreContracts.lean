@@ -793,7 +793,7 @@ noncomputable def execMemReplace (m : MemoryState) (ty : MirTy) (p : PtrVal)
   if !(isSizedNoRefV2Ty ty || isOwnedDataTyV2 ty) || !checkValV2 srcVal ty then
     .error .unsupported
   else if !refsValidInMem m ty srcVal then
-    .error .undefined
+    .error (valuesFaultV2 [] m [ty] [srcVal])
   else
     match refValidInMem m .mut ty (.ptr p) with
     | .error k => .error k
@@ -1921,7 +1921,7 @@ noncomputable def sliceNextValue (m : MemoryState) (ty : MirTy) (p : PtrVal)
     (v : Val) : Except FaultKind (Val × Val) :=
   if !refsValidInMem m ty v || !spansPairwiseDisjoint
       (valueAccessSpansList m [.ref .mut ty, ty] [.ptr p, v]) then
-    .error (iteratorFaultV2 ty)
+    .error (iteratorFaultV2 m ty v)
   else if isBufferCursorV2 ty then nextBufferItem m ty v
   else
     match ty, v with
@@ -2015,7 +2015,7 @@ noncomputable def makeSliceIterator (m : MemoryState) (dstTy : MirTy)
         !MirTy.beq dstTy (.struct_ l fields) then
       .fault .unsupported
     else if !checkValV2 v dstTy || !tryPayloadValidV2 m dstTy v then
-      .fault (iteratorFaultV2 dstTy)
+      .fault (iteratorFaultV2 m dstTy v)
     else .ok v m
   | _ => .fault .unsupported
 
@@ -2064,7 +2064,7 @@ noncomputable def execSliceIterator (m : MemoryState) (op : CoreCallOp)
   | .sliceIntoIter, [(t, v)] =>
     if !(isSliceIteratorState t || isBufferCursorV2 t || isSharedRecordCursor t ||
         isChildChainV2 true t) || !MirTy.beq t dstTy then .fault .unsupported
-    else if !tryPayloadValidV2 m t v then .fault (iteratorFaultV2 t)
+    else if !tryPayloadValidV2 m t v then .fault (iteratorFaultV2 m t v)
     else .ok v m
   | .sliceEnumerate, [(.struct_ l [t], .tuple [s])] =>
     if !(isSliceIteratorState (.struct_ l [t]) || isSharedRecordCursor (.struct_ l [t])) then
@@ -2335,10 +2335,10 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       else if !checkValV2 v src then .error .undefined
       else match v with
         | .adtVal 0 (.tuple [x]) =>
-          if !tryPayloadValidV2 m leaf x then .error .undefined
+          if !tryPayloadValidV2 m leaf x then .error (tryPayloadFaultV2 m leaf x)
           else .ok (.adtVal 0 (.tuple [.adtVal 1 (.tuple [x])]), m)
         | .adtVal 1 (.tuple [x]) =>
-          if !tryPayloadValidV2 m err x then .error .undefined
+          if !tryPayloadValidV2 m err x then .error (tryPayloadFaultV2 m err x)
           else .ok (v, m)
         | _ => .error .undefined
     | _, _ => .error .unsupported
@@ -2751,7 +2751,8 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
     if !MirTy.beq ty (.option (.ref .shared (.range (.int .isize false)))) ||
         !MirTy.beq ty other || !MirTy.beq ty dstTy then .error .unsupported
     else if !tryPayloadValidV2 m ty (.optionVal a) ||
-        !tryPayloadValidV2 m ty (.optionVal b) then .error .undefined
+        !tryPayloadValidV2 m ty (.optionVal b) then
+      .error (valuesFaultV2 [] m [ty, ty] [.optionVal a, .optionVal b])
     else .ok (.optionVal (if a.isSome then a else b), m)
   | .optionGtWordRef, [(.ref .shared a, .ptr p), (.ref .shared b, .ptr q)]
   | .optionEqWordRef, [(.ref .shared a, .ptr p), (.ref .shared b, .ptr q)] =>
@@ -3447,7 +3448,7 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
           !isChildChainV2 (isChildChainV2 false lhs) dstTy ||
           !MirTy.beqList (xs ++ ys) types ||
           !checkValV2List left xs || !checkValV2List right ys then .fault .unsupported
-      else if !tryPayloadValidV2 m dstTy v then .fault .undefined
+      else if !tryPayloadValidV2 m dstTy v then .fault (valuesFaultV2 [] m [dstTy] [v])
       else .ok v m
     | _, _ => .fault .unsupported
   | .sliceIndexRange reqMut elem,
@@ -3604,7 +3605,7 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
     if isServiceFieldV2 ty then
       if !MirTy.beq ty t || !MirTy.beq ty dstTy then .fault .unsupported
       else if !refsValidInMem m t other || !refsValidInMem m (.option t) (.optionVal v) then
-        .fault .undefined
+        .fault (valuesFaultV2 [] m [t, .option t] [other, .optionVal v])
       else .ok (v.getD other) m
     else execOptionFallback m false args dstTy
   | .optionFallback useDefault, args => execOptionFallback m useDefault args dstTy
@@ -3657,7 +3658,8 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
     else
       match i, p with
       | 0, .tuple [v] =>
-        if !checkValV2 v okTy || !refsValidInMem m okTy v then .fault .undefined
+        if !checkValV2 v okTy || !refsValidInMem m okTy v then
+          .fault (valuesFaultV2 [] m [okTy] [v])
         else .ok v m
       | 1, .tuple [e] =>
         if !checkValV2 e errTy then .fault .undefined else .panicked
@@ -3774,7 +3776,7 @@ noncomputable def execCoreContractOpWithVTablesOutcome
           match optV with
           | some v =>
             if !refsValidInMemWithVTables vtables m inner v then
-              .fault (refFaultV2 m inner v)
+              .fault (refFaultV2 m inner v vtables)
             else
               .ok v m
           | none => .panicked

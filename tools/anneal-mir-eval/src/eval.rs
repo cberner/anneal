@@ -77,7 +77,7 @@ use crate::{
         deinit_indirect, encode_val, entry_args_disjoint, entry_ownership_ok, entry_refs_valid,
         eval_const_lit, has_escaping_rodata_ptr, int_layout, layout_of_ty, leaves_caller_safe,
         load_indirect, offset_is_aligned, ptr_add_in_mem, ref_or_refs_valid, ref_valid_in_mem,
-        store_indirect, str_slice_utf8_in_mem, valid_caller_memory,
+        span_fault, store_indirect, str_slice_utf8_in_mem, valid_caller_memory,
     },
     ops::{eval_bin_op, eval_float_cmp, eval_float_neg, eval_int_to_int_cast, eval_un_op},
     target::{TargetLayout, with_target_layout},
@@ -3744,13 +3744,11 @@ fn write_place_dest_v2(
             }
             Some(aid) => {
                 let Some(alloc) = mem.find(aid) else {
-                    let class = if lay.size == 0 {
-                        UbClass::ZstProvenanceDeadOrOob
-                    } else {
-                        UbClass::DanglingOrUnknownAllocAccess
-                    };
-                    return Err(FaultDetail::undefined_classified(
-                        class,
+                    return Err(span_fault(
+                        None,
+                        pv.offset_bytes,
+                        lay.size,
+                        UbClass::DanglingOrUnknownAllocAccess,
                         "write through pointer to unknown allocation",
                     ));
                 };
@@ -3813,19 +3811,28 @@ fn write_place_dest_v2(
             }
             Some(aid) => {
                 let Some(alloc) = mem.find(aid) else {
-                    return Err(FaultDetail::undefined_classified(
+                    return Err(span_fault(
+                        None,
+                        pv.offset_bytes,
+                        pt_lay.size,
                         UbClass::DanglingOrUnknownAllocAccess,
                         "projected write through pointer to unknown allocation",
                     ));
                 };
                 if !alloc.live {
-                    return Err(FaultDetail::undefined_classified(
+                    return Err(span_fault(
+                        Some(alloc),
+                        pv.offset_bytes,
+                        pt_lay.size,
                         UbClass::DanglingOrUnknownAllocAccess,
                         "projected write through dangling pointer",
                     ));
                 }
                 if !MemoryState::is_in_bounds(alloc, pv.offset_bytes, pt_lay.size) {
-                    return Err(FaultDetail::undefined_classified(
+                    return Err(span_fault(
+                        Some(alloc),
+                        pv.offset_bytes,
+                        pt_lay.size,
                         UbClass::OutOfBoundsMemoryAccess,
                         "projected write base pointer out of allocation bounds",
                     ));
@@ -3927,32 +3934,26 @@ fn eval_ptr_offset_v2(
     }
     match ptr.alloc_id {
         None => Err(FaultDetail::undefined_classified(
-            if delta == 0 {
-                UbClass::ZeroOffsetDeadOrOobPtr
-            } else {
-                UbClass::PtrOffsetOverflowOrOob
-            },
+            UbClass::PtrOffsetOverflowOrOob,
             "negative pointer offset on provenance-free pointer",
         )),
         Some(aid) => {
             let Some(alloc) = mem.find(aid) else {
-                return Err(FaultDetail::undefined_classified(
-                    if delta == 0 {
-                        UbClass::ZeroOffsetDeadOrOobPtr
-                    } else {
-                        UbClass::PtrOffsetOverflowOrOob
-                    },
+                return Err(span_fault(
+                    None,
+                    ptr.offset_bytes,
+                    delta as u64,
+                    UbClass::PtrOffsetOverflowOrOob,
                     "negative pointer offset into unknown allocation",
                 ));
             };
             let off = u128::from(ptr.offset_bytes);
             if !alloc.live || off > alloc.bytes.len() as u128 || delta > off {
-                return Err(FaultDetail::undefined_classified(
-                    if delta == 0 {
-                        UbClass::ZeroOffsetDeadOrOobPtr
-                    } else {
-                        UbClass::PtrOffsetOverflowOrOob
-                    },
+                return Err(span_fault(
+                    Some(alloc),
+                    ptr.offset_bytes,
+                    delta as u64,
+                    UbClass::PtrOffsetOverflowOrOob,
                     "negative pointer offset out of bounds or on dead allocation",
                 ));
             }
@@ -4807,7 +4808,10 @@ fn read_place_v2(
                     }
                     Some(aid) => {
                         let Some(alloc) = mem.find(aid) else {
-                            return Err(FaultDetail::undefined_classified(
+                            return Err(span_fault(
+                                None,
+                                pv.offset_bytes,
+                                pt_lay.size,
                                 UbClass::DanglingOrUnknownAllocAccess,
                                 "projected deref of unknown allocation",
                             ));
@@ -4825,13 +4829,19 @@ fn read_place_v2(
                         }
                         if is_ref {
                             if !alloc.live {
-                                return Err(FaultDetail::undefined_classified(
+                                return Err(span_fault(
+                                    Some(alloc),
+                                    pv.offset_bytes,
+                                    pt_lay.size,
                                     UbClass::DanglingOrUnknownAllocAccess,
                                     "projected deref of dangling reference",
                                 ));
                             }
                             if !MemoryState::is_in_bounds(alloc, pv.offset_bytes, pt_lay.size) {
-                                return Err(FaultDetail::undefined_classified(
+                                return Err(span_fault(
+                                    Some(alloc),
+                                    pv.offset_bytes,
+                                    pt_lay.size,
                                     UbClass::OutOfBoundsMemoryAccess,
                                     "projected deref base reference out of bounds",
                                 ));
@@ -5697,19 +5707,28 @@ fn eval_ref_rvalue_v2(
                     ));
                 };
                 let Some(alloc) = mem.find(aid) else {
-                    return Err(FaultDetail::undefined_classified(
+                    return Err(span_fault(
+                        None,
+                        pv.offset_bytes,
+                        pt_lay.size,
                         UbClass::DanglingOrUnknownAllocAccess,
                         "Ref through pointer to unknown allocation",
                     ));
                 };
                 if !alloc.live {
-                    return Err(FaultDetail::undefined_classified(
+                    return Err(span_fault(
+                        Some(alloc),
+                        pv.offset_bytes,
+                        pt_lay.size,
                         UbClass::DanglingOrUnknownAllocAccess,
                         "Ref through dangling pointer",
                     ));
                 }
                 if !MemoryState::is_in_bounds(alloc, pv.offset_bytes, pt_lay.size) {
-                    return Err(FaultDetail::undefined_classified(
+                    return Err(span_fault(
+                        Some(alloc),
+                        pv.offset_bytes,
+                        pt_lay.size,
                         UbClass::OutOfBoundsMemoryAccess,
                         "Ref base pointer out of allocation bounds",
                     ));
@@ -5946,19 +5965,28 @@ fn eval_address_of_rvalue_v2(
                     ));
                 };
                 let Some(alloc) = mem.find(aid) else {
-                    return Err(FaultDetail::undefined_classified(
+                    return Err(span_fault(
+                        None,
+                        pv.offset_bytes,
+                        pt_lay.size,
                         UbClass::DanglingOrUnknownAllocAccess,
                         "AddressOf through pointer to unknown allocation",
                     ));
                 };
                 if !alloc.live {
-                    return Err(FaultDetail::undefined_classified(
+                    return Err(span_fault(
+                        Some(alloc),
+                        pv.offset_bytes,
+                        pt_lay.size,
                         UbClass::DanglingOrUnknownAllocAccess,
                         "AddressOf through dangling pointer",
                     ));
                 }
                 if !MemoryState::is_in_bounds(alloc, pv.offset_bytes, pt_lay.size) {
-                    return Err(FaultDetail::undefined_classified(
+                    return Err(span_fault(
+                        Some(alloc),
+                        pv.offset_bytes,
+                        pt_lay.size,
                         UbClass::OutOfBoundsMemoryAccess,
                         "AddressOf base pointer out of allocation bounds",
                     ));

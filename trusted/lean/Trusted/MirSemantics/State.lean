@@ -2712,13 +2712,14 @@ noncomputable def checkRefAllocTb (m : MemoryState) (aid : AllocId)
     (off size : Nat) (alignLog2? : Option Nat) (reqMut : Mutability) :
     Except FaultKind Allocation :=
   match findAllocation aid m.allocations with
-  | Option.none => .error .undefined
+  | Option.none => .error (spanFaultV2 Option.none off size)
   | Option.some a =>
     let alignOk :=
       match alignLog2? with
       | Option.none => true
       | Option.some al => isAligned a off al
-    if !a.live || !isInBounds a off size || !alignOk then .error .undefined
+    if !a.live || !isInBounds a off size || !alignOk then
+      .error (spanFaultV2 (Option.some a) off size)
     else if Mutability.beq reqMut .mut && Nat.blt 0 size &&
         !Mutability.beq a.mutability .mut then
       .error .undefined

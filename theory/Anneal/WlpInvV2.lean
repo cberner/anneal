@@ -1560,11 +1560,11 @@ private theorem placeAddrV2_ptr_err_frame {l : List LocalSlot}
         | .error k' => .error k'
         | .ok (leafTy, off) =>
           match findAllocation aid m.allocations with
-          | none => .error .undefined
+          | none => .error (spanFaultV2 none p.offsetBytes.toNat ptLay.size)
           | some a =>
             if !a.live || !isInBounds a p.offsetBytes.toNat ptLay.size ||
                 !isAligned a p.offsetBytes.toNat ptLay.alignLog2 then
-              .error .undefined
+              .error (spanFaultV2 (some a) p.offsetBytes.toNat ptLay.size)
             else
               .ok (leafTy, srcMut, ⟨some aid, UInt64.ofNat off, .isize⟩,
                 l, m)) :
@@ -1595,11 +1595,11 @@ private theorem placeAddrV2_ptr_ok_frame {l : List LocalSlot}
       | none => .error .unsupported
       | some aid =>
         match findAllocation aid m.allocations with
-        | none => .error .undefined
+        | none => .error (spanFaultV2 none p.offsetBytes.toNat ptLay.size)
         | some a =>
           if !a.live || !isInBounds a p.offsetBytes.toNat ptLay.size ||
               !isAligned a p.offsetBytes.toNat ptLay.alignLog2 then
-            .error .undefined
+            .error (spanFaultV2 (some a) p.offsetBytes.toNat ptLay.size)
           else
             .ok (leafTy, srcMut,
               ⟨some aid, UInt64.ofNat (p.offsetBytes.toNat + subOff), .isize⟩,
@@ -2300,13 +2300,13 @@ private theorem readDerefProjectedV2_ok_frame {l : List LocalSlot}
             | .ok optVal => .ok (leafTy, optVal, l, m)
         | some aid =>
           match findAllocation aid m.allocations with
-          | none => .error .undefined
+          | none => .error (spanFaultV2 none pv.offsetBytes.toNat ptLay.size)
           | some a =>
             if !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 ||
                 (isRef && (!a.live || !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||
                 (!isRef && Nat.blt 0 leafLay.size && !a.live) ||
                 !Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 64) then
-              .error .undefined
+              .error (spanFaultV2 (some a) pv.offsetBytes.toNat ptLay.size)
             else
               match isRef with
               | true =>

@@ -222,11 +222,11 @@ theorem return_top_inv (h : AutoV2.AtTerm p frame body bb)
   | none => rw [h2] at hE; exact absurd hE (hN _)
   | some ty =>
   rw [h2] at hE
-  have hLast : ∀ {b b' : Bool} {o : TerminalOut},
+  have hLast : ∀ {b b' : Bool} {e : FaultKind} {o : TerminalOut},
       evalStepV2 p ⟨[frame], cm, m⟩ = (if b = true then .fault .unsupported
-        else if b' = true then .fault .undefined else .done o) →
+        else if b' = true then .fault e else .done o) →
       evalStepV2 p ⟨[frame], cm, m⟩ = .done o := by
-    intro b b' o hE
+    intro b b' e o hE
     induction b with
     | true => exact absurd hE (hN _)
     | false =>
@@ -293,9 +293,9 @@ theorem return_caller_inv (h : AutoV2.AtTerm p frame body bb)
   | none => rw [h2] at hE; exact absurd hE (hN _)
   | some ty =>
   rw [h2] at hE
-  have hLast : ∀ {b b' : Bool} {m1 : MemoryState} {v : Val},
+  have hLast : ∀ {b b' : Bool} {e : FaultKind} {m1 : MemoryState} {v : Val},
       evalStepV2 p ⟨frame :: c :: cs, cm, m⟩ =
-        (if b = true then .fault .undefined
+        (if b = true then .fault e
           else if b' = true then .fault .unsupported
           else match writePlaceV2 cbody.locals c.locals m1 ⟨k, []⟩ d v with
             | .error k => .fault k
@@ -305,7 +305,7 @@ theorem return_caller_inv (h : AutoV2.AtTerm p frame body bb)
       ∃ ls2 m2, writePlaceDestV2 c.locals m1 (.local k) d v = .ok (ls2, m2) ∧
         evalStepV2 p ⟨frame :: c :: cs, cm, m⟩ =
           .step ⟨AutoV2.resumed c ls2 t :: cs, cm, m2⟩ := by
-    intro b b' m1 v hE
+    intro b b' e m1 v hE
     induction b with
     | true => exact absurd hE (hN _)
     | false =>

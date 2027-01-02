@@ -365,7 +365,8 @@ private theorem evalArray (args : List Val) (m : MemoryState) (p : PtrVal)
   have hUnwrap : execCoreCallOpWithMemOutcome m unwrapOp
       [(resultTy, ok)] arrTy = .ok (.array vs) m := by
     change (if !checkValV2 (.array vs) arrTy || !refsValidInMem m arrTy (.array vs)
-      then CoreCallOutcome.fault .undefined else .ok (.array vs) m) = _
+      then CoreCallOutcome.fault (valuesFaultV2 [] m [arrTy] [.array vs])
+      else .ok (.array vs) m) = _
     rw [hChk, hRefs]
     rfl
   have hArg : evalSymValsV2From args m [result] = some [ok] := by

@@ -1730,13 +1730,17 @@ theorem tyHasRefLeafV2_of_holder {ty : MirTy} (h : isRefHolderTyV2 ty = true)
   | adtEnum l vs => exact tyListHasRefLeafV2_of_refData vs (bool_and_right h) p
   | _ => cases h
 
-/-- A step that finds a value not valid has undefined behavior, whatever the
-value and the memory are, unless the check of the type of the value follows
-stored references. The type alone decides that. -/
+/-- A step that finds a value not valid has undefined behavior, unless the check
+of the type of the value follows stored references, or the value has a reference
+to zero bytes that only the model rejects. -/
 theorem canary_refFaultV2_undefined {ty : MirTy}
     (admitted : isSupportedV2LocalTy ty = true)
-    (flat : tyFollowsStoredRefsV2 ty = false) (m : MemoryState) (v : Val) :
-    refFaultV2 m ty v = .undefined := by
+    (flat : tyFollowsStoredRefsV2 ty = false) (m : MemoryState) (v : Val)
+    (vtables : List VTableDesc)
+    (live : hasStaleEmptyRefV2 vtables m m.allocations [ty] [v] = false) :
+    refFaultV2 m ty v vtables = .undefined := by
+  unfold refFaultV2
+  rw [live]
   have list : refsFaultV2 [ty] = .undefined := by
     change (if (tyFollowsStoredRefsV2 ty || false) = true then _ else _) = _
     rw [flat]
@@ -1758,11 +1762,12 @@ theorem canary_payloadFaultV2_undefined {ty : MirTy}
     (flat : tyFollowsStoredRefsV2 ty = false) (vtables : List VTableDesc)
     (m : MemoryState) (v : Val) {valid : Bool}
     (wrong : (valid && spansPairwiseDisjoint (valueAccessSpansWithVTables vtables
-      m (storedRefsAsRawV2 false ty) v)) = false) :
+      m (storedRefsAsRawV2 false ty) v)) = false)
+    (live : hasStaleEmptyRefV2 vtables m m.allocations [ty] [v] = false) :
     payloadFaultV2 vtables m ty v valid = .undefined := by
   unfold payloadFaultV2
   rw [Bool.and_assoc, wrong, Bool.and_false]
-  exact canary_refFaultV2_undefined admitted flat m v
+  exact canary_refFaultV2_undefined admitted flat m v vtables live
 
 /-- What `leavesUsablePtrsV2` relies on, because it asks of a reference that a
 body has written only whether its memory is live: a body does not get one from a

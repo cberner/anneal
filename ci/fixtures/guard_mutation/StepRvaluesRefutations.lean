@@ -1816,4 +1816,66 @@ theorem refute_tb_mut_borrow_niche :
     mutBorrowOnlySequentialV2 (nfSlotTy 16 outer)
       (full outer ++ .field 0 slot :: full bytes) = true :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Allocation 2, which is dead, has two bytes. -/
+private noncomputable def esMem : MemoryState :=
+  { allocations := [⟨2, 0, .mut, [.init 1 none, .init 1 none], false⟩]
+    nextAllocId := 3 }
+
+private noncomputable def esLocals : List LocalSlot :=
+  [.immediate none, .immediate (some (.ptr ⟨some 2, 0, .isize⟩))]
+
+private noncomputable def esFault {α : Type} : Except FaultKind α → Option FaultKind
+  | .ok _ => none
+  | .error k => some k
+
+/-- Guards `empty_spans_borrow` and `empty_spans_borrow_tb`: a borrow of a place
+of zero bytes in a dead allocation has no verdict, because Rust accepts it. -/
+theorem refute_empty_span_borrow :
+    let byte := MirTy.int .i8 false
+    let tys (elem : MirTy) : List MirTy := [.unit, .ref .shared (.array elem 2)]
+    let second : List ProjectionElem := [.deref, .constantIndex 1 2 false]
+    let borrow (elem : MirTy) := placeAddrV2 (tys elem) esLocals esMem true 1 second
+    let borrowTb (elem : MirTy) :=
+      placeAddrTb (tys elem) esLocals [.none, .none]
+        { frames := [], nextFrameId := 0, nextTag := 1, tbState := ⟨[], []⟩,
+          memTags := [], allocRootTags := [], mem := esMem } 1 second
+    esFault (borrow .unit) = some .unsupported ∧
+    esFault (borrow byte) = some .undefined ∧
+    esFault (borrowTb .unit) = some .unsupported ∧
+    esFault (borrowTb byte) = some .undefined :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guards `empty_spans_borrow_unknown` and `empty_spans_borrow_tb_unknown`: the
+same if no allocation has the identifier. Guards
+`empty_spans_read_discriminant*`: so has a read of the discriminant of an enum
+without bytes in such a place. -/
+theorem refute_empty_span_unknown_borrow :
+    let byte := MirTy.int .i8 false
+    let only : MirTy :=
+      .adtEnum ⟨91, 0, 0, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+        [.struct_ ⟨92, 0, 0, []⟩ []]
+    let tys (pointee : MirTy) : List MirTy := [.unit, .ref .shared pointee]
+    let locals (aid : AllocId) : List LocalSlot :=
+      [.immediate none, .immediate (some (.ptr ⟨some aid, 0, .isize⟩))]
+    let second : List ProjectionElem := [.deref, .constantIndex 1 2 false]
+    let borrow (elem : MirTy) :=
+      placeAddrV2 (tys (.array elem 2)) (locals 9) esMem true 1 second
+    let borrowTb (elem : MirTy) :=
+      placeAddrTb (tys (.array elem 2)) (locals 9) [.none, .none]
+        { frames := [], nextFrameId := 0, nextTag := 1, tbState := ⟨[], []⟩,
+          memTags := [], allocRootTags := [], mem := esMem } 1 second
+    let discriminant (pointee : MirTy) (elem : ProjectionElem) (aid : AllocId) :=
+      esFault (readProjMemDiscriminantV2 (tys pointee) (locals aid) esMem
+        (.int .isize true) ⟨1, [.deref, elem]⟩)
+    let array := discriminant (.array only 2) (.constantIndex 1 2 false)
+    let sized := discriminant (.struct_ ⟨93, 1, 0, [0, 0]⟩ [only, byte]) (.field 0 only)
+    esFault (borrow .unit) = some .unsupported ∧
+    esFault (borrow byte) = some .undefined ∧
+    esFault (borrowTb .unit) = some .unsupported ∧
+    esFault (borrowTb byte) = some .undefined ∧
+    [array 2, array 9] = [some .unsupported, some .unsupported] ∧
+    [sized 2, sized 9] = [some .undefined, some .undefined] :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

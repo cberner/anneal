@@ -151,7 +151,7 @@ theorem try_memory (page : View s v t raw) :
     execCoreCallOpWithMemOutcome s.mem (.tryBranchOption slice)
       [(optionalSliceTy,packedSlice false v)] branchTy = .ok (packedSlice true v) s.mem := by
   change CoreCallOutcome.ofExcept (if !tryPayloadValidV2 s.mem slice v then
-      Except.error FaultKind.undefined else .ok (packedSlice true v,s.mem)) = _
+      Except.error _ else .ok (packedSlice true v,s.mem)) = _
   rw [try_payload page]
   rfl
 

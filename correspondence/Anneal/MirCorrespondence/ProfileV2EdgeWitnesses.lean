@@ -246,12 +246,12 @@ private theorem ref_ok_of_step_return {rp : RefProg} {q : Query} {rt : MirTy}
   exact ⟨h_rwf, h_rbeh⟩
 
 /-- Conservative Edge 1 separation witness: zero-offset `BinOp.offset(p, 0)` on
-an out-of-bounds provenance pointer faults with `.undefined` in `evalStepV2`,
+an out-of-bounds provenance pointer faults with `.unsupported` in `evalStepV2`,
 while `ProfileV2RefMachine` is `RefWellFormedV2` and returns the pointer
-without `.ub` (matching Miri's zero-offset rule). -/
+without `.blocked` (matching Miri's zero-offset rule). -/
 theorem conservative_edge1_zero_offset_oob_separation :
     ReachesResultV2 progV2Edge1ZeroOffsetOob queryV2Edge1ZeroOffsetOob
-      (.fault .undefined) ∧
+      (.fault .unsupported) ∧
     ¬ WellFormedV2 progV2Edge1ZeroOffsetOob queryV2Edge1ZeroOffsetOob ∧
     RefWellFormedV2 (encodeProg progV2Edge1ZeroOffsetOob)
       queryV2Edge1ZeroOffsetOob ∧
@@ -259,10 +259,11 @@ theorem conservative_edge1_zero_offset_oob_separation :
       queryV2Edge1ZeroOffsetOob
       (.returned ⟨.ptr ⟨some 2, 8, .isize⟩, callerMemEdge1⟩) ∧
     (∀ ms, ¬ RefReachesOutcomeV2 (encodeProg progV2Edge1ZeroOffsetOob)
-      queryV2Edge1ZeroOffsetOob ms .ub) := by
+      queryV2Edge1ZeroOffsetOob ms .blocked) := by
   let ⟨h_f1, _, _, _, h_nwf1⟩ :=
     fault_and_exclusive_of_execFaultV2 (p := progV2Edge1ZeroOffsetOob)
-      (q := queryV2Edge1ZeroOffsetOob) (fuel := 2) (expected := .undefined) rfl
+      (q := queryV2Edge1ZeroOffsetOob) (fuel := 2) (expected := .unsupported)
+      rfl
   refine ⟨h_f1, h_nwf1, ?_⟩
   let rp := encodeProg progV2Edge1ZeroOffsetOob
   let alloc2 := @GetElem.getElem _ Nat _ _ _ callerMemEdge1.allocations 0
@@ -448,7 +449,7 @@ theorem conservative_edge1_zero_offset_oob_separation :
     rfl
   let ⟨h_rwf, h_rbeh⟩ :=
     ref_ok_of_step_return h_init h_step0 rfl h_step1 rfl h_rval h_cm
-  exact ⟨h_rwf, h_rbeh, fun ms => (h_rwf ms).2.1⟩
+  exact ⟨h_rwf, h_rbeh, fun ms => (h_rwf ms).2.2⟩
 
 /-- Conservative Edge 2 separation witness: dereferencing a provenance-less
 null ZST pointer `*(0 as *const ())` faults with `.undefined` in `evalStepV2`,
@@ -1498,9 +1499,9 @@ provide two further conservative-edge separations). -/
 theorem not_biFaultEquivV2_encodeProg :
     ¬ BiFaultEquivV2Bundle encodeProg := by
   intro h_bi
-  let ⟨h_ub, _, _, _, h_no_rub⟩ := conservative_edge1_zero_offset_oob_separation
-  let ⟨ms, h_rub⟩ := (h_bi.ub_iff _ _).1 h_ub
-  exact h_no_rub ms h_rub
+  let ⟨h_f, _, _, _, h_no_rf⟩ := conservative_edge1_zero_offset_oob_separation
+  let ⟨ms, h_rf⟩ := (h_bi.unsupported_iff _ _).1 h_f
+  exact h_no_rf ms h_rf
 
 private theorem refTyLayoutFitsU64V2_tuple_array_head (elem : MirTy) (len : Nat)
     (rest : List MirTy) :

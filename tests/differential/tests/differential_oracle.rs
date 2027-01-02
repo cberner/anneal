@@ -500,6 +500,8 @@ mod const_generic_adt_probes;
 mod copied_elem_probes;
 #[path = "differential_oracle/drop_cleanup_abort_probes.rs"]
 mod drop_cleanup_abort_probes;
+#[path = "differential_oracle/empty_span_probes.rs"]
+mod empty_span_probes;
 #[path = "differential_oracle/enum_uninhabited_overaligned_probes.rs"]
 mod enum_uninhabited_overaligned_probes;
 #[path = "differential_oracle/ffi_abi_call_probes.rs"]

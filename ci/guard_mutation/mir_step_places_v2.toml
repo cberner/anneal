@@ -482,11 +482,11 @@ description = "evalPtrOffsetV2 rejects negative offset before byte 0 as UB rathe
 anchor = '''
               if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
                   !Nat.ble delta p.offsetBytes.toNat then
-                .error .undefined'''
+                .error (spanFaultV2 (some a) p.offsetBytes.toNat delta)'''
 replacement = '''
               if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
                   false then
-                .error .undefined'''
+                .error (spanFaultV2 (some a) p.offsetBytes.toNat delta)'''
 fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_step_v2_ptr_offset_neg_underflow"
 sanity_module = "StepPlacesSanity"
@@ -500,11 +500,11 @@ description = "evalPtrOffsetV2 rejects negative offset starting past end of allo
 anchor = '''
               if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
                   !Nat.ble delta p.offsetBytes.toNat then
-                .error .undefined'''
+                .error (spanFaultV2 (some a) p.offsetBytes.toNat delta)'''
 replacement = '''
               if !a.live || false ||
                   !Nat.ble delta p.offsetBytes.toNat then
-                .error .undefined'''
+                .error (spanFaultV2 (some a) p.offsetBytes.toNat delta)'''
 fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_step_v2_ptr_offset_neg_start_oob"
 sanity_module = "StepPlacesSanity"
@@ -536,11 +536,11 @@ description = "evalPtrOffsetV2 rejects negative offset on dead allocation as UB"
 anchor = '''
               if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
                   !Nat.ble delta p.offsetBytes.toNat then
-                .error .undefined'''
+                .error (spanFaultV2 (some a) p.offsetBytes.toNat delta)'''
 replacement = '''
               if false || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
                   !Nat.ble delta p.offsetBytes.toNat then
-                .error .undefined'''
+                .error (spanFaultV2 (some a) p.offsetBytes.toNat delta)'''
 fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_step_v2_ptr_offset_neg_dead_alloc"
 sanity_module = "StepPlacesSanity"

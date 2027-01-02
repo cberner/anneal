@@ -236,11 +236,11 @@ allocation. -/
     (ty : MirTy) (lay : LayoutData) (aid : AllocId) (off : Nat) :
     Except FaultKind Unit :=
   match look m aid with
-  | none => .error .undefined
+  | none => .error (spanFaultV2 none off lay.size)
   | some a =>
     if !a.live || !isInBounds a off lay.size ||
         !isAligned a off lay.alignLog2 then
-      .error .undefined
+      .error (spanFaultV2 (some a) off lay.size)
     else if Mutability.beq mu .mut && Nat.blt 0 lay.size &&
         !Mutability.beq a.mutability .mut then
       .error .undefined

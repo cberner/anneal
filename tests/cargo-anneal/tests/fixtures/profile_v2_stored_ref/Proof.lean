@@ -213,7 +213,7 @@ private theorem set_ok (q : Query) (h : ValidEntryArgsV2 Captured.body_0 q) :
           byteRef (.useRetag (.copy ⟨2, []⟩)) Captured.body_0.vtables =
           .ok (.ptr (ptr id off), locals (.immediate none), m₀) := by
         change (if !(refsValidInMem m₀ byteRef (.ptr (ptr id off))) then
-          Except.error FaultKind.undefined
+          Except.error _
           else .ok (Val.ptr (ptr id off), locals (.immediate none), m₀)) = _
         rw [refsValidInMem_of_refValid hByte]; rfl
       exact evalStepV2_assign_local (body := Captured.body_0) rfl rfl rfl rfl
@@ -232,7 +232,7 @@ private theorem set_ok (q : Query) (h : ValidEntryArgsV2 Captured.body_0 q) :
           byteRef (.useRetag (.move ⟨3, []⟩)) Captured.body_0.vtables =
           .ok (.ptr (ptr id off), locals (.immediate none), m₀) := by
         change (if !(refsValidInMem m₀ byteRef (.ptr (ptr id off))) then
-          Except.error FaultKind.undefined
+          Except.error _
           else .ok (Val.ptr (ptr id off), locals (.immediate none), m₀)) = _
         rw [refsValidInMem_of_refValid hByte]; rfl
       rw [move]

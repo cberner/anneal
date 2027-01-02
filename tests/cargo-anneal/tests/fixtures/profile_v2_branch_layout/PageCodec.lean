@@ -342,7 +342,7 @@ private theorem unwrap {b : Body} {m : MemoryState} {l : AdtEnumLayout}
   dsimp only [execCoreContractOpOutcome]
   rw [shape, data]
   change (if (!checkValV2 (scalarResult .i32 n) (.int .i32 false) ||
-    !true) = true then CoreCallOutcome.fault .undefined
+    !true) = true then CoreCallOutcome.fault _
     else .ok (scalarResult .i32 n) m) = _
   rw [scalar_ok]
   rfl

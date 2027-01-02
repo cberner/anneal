@@ -36,7 +36,8 @@ use crate::{
         UnwindAction,
     },
     memory::{
-        MemoryState, layout_of_ty, refs_stay_in_caller_mem, refs_valid_in_mem, values_disjoint,
+        Held, MemoryState, layout_of_ty, refs_stay_in_caller_mem, refs_valid_in_mem,
+        values_disjoint,
     },
     ops::eval_bin_op,
     value::{FaultDetail, UbClass, Val},
@@ -645,11 +646,17 @@ impl MachineState {
                 "returning a pointer into callee .rodata is unsupported",
             ));
         }
-        if let Err(class) = refs_stay_in_caller_mem(&self.caller_mem, ret_ty, &ret_val) {
-            return Err(FaultDetail::undefined_classified(
-                class,
-                "returned reference escapes callee stack frame",
-            ));
+        if !refs_stay_in_caller_mem(&self.caller_mem, ret_ty, &ret_val) {
+            const REASON: &str = "returned reference escapes callee stack frame";
+            // A reference to zero bytes of a dead local is valid in Rust
+            // (`returnFaultV2`).
+            let find = |aid| self.caller_mem.allocations.iter().find(|a| a.alloc_id == aid);
+            let held = Held::one(&self.mem, config.endian, ret_ty, &ret_val);
+            return Err(if held.has_stale_empty_ref_in(find) {
+                FaultDetail::unsupported(REASON)
+            } else {
+                FaultDetail::undefined_classified(UbClass::StackRefEscaped, REASON)
+            });
         }
         self.check_returned_refs_v2(ret_ty, &ret_val, config)?;
         let frame_allocs = self.frames[0]

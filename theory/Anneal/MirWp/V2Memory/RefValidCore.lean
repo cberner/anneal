@@ -349,11 +349,11 @@ variable [tp : TargetLayoutProfile]
           | .error k => .error k
       | some aid =>
         match findAllocation aid m.allocations with
-        | none => .error .undefined
+        | none => .error (spanFaultV2 none p.offsetBytes.toNat lay.size)
         | some a =>
           if !a.live || !isInBounds a p.offsetBytes.toNat lay.size ||
               !isAligned a p.offsetBytes.toNat lay.alignLog2 then
-            .error .undefined
+            .error (spanFaultV2 (some a) p.offsetBytes.toNat lay.size)
           else if Mutability.beq reqMut .mut && Nat.blt 0 lay.size &&
               !Mutability.beq a.mutability .mut then
             .error .undefined

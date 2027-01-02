@@ -42,12 +42,9 @@ pub(super) fn anti_bypass_gate_never_promotes_model_only_or_unclassified_witness
 
     // Every `ModelOnlyUnreplayed` `UbClass` carries a non-empty explanation.
     let model_only_classes = [
-        UbClass::ZeroOffsetDeadOrOobPtr,
         UbClass::ZstNullRawPtrDeref,
-        UbClass::ZstProvenanceDeadOrOob,
         UbClass::RefPointeeUninitOrInvalid,
         UbClass::MoveDeinitLocalRead,
-        UbClass::ZstStackRefEscape,
         UbClass::SymbolicAllocAlignment,
         UbClass::ConservativeOverlappingAssignCopy,
         UbClass::ZstOptionNonePayloadRead,
@@ -65,13 +62,11 @@ pub(super) fn anti_bypass_gate_never_promotes_model_only_or_unclassified_witness
 
     // `gate_witness_replay` MUST return `ModelOnlyUnreplayed` without invoking
     // the Miri runner when the witness is `ModelOnlyUnreplayed` or `None`.
-    let model_ce = synthetic_ce(
-        Some(WitnessClass::ModelOnlyUnreplayed),
-        Some("conservative zero-offset check"),
-    );
+    let model_ce =
+        synthetic_ce(Some(WitnessClass::ModelOnlyUnreplayed), Some("conservative null check"));
     assert_eq!(
         gate_witness_replay(&model_ce, || panic!("runner must not execute for model-only class")),
-        ReplayVerdict::ModelOnlyUnreplayed { note: "conservative zero-offset check".into() }
+        ReplayVerdict::ModelOnlyUnreplayed { note: "conservative null check".into() }
     );
 
     let none_ce = synthetic_ce(None, None);

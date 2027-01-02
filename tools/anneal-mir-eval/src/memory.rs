@@ -31,7 +31,7 @@ pub(crate) use self::{
         entry_args_disjoint, entry_ownership_ok, free_buffer, owned_buffer_valid, owned_valid,
         read_elems, values_disjoint,
     },
-    ref_holders::{args_fault, leaves_caller_safe, refs_fault},
+    ref_holders::{Held, args_fault, leaves_caller_safe, values_fault},
 };
 use self::{heap::buffer_span, ref_holders::iterator_slices_valid};
 use crate::{
@@ -709,9 +709,9 @@ impl MemoryState {
     /// Read `size` bytes from `place`, matching
     /// `Trusted.MirSemantics.readBytes`.
     ///
-    /// Resolves `place.alloc_id` first (faulting with `Undefined` if unknown),
-    /// then checks alignment even when `size == 0` (skipping liveness and
-    /// bounds at `size == 0`).
+    /// Resolves `place.alloc_id` first (faulting as [`span_fault`] says if
+    /// unknown), then checks alignment even when `size == 0` (skipping liveness
+    /// and bounds at `size == 0`).
     pub fn read_bytes(
         &self,
         place: MemPlace,
@@ -719,13 +719,11 @@ impl MemoryState {
         align_log2: u32,
     ) -> Result<Vec<AllocByte>, FaultDetail> {
         let Some(alloc) = self.find(place.alloc_id) else {
-            let class = if size == 0 {
-                UbClass::ZstProvenanceDeadOrOob
-            } else {
-                UbClass::DanglingOrUnknownAllocAccess
-            };
-            return Err(FaultDetail::undefined_classified(
-                class,
+            return Err(span_fault(
+                None,
+                place.offset,
+                size,
+                UbClass::DanglingOrUnknownAllocAccess,
                 "memory read from unknown allocation",
             ));
         };
@@ -775,13 +773,11 @@ impl MemoryState {
         align_log2: u32,
     ) -> Result<Option<(&mut Allocation, usize, usize)>, FaultDetail> {
         let Some(alloc) = self.find_mut(place.alloc_id) else {
-            let class = if size == 0 {
-                UbClass::ZstProvenanceDeadOrOob
-            } else {
-                UbClass::DanglingOrUnknownAllocAccess
-            };
-            return Err(FaultDetail::undefined_classified(
-                class,
+            return Err(span_fault(
+                None,
+                place.offset,
+                size,
+                UbClass::DanglingOrUnknownAllocAccess,
                 "memory write to unknown allocation",
             ));
         };
@@ -839,9 +835,9 @@ impl MemoryState {
     /// Overwrite `bytes` at `place`, matching
     /// `Trusted.MirSemantics.writeBytes`.
     ///
-    /// Resolves `place.alloc_id` first (faulting with `Undefined` if unknown),
-    /// then checks alignment even when `bytes.is_empty()` (skipping liveness,
-    /// bounds, and mutability at size 0).
+    /// Resolves `place.alloc_id` first (faulting as [`span_fault`] says if
+    /// unknown), then checks alignment even when `bytes.is_empty()` (skipping
+    /// liveness, bounds, and mutability at size 0).
     pub fn write_bytes(
         &mut self,
         place: MemPlace,
@@ -882,6 +878,31 @@ pub fn is_slice_all_init(bytes: &[AllocByte]) -> bool {
     bytes.iter().all(|b| matches!(b, AllocByte::Init { .. }))
 }
 
+/// Whether a pointer with provenance into `alloc`, which is `None` if no such
+/// allocation is known, leads to zero bytes at an offset where no live memory
+/// is (`isStaleEmptySpanV2`). Rust accepts such a pointer and the model does
+/// not.
+pub(crate) fn is_stale_empty_span(alloc: Option<&Allocation>, offset: u64, size: u64) -> bool {
+    size == 0 && !alloc.is_some_and(|a| a.live && MemoryState::is_in_bounds(a, offset, 0))
+}
+
+/// The fault of a pointer with provenance into `alloc` that a check rejects for
+/// the `size` bytes at `offset` (`spanFaultV2`). It is undefined behavior of
+/// class `class`, unless Rust accepts the pointer ([`is_stale_empty_span`]).
+pub(crate) fn span_fault(
+    alloc: Option<&Allocation>,
+    offset: u64,
+    size: u64,
+    class: UbClass,
+    reason: &str,
+) -> FaultDetail {
+    if is_stale_empty_span(alloc, offset, size) {
+        FaultDetail::unsupported(reason)
+    } else {
+        FaultDetail::undefined_classified(class, reason)
+    }
+}
+
 /// Checked Rust `pointer::add` in `mem`, matching
 /// `Trusted.MirSemantics.ptrAddInMem`.
 pub fn ptr_add_in_mem(
@@ -911,25 +932,21 @@ pub fn ptr_add_in_mem(
         }
         Some(aid) => {
             let Some(alloc) = mem.find(aid) else {
-                let class = if delta_u64 == 0 {
-                    UbClass::ZeroOffsetDeadOrOobPtr
-                } else {
-                    UbClass::PtrOffsetOverflowOrOob
-                };
-                return Err(FaultDetail::undefined_classified(
-                    class,
+                return Err(span_fault(
+                    None,
+                    ptr.offset_bytes,
+                    delta_u64,
+                    UbClass::PtrOffsetOverflowOrOob,
                     "pointer offset into unknown allocation",
                 ));
             };
             let end = u128::from(ptr.offset_bytes) + delta;
             if !alloc.live || end > alloc.bytes.len() as u128 {
-                let class = if delta_u64 == 0 {
-                    UbClass::ZeroOffsetDeadOrOobPtr
-                } else {
-                    UbClass::PtrOffsetOverflowOrOob
-                };
-                return Err(FaultDetail::undefined_classified(
-                    class,
+                return Err(span_fault(
+                    Some(alloc),
+                    ptr.offset_bytes,
+                    delta_u64,
+                    UbClass::PtrOffsetOverflowOrOob,
                     "pointer offset out of bounds or on dead allocation",
                 ));
             }
@@ -1029,24 +1046,20 @@ fn slice_ref_raw_check(
         }
         Some(aid) => {
             let Some(alloc) = mem.find(aid) else {
-                let class = if total_u64 == 0 {
-                    UbClass::ZstProvenanceDeadOrOob
-                } else {
-                    UbClass::InvalidReferenceProduced
-                };
-                return Err(FaultDetail::undefined_classified(
-                    class,
+                return Err(span_fault(
+                    None,
+                    ptr.offset_bytes,
+                    total_u64,
+                    UbClass::InvalidReferenceProduced,
                     "slice reference points to unknown allocation",
                 ));
             };
             if !alloc.live || !MemoryState::is_in_bounds(alloc, ptr.offset_bytes, total_u64) {
-                let class = if total_u64 == 0 {
-                    UbClass::ZstProvenanceDeadOrOob
-                } else {
-                    UbClass::InvalidReferenceProduced
-                };
-                return Err(FaultDetail::undefined_classified(
-                    class,
+                return Err(span_fault(
+                    Some(alloc),
+                    ptr.offset_bytes,
+                    total_u64,
+                    UbClass::InvalidReferenceProduced,
                     "slice reference is dangling or out of bounds",
                 ));
             }
@@ -1627,16 +1640,15 @@ impl<'a> RefCheck<'a> {
                 Ok(&[])
             };
         };
-        let dangling = if lay.size == 0 {
-            UbClass::ZstProvenanceDeadOrOob
-        } else {
-            UbClass::InvalidReferenceProduced
+        let dangling = |alloc, reason| {
+            let class = UbClass::InvalidReferenceProduced;
+            Err(span_fault(alloc, ptr.offset_bytes, lay.size, class, reason))
         };
         let Some(alloc) = self.mem.find(aid) else {
-            return invalid(dangling, "reference points to unknown allocation");
+            return dangling(None, "reference points to unknown allocation");
         };
         if !alloc.live || !MemoryState::is_in_bounds(alloc, ptr.offset_bytes, lay.size) {
-            return invalid(dangling, "reference is dangling or out of bounds");
+            return dangling(Some(alloc), "reference is dangling or out of bounds");
         }
         if !MemoryState::is_aligned(alloc, ptr.offset_bytes, lay.align_log2) {
             let class = if lay.align_log2 > alloc.align_log2 {
@@ -2017,7 +2029,7 @@ fn is_evaluator_limit(err: &FaultDetail) -> bool {
 ///
 /// Lean's `refsValidInMem` is `false` whenever `refValidInMem` returns an
 /// error, so the error here is the fault of the step that needs the value
-/// ([`refs_fault`]). Where that is the fault of the check of a reference
+/// ([`values_fault`]). Where that is the fault of the check of a reference
 /// itself, the step calls [`ref_or_refs_valid`] instead.
 pub fn refs_valid_in_mem(
     mem: &MemoryState,
@@ -2026,7 +2038,7 @@ pub fn refs_valid_in_mem(
     val: &Val,
 ) -> Result<(), FaultDetail> {
     check_refs(mem, endian, false, ty, val)
-        .map_err(|err| refs_fault(core::slice::from_ref(ty), err))
+        .map_err(|err| values_fault(Held::one(mem, endian, ty, val), err))
 }
 
 /// Like [`refs_valid_in_mem`], but a reference whose check follows stored
@@ -2038,21 +2050,31 @@ pub(crate) fn ref_or_refs_valid(
     ty: &Ty,
     val: &Val,
 ) -> Result<(), FaultDetail> {
+    let held = Held::one(mem, endian, ty, val);
     check_refs(mem, endian, false, ty, val).map_err(|err| match ty {
-        Ty::Ref { .. } if ref_holders::follows_stored_refs(ty) || !is_supported_v2_local_ty(ty) => {
+        Ty::Ref { .. }
+            if (ref_holders::follows_stored_refs(ty) || !is_supported_v2_local_ty(ty))
+                && !held.has_stale_empty_ref(mem) =>
+        {
             err
         }
-        _ => refs_fault(core::slice::from_ref(ty), err),
+        _ => values_fault(held, err),
     })
 }
 
-/// `err`, which says why a slice in the private state of an iterator of type
-/// `ty` is not valid or overlaps another one, with the kind of fault that a
-/// step has then (`Trusted.MirSemantics.iteratorFaultV2`).
-pub(crate) fn iterator_fault(ty: &Ty, err: FaultDetail) -> FaultDetail {
+/// `err`, which says why a slice in the private state `val` of an iterator of
+/// type `ty` is not valid or overlaps another one, with the kind of fault that
+/// a step has then (`Trusted.MirSemantics.iteratorFaultV2`).
+pub(crate) fn iterator_fault(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    ty: &Ty,
+    val: &Val,
+    err: FaultDetail,
+) -> FaultDetail {
     // Every model has the iterators over scalars.
     if is_slice_iterator_state(ty) && is_iterator_receiver_v2(ty) {
-        ref_holders::undefined(err)
+        values_fault(Held::one(mem, endian, ty, val), err)
     } else {
         FaultDetail::unsupported(err.reason)
     }
@@ -2116,7 +2138,7 @@ fn check_refs(
 /// `Trusted.MirSemantics.refsValidInMemList`. Every failure is undefined
 /// behavior, as at the entry of a program (`initStateV2`), except that a limit
 /// of the evaluator stays [`FaultKind::Unsupported`]. A step has its own fault
-/// for the types ([`refs_fault`], [`args_fault`]).
+/// for the values ([`values_fault`], [`args_fault`]).
 pub fn refs_valid_in_mem_list(
     mem: &MemoryState,
     endian: TargetEndian,
@@ -2317,52 +2339,25 @@ pub fn has_escaping_rodata_ptr(cm: &CallerMemory, mem: &MemoryState, ty: &Ty, va
     })
 }
 
-/// Check that every reference provenance `alloc_id` inside `(ty, val)` belongs
-/// to `cm`, matching `Trusted.MirSemantics.refsStayInCallerMem`.
-///
-/// Distinguishes non-ZST escaping stack references (`StackRefEscaped`) from
-/// zero-sized escaping stack references (`ZstStackRefEscape`, conservative).
-pub fn refs_stay_in_caller_mem(cm: &CallerMemory, ty: &Ty, val: &Val) -> Result<(), UbClass> {
+/// Whether every reference in `(ty, val)` has the provenance of an allocation
+/// of `cm`, matching `Trusted.MirSemantics.refsStayInCallerMem`.
+pub fn refs_stay_in_caller_mem(cm: &CallerMemory, ty: &Ty, val: &Val) -> bool {
     match (ty, val) {
-        (Ty::Ref { pointee, .. }, Val::SlicePtr { ptr, len }) => {
-            if let Some(aid) = ptr.alloc_id
-                && !cm.allocations.iter().any(|a| a.alloc_id == aid)
-            {
-                let elem_zero = matches!(pointee.as_ref(), Ty::Slice { elem } if layout_of_ty(elem, true).is_some_and(|l| l.size == 0));
-                if *len == 0 || elem_zero {
-                    return Err(UbClass::ZstStackRefEscape);
-                }
-                return Err(UbClass::StackRefEscaped);
-            }
-            Ok(())
-        }
-        (Ty::Ref { pointee, .. }, Val::Ptr(p) | Val::DynPtr { ptr: p, .. }) => {
-            if let Some(aid) = p.alloc_id
-                && !cm.allocations.iter().any(|a| a.alloc_id == aid)
-            {
-                if layout_of_ty(pointee, true).is_some_and(|l| l.size == 0) {
-                    return Err(UbClass::ZstStackRefEscape);
-                }
-                return Err(UbClass::StackRefEscaped);
-            }
-            Ok(())
+        (Ty::Ref { .. }, Val::SlicePtr { ptr, .. } | Val::Ptr(ptr) | Val::DynPtr { ptr, .. }) => {
+            ptr.alloc_id.is_none_or(|aid| cm.allocations.iter().any(|a| a.alloc_id == aid))
         }
         (Ty::Tuple { fields } | Ty::Struct(StructTy { fields, .. }), Val::Tuple(vals)) => {
-            for (t, v) in fields.iter().zip(vals.iter()) {
-                refs_stay_in_caller_mem(cm, t, v)?;
-            }
-            Ok(())
+            fields.iter().zip(vals).all(|(t, v)| refs_stay_in_caller_mem(cm, t, v))
         }
         (Ty::Array { elem, .. }, Val::Array(vals)) => {
-            vals.iter().try_for_each(|v| refs_stay_in_caller_mem(cm, elem, v))
+            vals.iter().all(|v| refs_stay_in_caller_mem(cm, elem, v))
         }
-        (Ty::AdtEnum(aty), Val::AdtVal { variant, payload }) => match aty.variants.get(*variant) {
-            Some(vty) => refs_stay_in_caller_mem(cm, vty, payload),
-            None => Ok(()),
-        },
+        (Ty::AdtEnum(aty), Val::AdtVal { variant, payload }) => {
+            aty.variants.get(*variant).is_none_or(|vty| refs_stay_in_caller_mem(cm, vty, payload))
+        }
         (Ty::Option { elem }, Val::OptionVal(Some(inner))) => {
             refs_stay_in_caller_mem(cm, elem, inner)
         }
-        _ => Ok(()),
+        _ => true,
     }
 }

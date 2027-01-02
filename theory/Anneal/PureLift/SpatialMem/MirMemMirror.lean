@@ -401,11 +401,16 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
   Nat.ble alignLog2 a.alignLog2 &&
     Nat.beq (Nat.mod offset (Nat.pow 2 alignLog2)) 0
 
+/-- Computable mirror of `Trusted.MirSemantics.spanFaultV2` for an unknown
+allocation. -/
+@[expose] def execUnknownSpanFault (size : Nat) : FaultKind :=
+  if Nat.beq size 0 then .unsupported else .undefined
+
 /-- Computable mirror of `Trusted.MirSemantics.readBytes`. -/
 @[expose] def execReadBytes (m : MemoryState) (place : MemPlace)
     (size alignLog2 : Nat) : Except FaultKind (List AllocByte) :=
   match execFindAllocation place.allocId m.allocations with
-  | none => .error .undefined
+  | none => .error (execUnknownSpanFault size)
   | some a =>
     if Nat.beq size 0 then
       if !execIsAligned a place.offset alignLog2 then
@@ -423,7 +428,7 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
     (alignLog2 : Nat) (bytes : List AllocByte) :
     Except FaultKind MemoryState :=
   match execFindAllocation place.allocId m.allocations with
-  | none => .error .undefined
+  | none => .error (execUnknownSpanFault bytes.length)
   | some a =>
     if Nat.beq bytes.length 0 then
       if !execIsAligned a place.offset alignLog2 then
@@ -889,11 +894,17 @@ theorem execDeallocateStack_eq (m : MemoryState) (place : MemPlace) :
           | (dsimp only
              rw [execReplaceAllocation_eq])
 
+/-- Agreement between `execUnknownSpanFault` and `spanFaultV2`. -/
+theorem execUnknownSpanFault_eq (offset size : Nat) :
+    execUnknownSpanFault size = spanFaultV2 none offset size := by
+  unfold execUnknownSpanFault spanFaultV2 isStaleEmptySpanV2
+  cases Nat.beq size 0 <;> rfl
+
 /-- Unconditional agreement between `execReadBytes` and `readBytes`. -/
 theorem execReadBytes_eq (m : MemoryState) (place : MemPlace) (size alignLog2 : Nat) :
     execReadBytes m place size alignLog2 = readBytes m place size alignLog2 := by
   unfold execReadBytes readBytes
-  rw [execFindAllocation_eq]
+  rw [execFindAllocation_eq, execUnknownSpanFault_eq place.offset size]
   cases findAllocation place.allocId m.allocations <;> rfl
 
 /-- Unconditional agreement between `execWriteBytes` and `writeBytes`. -/
@@ -901,7 +912,7 @@ theorem execWriteBytes_eq (m : MemoryState) (place : MemPlace)
     (alignLog2 : Nat) (bytes : List AllocByte) :
     execWriteBytes m place alignLog2 bytes = writeBytes m place alignLog2 bytes := by
   unfold execWriteBytes writeBytes
-  rw [execFindAllocation_eq]
+  rw [execFindAllocation_eq, execUnknownSpanFault_eq place.offset bytes.length]
   cases findAllocation place.allocId m.allocations with
   | none => rfl
   | some a =>

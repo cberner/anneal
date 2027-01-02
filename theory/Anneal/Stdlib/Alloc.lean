@@ -1100,7 +1100,10 @@ theorem allocCall_vecPush_inCap_ok {m m1 m2 : MemoryState} {elem : MirTy}
     (hNeBuf : bufAid ≠ id) (hNeSelf : selfAid ≠ id) :
     execAllocCoreCallOutcome m .vecPush
         [(.ref .mut (.vec elem), .ptr selfPtr), (elem, value)] .unit =
-      some (if !pushLoansOkV2 m elem selfPtr value then .fault .undefined else .ok .unit m2) ∧
+      some (if !pushLoansOkV2 m elem selfPtr value then
+        .fault (valuesFaultV2 [] m [.ref .mut (.vec elem), elem]
+          [.ptr selfPtr, value])
+      else .ok .unit m2) ∧
     m2.nextAllocId = m.nextAllocId ∧
     findAllocation id m2.allocations = findAllocation id m.allocations := by
   have hNotDst : (!MirTy.beq .unit .unit) = false := rfl
@@ -1129,7 +1132,10 @@ theorem allocCall_vecPush_inCap_ok {m m1 m2 : MemoryState} {elem : MirTy}
     rfl
   have hExec : execAllocCoreCallOutcome m .vecPush
       [(.ref .mut (.vec elem), .ptr selfPtr), (elem, value)] .unit =
-      some (if !pushLoansOkV2 m elem selfPtr value then .fault .undefined else .ok .unit m2) := by
+      some (if !pushLoansOkV2 m elem selfPtr value then
+        .fault (valuesFaultV2 [] m [.ref .mut (.vec elem), elem]
+          [.ptr selfPtr, value])
+      else .ok .unit m2) := by
     unfold execAllocCoreCallOutcome evalVecPushOutcome
     dsimp only
     rw [hNotDst, hNotVal, ite_false_of (fun hc => by cases hc)]
@@ -1173,7 +1179,10 @@ theorem allocCall_vecPush_panics_of_overflow {m : MemoryState} {elem : MirTy}
     (hGrowNone : vecGrowCap lay.size v.cap.toNat (v.len.toNat + 1) = none) :
     execAllocCoreCallOutcome m .vecPush
         [(.ref .mut (.vec elem), .ptr selfPtr), (elem, value)] .unit =
-      some (if !pushLoansOkV2 m elem selfPtr value then .fault .undefined else .panicked) := by
+      some (if !pushLoansOkV2 m elem selfPtr value then
+        .fault (valuesFaultV2 [] m [.ref .mut (.vec elem), elem]
+          [.ptr selfPtr, value])
+      else .panicked) := by
   have hNotDst : (!MirTy.beq .unit .unit) = false := rfl
   have hNotVal : (!pushElementMatchesV2 elem elem) = false := by
     rw [pushElementMatchesV2, mirTy_beq_refl elem]; rfl

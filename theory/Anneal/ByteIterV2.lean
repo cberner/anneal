@@ -1192,7 +1192,7 @@ theorem into_iter {m : MemoryState} {l : StructLayout} {c : Option Nat}
       !MirTy.beq (iterTy l c) (iterTy l c)) = true then
       CoreCallOutcome.fault .unsupported
     else if (!tryPayloadValidV2 m (iterTy l c) (iterVal p n c)) = true then
-      .fault (iteratorFaultV2 (iterTy l c))
+      .fault (iteratorFaultV2 m (iterTy l c) (iterVal p n c))
     else .ok (iterVal p n c) m) = _
   refine stepF ?_ (stepF ?_ rfl)
   · rw [hT.state, tyBeq]

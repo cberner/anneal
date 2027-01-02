@@ -1,0 +1,821 @@
+# Copyright 2027 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# Guard-mutation catalog for pointers to zero bytes that Rust accepts and the
+# model refuses (`Trusted.MirSemantics.spanFaultV2`).
+
+[[guards]]
+guard_id = "empty_spans_size"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "isStaleEmptySpanV2 is about zero bytes only"
+anchor = '''
+  Nat.beq size 0 &&
+    match a? with
+    | none => true
+    | some a => !a.live || !isInBounds a offset 0'''
+replacement = '''
+  true &&
+    match a? with
+    | none => true
+    | some a => !a.live || !isInBounds a offset 0'''
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_empty_span_fault"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "isStaleEmptySpanV2 holds in an unknown allocation"
+anchor = '''
+  Nat.beq size 0 &&
+    match a? with
+    | none => true
+    | some a => !a.live || !isInBounds a offset 0'''
+replacement = '''
+  Nat.beq size 0 &&
+    match a? with
+    | none => false
+    | some a => !a.live || !isInBounds a offset 0'''
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_empty_span_fault"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_live"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "isStaleEmptySpanV2 holds in a dead allocation"
+anchor = '''
+  Nat.beq size 0 &&
+    match a? with
+    | none => true
+    | some a => !a.live || !isInBounds a offset 0'''
+replacement = '''
+  Nat.beq size 0 &&
+    match a? with
+    | none => true
+    | some a => !isInBounds a offset 0'''
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_empty_span_fault"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "isStaleEmptySpanV2 holds past the end of an allocation"
+anchor = '''
+  Nat.beq size 0 &&
+    match a? with
+    | none => true
+    | some a => !a.live || !isInBounds a offset 0'''
+replacement = '''
+  Nat.beq size 0 &&
+    match a? with
+    | none => true
+    | some a => !a.live'''
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_empty_span_fault"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_read"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "a read of zero bytes of an unknown allocation has no verdict"
+anchor = "  | none => .error (spanFaultV2 none place.offset size)"
+replacement = "  | none => .error .undefined"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_empty_span_memory"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "a write of zero bytes to an unknown allocation has no verdict"
+anchor = "  | none => .error (spanFaultV2 none place.offset bytes.length)"
+replacement = "  | none => .error .undefined"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_empty_span_memory"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_add_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "ptrAddInMem has no verdict about a zero offset in an unknown allocation"
+anchor = "      | none => .error (spanFaultV2 none p.offsetBytes.toNat delta)"
+replacement = "      | none => .error .undefined"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_empty_span_memory"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_add"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "ptrAddInMem has no verdict about a zero offset in a dead allocation"
+anchor = "          .error (spanFaultV2 (some a) p.offsetBytes.toNat delta)"
+replacement = "          .error .undefined"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_empty_span_memory"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_sub_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "ptrSubInMem has no verdict about a zero offset back in an unknown allocation"
+anchor = "      | none => .error (spanFaultV2 none p.offsetBytes.toNat byteDelta)"
+replacement = "      | none => .error .undefined"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_empty_span_memory"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_sub"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "ptrSubInMem has no verdict about a zero offset back in a dead allocation"
+anchor = "          .error (spanFaultV2 (some a) p.offsetBytes.toNat byteDelta)"
+replacement = "          .error .undefined"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_empty_span_memory"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_slice_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "sliceRefRawCheck has no verdict about a slice of zero bytes in an unknown allocation"
+anchor = "      | none => .error (spanFaultV2 none p.offsetBytes.toNat totalBytes)"
+replacement = "      | none => .error .undefined"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_empty_span_memory"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_slice"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "sliceRefRawCheck has no verdict about a slice of zero bytes in a dead allocation"
+anchor = "          .error (spanFaultV2 (some a) p.offsetBytes.toNat totalBytes)"
+replacement = "          .error .undefined"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_empty_span_memory"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_tb_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "checkRefAllocTb has no verdict about zero bytes of an unknown allocation"
+anchor = "  | Option.none => .error (spanFaultV2 Option.none off size)"
+replacement = "  | Option.none => .error .undefined"
+fixture_module = "EmptySpanRefutations"
+theorem_name = "refute_empty_span_tb"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_tb"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "checkRefAllocTb has no verdict about zero bytes of a dead allocation"
+anchor = '''
+    if !a.live || !isInBounds a off size || !alignOk then
+      .error (spanFaultV2 (Option.some a) off size)'''
+replacement = '''
+    if !a.live || !isInBounds a off size || !alignOk then
+      .error .undefined'''
+fixture_module = "EmptySpanRefutations"
+theorem_name = "refute_empty_span_tb"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_pointer_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "ptrValidInMemFromV2 has no verdict about a pointee of zero bytes in an unknown allocation"
+anchor = '''
+        match findAllocation aid m.allocations with
+        | none => .error (spanFaultV2 none p.offsetBytes.toNat lay.size)
+        | some a =>'''
+replacement = '''
+        match findAllocation aid m.allocations with
+        | none => .error .undefined
+        | some a =>'''
+fixture_module = "EmptySpanRefutations"
+theorem_name = "refute_empty_span_refs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_pointer"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "ptrValidInMemFromV2 has no verdict about a pointee of zero bytes in a dead allocation"
+anchor = '''
+            .error (spanFaultV2 (some a) p.offsetBytes.toNat lay.size)
+          else if isMut'''
+replacement = '''
+            .error .undefined
+          else if isMut'''
+fixture_module = "EmptySpanRefutations"
+theorem_name = "refute_empty_span_refs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_ref_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem has no verdict about a pointee of zero bytes in an unknown allocation"
+anchor = "          | none => .error (spanFaultV2 none p.offsetBytes.toNat lay.size)"
+replacement = "          | none => .error .undefined"
+fixture_module = "EmptySpanRefutations"
+theorem_name = "refute_empty_span_refs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem has no verdict about a pointee of zero bytes in a dead allocation"
+anchor = "              .error (spanFaultV2 (some a) p.offsetBytes.toNat lay.size)"
+replacement = "              .error .undefined"
+fixture_module = "EmptySpanRefutations"
+theorem_name = "refute_empty_span_refs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_dyn_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem has no verdict about the data of a trait object in an unknown allocation"
+anchor = "      | none => .error (spanFaultV2 none p.offsetBytes.toNat 0)"
+replacement = "      | none => .error .undefined"
+fixture_module = "EmptySpanRefutations"
+theorem_name = "refute_empty_span_refs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_dyn"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem has no verdict about the data of a trait object in a dead allocation"
+anchor = "          .error (spanFaultV2 (some a) p.offsetBytes.toNat 0)"
+replacement = "          .error .undefined"
+fixture_module = "EmptySpanRefutations"
+theorem_name = "refute_empty_span_refs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_values"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "valuesFaultV2 has no verdict about values with a reference to zero bytes that Rust accepts"
+anchor = '''
+  if hasStaleEmptyRefV2 vtables m m.allocations tys vs then .unsupported
+  else refsFaultV2 tys'''
+replacement = '''
+  if false then .unsupported
+  else refsFaultV2 tys'''
+fixture_module = "EmptySpanRefutations"
+theorem_name = "refute_empty_span_values"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_args"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "argsFaultV2 has no verdict about arguments with a reference to zero bytes that Rust accepts"
+anchor = '''
+  if hasStaleEmptyRefV2 vtables m m.allocations tys vs then .unsupported
+  else
+    match tys with'''
+replacement = '''
+  if false then .unsupported
+  else
+    match tys with'''
+fixture_module = "EmptySpanRefutations"
+theorem_name = "refute_empty_span_values"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_ref_fault"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refFaultV2 has no verdict about a value with a reference to zero bytes that Rust accepts"
+anchor = '''
+  if hasStaleEmptyRefV2 vtables m m.allocations [ty] [v] then .unsupported else
+'''
+replacement = '''
+  if false then .unsupported else
+'''
+fixture_module = "EmptySpanRefutations"
+theorem_name = "refute_empty_span_values"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_iterator"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "iteratorFaultV2 has no verdict about an iterator over zero bytes that Rust accepts"
+anchor = "  if isScalarIteratorState ty then valuesFaultV2 [] m [ty] [v]"
+replacement = "  if isScalarIteratorState ty then .undefined"
+fixture_module = "EmptySpanRefutations"
+theorem_name = "refute_empty_span_values"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_payload"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "payloadFaultV2 knows the size of a trait object"
+anchor = "    refFaultV2 m ty v vtables"
+replacement = "    refFaultV2 m ty v"
+fixture_module = "EmptySpanRefutations"
+theorem_name = "refute_empty_span_values"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_return"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "returnFaultV2 has no verdict about a reference to zero bytes of a local"
+anchor = "  if hasStaleEmptyRefV2 vtables m cm.allocations [ty] [v] then .unsupported"
+replacement = "  if false then .unsupported"
+fixture_module = "EmptySpanRefutations"
+theorem_name = "refute_empty_span_values"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_return_values"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "returnFaultV2 has the fault of the values that are not valid"
+anchor = "  else valuesFaultV2 vtables m [ty] [v]"
+replacement = "  else .undefined"
+fixture_module = "EmptySpanRefutations"
+theorem_name = "refute_empty_span_values"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "evalPtrOffsetV2 has no verdict about a negative offset of zero bytes in a dead allocation"
+anchor = "                .error (spanFaultV2 (some a) p.offsetBytes.toNat delta)"
+replacement = "                .error .undefined"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_empty_span_read_place"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_element"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "sliceElemAddrV2 has no verdict about an element of zero bytes in a dead allocation"
+anchor = "                .error (spanFaultV2 (some a) elemOff elemLay.size)"
+replacement = "                .error .undefined"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_empty_span_read_place"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_read_place"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readDerefProjectedV2 has no verdict about a field of zero bytes in a dead allocation"
+anchor = '''
+                    !Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 tp.ptrBits) then
+                  .error (spanFaultV2 (some a) pv.offsetBytes.toNat ptLay.size)'''
+replacement = '''
+                    !Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 tp.ptrBits) then
+                  .error .undefined'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_empty_span_read_place"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_borrow"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "placeAddrV2 has no verdict about a place of zero bytes in a dead allocation"
+anchor = '''
+                    .error (spanFaultV2 (some a) p.offsetBytes.toNat ptLay.size)
+                  else
+'''
+replacement = '''
+                    .error .undefined
+                  else
+'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_empty_span_borrow"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_borrow_tb"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "placeAddrTb has no verdict about a place of zero bytes in a dead allocation"
+anchor = '''
+                      .error (spanFaultV2 (Option.some a) p.offsetBytes.toNat
+                        ptLay.size)'''
+replacement = "                      .error .undefined"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_empty_span_borrow"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_write_place"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "writePlaceDestV2 has no verdict about a place of zero bytes in a dead allocation"
+anchor = '''
+            .error (spanFaultV2 (some a) pv.offsetBytes.toNat ptLay.size)
+          else
+            match storeIndirectV2 mem leafTy ⟨aid, pv.offsetBytes.toNat + subOff⟩ val with'''
+replacement = '''
+            .error .undefined
+          else
+            match storeIndirectV2 mem leafTy ⟨aid, pv.offsetBytes.toNat + subOff⟩ val with'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_empty_span_write_place"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_done"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalTerminatorV2 has no verdict about the return of a reference to zero bytes of a local"
+anchor = "            .fault (returnFaultV2 body.vtables callerMem mem retTy retVal)"
+replacement = "            .fault .undefined"
+fixture_module = "EmptySpanRefutations"
+theorem_name = "refute_empty_span_return"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_returned"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalReturnToCallerV2 has no verdict about the return of a reference to zero bytes of a local"
+anchor = "            .fault (valuesFaultV2 body.vtables mem1 [retTy] [retVal])"
+replacement = "            .fault .undefined"
+fixture_module = "EmptySpanRefutations"
+theorem_name = "refute_empty_span_return"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_offset_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "evalPtrOffsetV2 has no verdict about a negative offset of zero bytes in no allocation"
+anchor = "            | none => .error (spanFaultV2 none p.offsetBytes.toNat delta)"
+replacement = "            | none => .error .undefined"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_empty_span_unknown_place"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_element_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "sliceElemAddrV2 has no verdict about an element of zero bytes in no allocation"
+anchor = "            | none => .error (spanFaultV2 none elemOff elemLay.size)"
+replacement = "            | none => .error .undefined"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_empty_span_unknown_place"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_read_place_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readDerefProjectedV2 has no verdict about a field of zero bytes in no allocation"
+anchor = "              | none => .error (spanFaultV2 none pv.offsetBytes.toNat ptLay.size)"
+replacement = "              | none => .error .undefined"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_empty_span_unknown_place"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_borrow_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "placeAddrV2 has no verdict about a place of zero bytes in no allocation"
+anchor = '''
+              | none => .error .unsupported
+              | some aid =>
+                match findAllocation aid mem.allocations with
+                | none => .error (spanFaultV2 none p.offsetBytes.toNat ptLay.size)'''
+replacement = '''
+              | none => .error .unsupported
+              | some aid =>
+                match findAllocation aid mem.allocations with
+                | none => .error .undefined'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_empty_span_unknown_borrow"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_borrow_tb_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "placeAddrTb has no verdict about a place of zero bytes in no allocation"
+anchor = "                    .error (spanFaultV2 Option.none p.offsetBytes.toNat ptLay.size)"
+replacement = "                    .error .undefined"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_empty_span_unknown_borrow"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_read_discriminant_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "readProjMemDiscriminantV2 has no verdict about an enum of zero bytes in no allocation"
+anchor = "                  | _, none => .error (spanFaultV2 none pv.offsetBytes.toNat ptLay.size)"
+replacement = "                  | _, none => .error .undefined"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_empty_span_unknown_borrow"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_read_discriminant"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "readProjMemDiscriminantV2 has no verdict about an enum of zero bytes in a dead allocation"
+anchor = '''
+                    if bad then
+                      .error (spanFaultV2 (some a) pv.offsetBytes.toNat ptLay.size)'''
+replacement = '''
+                    if bad then
+                      .error .undefined'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_empty_span_unknown_borrow"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_write_pointee_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "writePlaceDestV2 has no verdict about a pointee of zero bytes in no allocation"
+anchor = "        | none => .error (spanFaultV2 none pv.offsetBytes.toNat lay.size)"
+replacement = "        | none => .error .undefined"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_empty_span_write_dest"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_write_place_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "writePlaceDestV2 has no verdict about a place of zero bytes in no allocation"
+anchor = '''
+    | .derefProjected _pt ptLay leafTy subOff pv =>
+      match pv.allocId with
+      | none =>
+        if Nat.beq pv.offsetBytes.toNat 0 || Nat.blt 0 ptLay.size ||
+            !Nat.beq (Nat.mod pv.offsetBytes.toNat (Nat.pow 2 ptLay.alignLog2)) 0 then
+          .error .undefined
+        else
+          match encodeValV2 profileV2TargetEndian leafTy val with
+          | .error k => .error k
+          | .ok [] => .ok (locals, mem)
+          | .ok (_ :: _) => .error .unsupported
+      | some aid =>
+        match findAllocation aid mem.allocations with
+        | none => .error (spanFaultV2 none pv.offsetBytes.toNat ptLay.size)'''
+replacement = '''
+    | .derefProjected _pt ptLay leafTy subOff pv =>
+      match pv.allocId with
+      | none =>
+        if Nat.beq pv.offsetBytes.toNat 0 || Nat.blt 0 ptLay.size ||
+            !Nat.beq (Nat.mod pv.offsetBytes.toNat (Nat.pow 2 ptLay.alignLog2)) 0 then
+          .error .undefined
+        else
+          match encodeValV2 profileV2TargetEndian leafTy val with
+          | .error k => .error k
+          | .ok [] => .ok (locals, mem)
+          | .ok (_ :: _) => .error .unsupported
+      | some aid =>
+        match findAllocation aid mem.allocations with
+        | none => .error .undefined'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_empty_span_write_dest"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_write_packed_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "writePlaceDestV2 has no verdict about a packed field of zero bytes in no allocation"
+anchor = '''
+    | .derefProjectedAt _pt ptLay leafTy subOff alignLog2 pv =>
+      match pv.allocId with
+      | none =>
+        if Nat.beq pv.offsetBytes.toNat 0 || Nat.blt 0 ptLay.size ||
+            !Nat.beq (Nat.mod pv.offsetBytes.toNat (Nat.pow 2 ptLay.alignLog2)) 0 then
+          .error .undefined
+        else
+          match encodeValV2 profileV2TargetEndian leafTy val with
+          | .error k => .error k
+          | .ok [] => .ok (locals, mem)
+          | .ok (_ :: _) => .error .unsupported
+      | some aid =>
+        match findAllocation aid mem.allocations with
+        | none => .error (spanFaultV2 none pv.offsetBytes.toNat ptLay.size)'''
+replacement = '''
+    | .derefProjectedAt _pt ptLay leafTy subOff alignLog2 pv =>
+      match pv.allocId with
+      | none =>
+        if Nat.beq pv.offsetBytes.toNat 0 || Nat.blt 0 ptLay.size ||
+            !Nat.beq (Nat.mod pv.offsetBytes.toNat (Nat.pow 2 ptLay.alignLog2)) 0 then
+          .error .undefined
+        else
+          match encodeValV2 profileV2TargetEndian leafTy val with
+          | .error k => .error k
+          | .ok [] => .ok (locals, mem)
+          | .ok (_ :: _) => .error .unsupported
+      | some aid =>
+        match findAllocation aid mem.allocations with
+        | none => .error .undefined'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_empty_span_write_dest"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_write_packed"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "writePlaceDestV2 has no verdict about a packed field of zero bytes in a dead allocation"
+anchor = '''
+            .error (spanFaultV2 (some a) pv.offsetBytes.toNat ptLay.size)
+          else
+            match storeIndirectAtV2 mem leafTy
+'''
+replacement = '''
+            .error .undefined
+          else
+            match storeIndirectAtV2 mem leafTy
+'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_empty_span_write_dest"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_discriminant_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "evalSetDiscriminantV2 has no verdict about a place of zero bytes in no allocation"
+anchor = "                  | none => .error (spanFaultV2 none pv.offsetBytes.toNat ptLay.size)"
+replacement = "                  | none => .error .undefined"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_empty_span_set_discriminant"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_discriminant"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "evalSetDiscriminantV2 has no verdict about a place of zero bytes in a dead allocation"
+anchor = "                      .error (spanFaultV2 (some a) pv.offsetBytes.toNat ptLay.size)"
+replacement = "                      .error .undefined"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_empty_span_set_discriminant"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_discriminant_packed_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "evalSetDiscriminantV2 has no verdict about a packed field of zero bytes in no allocation"
+anchor = '''
+
+                | none => .error (spanFaultV2 none pv.offsetBytes.toNat ptLay.size)'''
+replacement = '''
+
+                | none => .error .undefined'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_empty_span_set_discriminant"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_discriminant_packed"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "evalSetDiscriminantV2 has no verdict about a packed field of zero bytes in a dead allocation"
+anchor = '''
+
+                    .error (spanFaultV2 (some a) pv.offsetBytes.toNat ptLay.size)'''
+replacement = '''
+
+                    .error .undefined'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_empty_span_set_discriminant"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_discriminant_tb_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "evalSetDiscriminantTb has no verdict about a place of zero bytes in no allocation"
+anchor = '''
+
+                    .error (spanFaultV2 Option.none pv.offsetBytes.toNat ptLay.size)'''
+replacement = '''
+
+                    .error .undefined'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_empty_span_set_discriminant"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_discriminant_tb"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "evalSetDiscriminantTb has no verdict about a place of zero bytes in a dead allocation"
+anchor = '''
+
+                      .error (spanFaultV2 (Option.some a) pv.offsetBytes.toNat
+                        ptLay.size)'''
+replacement = '''
+
+                      .error .undefined'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_empty_span_set_discriminant"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_discriminant_tb_packed_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "evalSetDiscriminantTb has no verdict about a packed field of zero bytes in no allocation"
+anchor = '''
+
+                  .error (spanFaultV2 Option.none pv.offsetBytes.toNat ptLay.size)'''
+replacement = '''
+
+                  .error .undefined'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_empty_span_set_discriminant"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "empty_spans_discriminant_tb_packed"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "evalSetDiscriminantTb has no verdict about a packed field of zero bytes in a dead allocation"
+anchor = '''
+
+                    .error (spanFaultV2 (Option.some a) pv.offsetBytes.toNat
+                      ptLay.size)'''
+replacement = '''
+
+                    .error .undefined'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_empty_span_set_discriminant"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false

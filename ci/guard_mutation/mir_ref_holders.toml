@@ -743,7 +743,7 @@ guard_id = "ref_holders_use_fault"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
 description = "a use of a reference to a holder is unsupported if only a stored reference is invalid"
-anchor = "            .error (refFaultV2 mem1 srcTy v)"
+anchor = "            .error (refFaultV2 mem1 srcTy v vtables)"
 replacement = "            .error .undefined"
 fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_use_retag_refs_fault"
@@ -755,7 +755,7 @@ guard_id = "ref_holders_use_fault_dyn"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
 description = "a use of a trait object without a vtable of the program is undefined behavior"
-anchor = "            .error (refFaultV2 mem1 srcTy v)"
+anchor = "            .error (refFaultV2 mem1 srcTy v vtables)"
 replacement = '''
             .error (payloadFaultV2 [] mem1 srcTy v
               (refsValidInMem mem1 srcTy v))'''
@@ -771,7 +771,7 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "a call that passes on a reference to a holder is unsupported if only a stored reference is invalid"
 anchor = '''
                           valueAccessSpansListWithVTables p.vtables mem1 paramTys argVals) then
-                    .fault (argsFaultV2 paramTys)'''
+                    .fault (argsFaultV2 p.vtables mem1 paramTys argVals)'''
 replacement = '''
                           valueAccessSpansListWithVTables p.vtables mem1 paramTys argVals) then
                     .fault .undefined'''

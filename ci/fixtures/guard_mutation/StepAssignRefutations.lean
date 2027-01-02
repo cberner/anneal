@@ -1750,4 +1750,79 @@ theorem refute_step_tb_place_mention_unreadable :
     mention flag (ptr 2) [.deref, .downcast 1, .field 0 u8] = .fault .unsupported :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Allocation 2, which is dead, has two bytes. -/
+private noncomputable def esMem : MemoryState :=
+  { allocations := [⟨2, 0, .mut, [.init 1 none, .init 1 none], false⟩]
+    nextAllocId := 3 }
+
+private noncomputable def esLocals : List LocalSlot :=
+  [.immediate none, .immediate (some (.ptr ⟨some 2, 0, .isize⟩))]
+
+private noncomputable def esFault {α : Type} : Except FaultKind α → Option FaultKind
+  | .ok _ => none
+  | .error k => some k
+
+/-- Guard `empty_spans_write_place`: a write to a place of zero bytes in a dead
+allocation has no verdict, because Rust accepts it. -/
+theorem refute_empty_span_write_place :
+    let write (elem : MirTy) (val : Val) :=
+      writePlaceV2 [.unit, .rawPtr .mut (.array elem 2)] esLocals esMem
+        ⟨1, [.deref, .constantIndex 1 2 false]⟩ elem val
+    esFault (write .unit .unit) = some .unsupported ∧
+    esFault (write (.int .i8 false) (.scalar ⟨.i8, false, 1⟩)) =
+      some .undefined :=
+  ⟨rfl, rfl⟩
+
+/-- Guards `empty_spans_write_*`: the same for a write through a pointer itself
+and to a packed field, also if no allocation has the identifier. -/
+theorem refute_empty_span_write_dest :
+    let u16 := MirTy.int .i16 false
+    let fault (dest : PtrVal → PlaceDestV2) (ty : MirTy) (val : Val) (aid : AllocId) :=
+      esFault (writePlaceDestV2 esLocals esMem (dest ⟨some aid, 0, .isize⟩) ty val)
+    let whole (pv : PtrVal) := PlaceDestV2.deref .unit ⟨0, 0⟩ pv
+    let field (size : Nat) (pv : PtrVal) :=
+      PlaceDestV2.derefProjected (.array .unit 2) ⟨size, 0⟩ .unit 0 pv
+    let packed (size : Nat) (pv : PtrVal) :=
+      PlaceDestV2.derefProjectedAt (.struct_ ⟨90, size, 0, [0]⟩ [.array u16 0])
+        ⟨size, 0⟩ (.array u16 0) 0 0 pv
+    fault whole .unit .unit 9 = some .unsupported ∧
+    fault (.deref (.int .i8 false) ⟨1, 0⟩) (.int .i8 false)
+      (.scalar ⟨.i8, false, 1⟩) 9 = some .undefined ∧
+    fault (field 0) .unit .unit 9 = some .unsupported ∧
+    fault (field 1) .unit .unit 9 = some .undefined ∧
+    fault (packed 0) (.array u16 0) (.array []) 9 = some .unsupported ∧
+    fault (packed 1) (.array u16 0) (.array []) 9 = some .undefined ∧
+    fault (packed 0) (.array u16 0) (.array []) 2 = some .unsupported ∧
+    fault (packed 1) (.array u16 0) (.array []) 2 = some .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `empty_spans_discriminant_*`: the same for `SetDiscriminant` of an
+enum without bytes in a place without bytes, in both machines. -/
+theorem refute_empty_span_set_discriminant :
+    let only (alignLog2 : Nat) : MirTy :=
+      .adtEnum ⟨91, 0, alignLog2, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+        [.struct_ ⟨92, 0, alignLog2, []⟩ []]
+    let tys (pointee : MirTy) : List MirTy := [.unit, .rawPtr .mut pointee]
+    let locals (aid : AllocId) : List LocalSlot :=
+      [.immediate none, .immediate (some (.ptr ⟨some aid, 0, .isize⟩))]
+    let st : StateTb :=
+      { frames := [], nextFrameId := 0, nextTag := 1, tbState := ⟨[], []⟩,
+        memTags := [], allocRootTags := [], mem := esMem }
+    let fault (pointee : MirTy) (rest : List ProjectionElem) (aid : AllocId) :=
+      (esFault (evalSetDiscriminantV2 (tys pointee) (locals aid) esMem
+        ⟨1, .deref :: rest⟩ 0),
+       esFault (evalSetDiscriminantTb (tys pointee) (locals aid) [.none, .none] st
+        ⟨1, .deref :: rest⟩ 0))
+    let array := fault (.array (only 0) 2) [.constantIndex 1 2 false]
+    let sized := fault (.struct_ ⟨93, 1, 0, [0, 0]⟩ [only 0, .int .i8 false])
+      [.field 0 (only 0)]
+    let packed := fault (.struct_ ⟨94, 0, 0, [0]⟩ [only 1]) [.field 0 (only 1)]
+    let sizedPacked := fault (.struct_ ⟨95, 1, 0, [0, 0]⟩ [only 1, .int .i8 false])
+      [.field 0 (only 1)]
+    [array 2, array 9, packed 2, packed 9] =
+      List.replicate 4 (some .unsupported, some .unsupported) ∧
+    [sized 2, sized 9, sizedPacked 2, sizedPacked 9] =
+      List.replicate 4 (some .undefined, some .undefined) :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

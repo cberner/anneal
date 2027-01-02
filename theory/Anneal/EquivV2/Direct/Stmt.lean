@@ -659,24 +659,25 @@ theorem write_both {dest : PlaceDestV2} (hM : Mems Own m m')
     exact ⟨g.1, g'.1, hM, rfl, fun _ => rfl⟩
   -- A store after a check of the allocation.
   have hSome : ∀ {a : AllocId} {c c' : Allocation → Bool}
+      {e e' : FaultKind} {f f' : Allocation → FaultKind}
       {r r' : Except FaultKind MemoryState},
       (∀ {m₂ m₂'}, r = .ok m₂ → r' = .ok m₂' → Both Own m m' m₂ m₂') →
       (match findAllocation a m.allocations with
-        | none => Except.error FaultKind.undefined
+        | none => Except.error e
         | some al =>
-          if c al = true then .error .undefined
+          if c al = true then .error (f al)
           else match r with
             | .ok m2 => .ok (ls, m2)
             | .error e => .error e) = .ok (ls₁, m₁) →
       (match findAllocation a m'.allocations with
-        | none => Except.error FaultKind.undefined
+        | none => Except.error e'
         | some al =>
-          if c' al = true then .error .undefined
+          if c' al = true then .error (f' al)
           else match r' with
             | .ok m2 => .ok (ls', m2)
             | .error e => .error e) = .ok (ls₁', m₁') →
       ls₁ = ls ∧ ls₁' = ls' ∧ Both Own m m' m₁ m₁' := by
-    intro a c c' r r' hB g g'
+    intro a c c' e e' f f' r r' hB g g'
     induction hA : findAllocation a m.allocations with
     | none => rw [hA] at g; injection g
     | some al =>

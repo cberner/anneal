@@ -250,11 +250,14 @@ theorem execSliceSubsliceOutcome_preserves_prov_and_bounds
                       else .error .undefined
                     | some aid =>
                       match findAllocation aid m.allocations with
-                      | none => .error .undefined
+                      | none =>
+                        .error (spanFaultV2 none p.offsetBytes.toNat
+                          (startOff * lay.size))
                       | some a =>
                         if !a.live || !Nat.ble (p.offsetBytes.toNat +
                             startOff * lay.size) a.bytes.length then
-                          .error .undefined
+                          .error (spanFaultV2 (some a) p.offsetBytes.toNat
+                            (startOff * lay.size))
                         else
                           .ok { p with
                             offsetBytes := UInt64.ofNat (p.offsetBytes.toNat +
@@ -269,11 +272,14 @@ theorem execSliceSubsliceOutcome_preserves_prov_and_bounds
                       else Except.error FaultKind.undefined
                     | some aid =>
                       match findAllocation aid m.allocations with
-                      | none => Except.error FaultKind.undefined
+                      | none =>
+                        Except.error (spanFaultV2 none p.offsetBytes.toNat
+                          (startOff * lay.size))
                       | some a =>
                         if !a.live || !Nat.ble (p.offsetBytes.toNat +
                             startOff * lay.size) a.bytes.length then
-                          Except.error FaultKind.undefined
+                          Except.error (spanFaultV2 (some a) p.offsetBytes.toNat
+                            (startOff * lay.size))
                         else
                           Except.ok { p with
                             offsetBytes := UInt64.ofNat (p.offsetBytes.toNat +

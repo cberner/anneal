@@ -2340,7 +2340,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
       if !(isRangeMapV2 dstTy || isChildMapV2 dstTy) || !MirTy.beq f closure then .fault .unsupported
       else
         let v := Val.tuple [range, env]
-        if !checkValV2 v dstTy || !tryPayloadValidV2 m dstTy v then .fault .undefined
+        if !checkValV2 v dstTy || !tryPayloadValidV2 m dstTy v then
+          .fault (valuesFaultV2 [] m [dstTy] [v])
         else .ok v m
     | [(_, _), (.fnDef _, _)], _ => makeKeyCursor m op args dstTy
     | [(.struct_ l [a, b], .tuple [s, t]), (f, .tuple [owner])],
@@ -2350,7 +2351,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
         .fault .unsupported
       else
         let v := Val.tuple [s, t, .tuple [owner]]
-        if !checkValV2 v dstTy || !tryPayloadValidV2 m dstTy v then .fault .undefined
+        if !checkValV2 v dstTy || !tryPayloadValidV2 m dstTy v then
+          .fault (valuesFaultV2 [] m [dstTy] [v])
         else .ok v m
     | [(it, .tuple [s, n]), (f, .tuple [])], .struct_ _ [dst, _, closure] =>
       match it with
@@ -2368,7 +2370,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
       else
         let v := Val.tuple [s, env]
         if !checkValV2 v dstTy || !tryPayloadValidV2 m dstTy v then
-          .fault .undefined
+          .fault (valuesFaultV2 [] m [dstTy] [v])
         else .ok v m
     | _, _ => .fault .unsupported
   -- "TakeWhile::new(self, predicate)" at rust-lang/rust
@@ -2383,7 +2385,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
       else
         let v := Val.tuple [a, b, .tuple []]
         if !checkValV2 v dstTy || !tryPayloadValidV2 m dstTy v then
-          .fault .undefined
+          .fault (valuesFaultV2 [] m [dstTy] [v])
         else .ok v m
     | _, _ => .fault .unsupported
   | .x86 op =>

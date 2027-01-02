@@ -168,7 +168,7 @@ fn overflow_pair_memory_and_counterexample_edges() {
     let cm = CallerMemory { allocations: vec![alloc1(&[7])] };
     let pv = |id| Val::Ptr(PtrVal { alloc_id: Some(id), offset_bytes: 0, width: IntWidth::Isize });
     let chk_esc = |id| refs_stay_in_caller_mem(&cm, &tup_ty, &Val::Tuple(vec![Val::u8(1), pv(id)]));
-    assert_eq!((chk_esc(99), chk_esc(1)), (Err(UbClass::StackRefEscaped), Ok(())));
+    assert_eq!((chk_esc(99), chk_esc(1)), (false, true));
 
     let stmts = vec![
         Statement::StorageLive { local: 1 },

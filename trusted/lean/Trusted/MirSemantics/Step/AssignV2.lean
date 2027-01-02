@@ -461,7 +461,7 @@ noncomputable def writePlaceDestV2 (locals : List LocalSlot)
           | .ok (_ :: _) => .error .unsupported
       | some aid =>
         match findAllocation aid mem.allocations with
-        | none => .error .undefined
+        | none => .error (spanFaultV2 none pv.offsetBytes.toNat lay.size)
         | some a =>
           if Nat.blt 0 lay.size &&
               (!a.live || !Mutability.beq a.mutability .mut) then
@@ -538,12 +538,12 @@ noncomputable def writePlaceDestV2 (locals : List LocalSlot)
           | .ok (_ :: _) => .error .unsupported
       | some aid =>
         match findAllocation aid mem.allocations with
-        | none => .error .undefined
+        | none => .error (spanFaultV2 none pv.offsetBytes.toNat ptLay.size)
         | some a =>
           if !a.live ||
               !isInBounds a pv.offsetBytes.toNat ptLay.size ||
               !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 then
-            .error .undefined
+            .error (spanFaultV2 (some a) pv.offsetBytes.toNat ptLay.size)
           else
             match storeIndirectV2 mem leafTy ⟨aid, pv.offsetBytes.toNat + subOff⟩ val with
             | .ok mem1 => .ok (locals, mem1)
@@ -561,12 +561,12 @@ noncomputable def writePlaceDestV2 (locals : List LocalSlot)
           | .ok (_ :: _) => .error .unsupported
       | some aid =>
         match findAllocation aid mem.allocations with
-        | none => .error .undefined
+        | none => .error (spanFaultV2 none pv.offsetBytes.toNat ptLay.size)
         | some a =>
           if !a.live ||
               !isInBounds a pv.offsetBytes.toNat ptLay.size ||
               !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 then
-            .error .undefined
+            .error (spanFaultV2 (some a) pv.offsetBytes.toNat ptLay.size)
           else
             match storeIndirectAtV2 mem leafTy
                 ⟨aid, pv.offsetBytes.toNat + subOff⟩ alignLog2 val with
@@ -1711,12 +1711,12 @@ noncomputable def evalSetDiscriminantV2 (bodyLocals : List MirTy)
                   | _ => .error .undefined
                 | some aid =>
                   match findAllocation aid mem.allocations with
-                  | none => .error .undefined
+                  | none => .error (spanFaultV2 none pv.offsetBytes.toNat ptLay.size)
                   | some a =>
                     if !a.live ||
                         !isInBounds a pv.offsetBytes.toNat ptLay.size ||
                         !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 then
-                      .error .undefined
+                      .error (spanFaultV2 (some a) pv.offsetBytes.toNat ptLay.size)
                     else
                       match execSetDiscrMemV2 mem aid (pv.offsetBytes.toNat + subOff)
                           leafLay.alignLog2 action variantIdx with
@@ -1732,12 +1732,12 @@ noncomputable def evalSetDiscriminantV2 (bodyLocals : List MirTy)
                 | _ => .error .undefined
               | some aid =>
                 match findAllocation aid mem.allocations with
-                | none => .error .undefined
+                | none => .error (spanFaultV2 none pv.offsetBytes.toNat ptLay.size)
                 | some a =>
                   if !a.live ||
                       !isInBounds a pv.offsetBytes.toNat ptLay.size ||
                       !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 then
-                    .error .undefined
+                    .error (spanFaultV2 (some a) pv.offsetBytes.toNat ptLay.size)
                   else
                     match execSetDiscrMemV2 mem aid (pv.offsetBytes.toNat + subOff)
                         alignLog2 action variantIdx with
@@ -2445,12 +2445,14 @@ noncomputable def evalSetDiscriminantTb (bodyLocals : List MirTy)
                   | _ => .error .undefined
                 | Option.some aid =>
                   match findAllocation aid st0.mem.allocations with
-                  | Option.none => .error .undefined
+                  | Option.none =>
+                    .error (spanFaultV2 Option.none pv.offsetBytes.toNat ptLay.size)
                   | Option.some a =>
                     if !a.live ||
                         !isInBounds a pv.offsetBytes.toNat ptLay.size ||
                         !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 then
-                      .error .undefined
+                      .error (spanFaultV2 (Option.some a) pv.offsetBytes.toNat
+                        ptLay.size)
                     else
                       match execSetDiscrMemTb st0 aid (pv.offsetBytes.toNat + subOff)
                           leafLay.alignLog2 dest.ptrTag action variantIdx with
@@ -2466,12 +2468,14 @@ noncomputable def evalSetDiscriminantTb (bodyLocals : List MirTy)
                 | _ => .error .undefined
               | Option.some aid =>
                 match findAllocation aid st0.mem.allocations with
-                | Option.none => .error .undefined
+                | Option.none =>
+                  .error (spanFaultV2 Option.none pv.offsetBytes.toNat ptLay.size)
                 | Option.some a =>
                   if !a.live ||
                       !isInBounds a pv.offsetBytes.toNat ptLay.size ||
                       !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 then
-                    .error .undefined
+                    .error (spanFaultV2 (Option.some a) pv.offsetBytes.toNat
+                      ptLay.size)
                   else
                     match execSetDiscrMemTb st0 aid (pv.offsetBytes.toNat + subOff)
                         alignLog2 dest.ptrTag action variantIdx with

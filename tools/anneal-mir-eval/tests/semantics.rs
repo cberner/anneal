@@ -2322,16 +2322,16 @@ fn zero_sized_memory_ops_check_allocation_and_alignment_only() {
         ],
     );
 
-    // `Trusted.MirSemantics.Memory` (`Memory.lean:215-289`) resolves
-    // `findAllocation` before the `size == 0` branch, so an unknown `alloc_id`
-    // faults `Undefined` even when `size == 0 && align_log2 == 0`.
+    // The model finds the allocation before it looks at the size, so it refuses
+    // an unknown `alloc_id` even for zero bytes. Rust does not, so there is no
+    // verdict (`spanFaultV2`).
     let missing = MemPlace { alloc_id: 99, offset: 0 };
-    assert_eq!(mem.read_bytes(missing, 0, 0).unwrap_err().kind, FaultKind::Undefined);
-    assert_eq!(mem.write_bytes(missing, 0, &[]).unwrap_err().kind, FaultKind::Undefined);
-    assert_eq!(mem.write_uninit(missing, 0, 0).unwrap_err().kind, FaultKind::Undefined);
-    assert_eq!(mem.read_bytes(missing, 0, 2).unwrap_err().kind, FaultKind::Undefined);
-    assert_eq!(mem.write_bytes(missing, 2, &[]).unwrap_err().kind, FaultKind::Undefined);
-    assert_eq!(mem.write_uninit(missing, 0, 2).unwrap_err().kind, FaultKind::Undefined);
+    assert_eq!(mem.read_bytes(missing, 0, 0).unwrap_err().kind, FaultKind::Unsupported);
+    assert_eq!(mem.write_bytes(missing, 0, &[]).unwrap_err().kind, FaultKind::Unsupported);
+    assert_eq!(mem.write_uninit(missing, 0, 0).unwrap_err().kind, FaultKind::Unsupported);
+    assert_eq!(mem.read_bytes(missing, 0, 2).unwrap_err().kind, FaultKind::Unsupported);
+    assert_eq!(mem.write_bytes(missing, 2, &[]).unwrap_err().kind, FaultKind::Unsupported);
+    assert_eq!(mem.write_uninit(missing, 0, 2).unwrap_err().kind, FaultKind::Unsupported);
 
     // Misaligned `size == 0` must fail on live, dead, under-aligned, and OOB
     // allocations across read_bytes, write_bytes, and write_uninit.
@@ -3602,8 +3602,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
         FaultKind::Unsupported,
     );
     // Zero-offset `PtrAdd(0)`: provenance-free ptr succeeds (`ptrAddInMem`),
-    // while a dead provenance-backed pointer faults conservative
-    // `ModelOnlyUnreplayed` (`ZeroOffsetDeadOrOobPtr`).
+    // while a dead provenance-backed pointer, which Rust accepts, is refused.
     let dangling = Val::Ptr(PtrVal { alloc_id: None, offset_bytes: 4, width: IntWidth::Isize });
     assert_returned(
         &eval_body_with_config(&ptr_arith_prog, 2, std::slice::from_ref(&dangling), 32, &cfg),
@@ -3619,14 +3618,10 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
         }],
     };
     let dead_ptr = Val::Ptr(PtrVal { alloc_id: Some(2), offset_bytes: 0, width: IntWidth::Isize });
-    match &eval_body_with_caller_mem(&ptr_arith_prog, 2, &[dead_ptr], dead_cm, 32, &cfg).outcome {
-        Outcome::Fault(f) => {
-            assert_eq!(f.kind, FaultKind::Undefined);
-            assert_eq!(f.ub_class, Some(UbClass::ZeroOffsetDeadOrOobPtr));
-            assert_eq!(f.witness_class(), Some(WitnessClass::ModelOnlyUnreplayed));
-        }
-        other => panic!("expected ZeroOffsetDeadOrOobPtr, got {other:?}"),
-    }
+    assert_fault(
+        &eval_body_with_caller_mem(&ptr_arith_prog, 2, &[dead_ptr], dead_cm, 32, &cfg),
+        FaultKind::Unsupported,
+    );
 
     // 5. `Ref` stack promotion + escaping stack reference (`StackRefEscaped`),
     //    `&mut` from `&` refusal (`Unsupported`), `OverlappingMutRefsReturned`,

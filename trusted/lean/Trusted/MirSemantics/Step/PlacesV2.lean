@@ -71,9 +71,9 @@ accepted. Otherwise the range is `[offset, offset + size)` for `size >= 0`, or
 allocation. The non-negative case reuses `ptrAddInMem`. The negative case
 checks `delta < 2^63`, provenance, liveness, `offset <= len`, and
 `delta <= offset`. Both `isize` and `usize` counts (`IntWidth.isize`) are
-accepted. Conservative divergences: a zero offset still requires a live
-allocation, and a negative count with a zero-sized pointee and no provenance
-is `.undefined`. -/
+accepted. A zero offset from a pointer with provenance still requires a live
+allocation, as in `ptrAddInMem`. Conservative divergence: a negative count with
+a zero-sized pointee and no provenance is `.undefined`. -/
 noncomputable def evalPtrOffsetV2 (mem : MemoryState) (elemSize : Nat)
     (p : PtrVal) (countVal : Val) : Except FaultKind Val :=
   match countVal with
@@ -96,11 +96,11 @@ noncomputable def evalPtrOffsetV2 (mem : MemoryState) (elemSize : Nat)
           | none => .error .undefined
           | some aid =>
             match findAllocation aid mem.allocations with
-            | none => .error .undefined
+            | none => .error (spanFaultV2 none p.offsetBytes.toNat delta)
             | some a =>
               if !a.live || !Nat.ble p.offsetBytes.toNat a.bytes.length ||
                   !Nat.ble delta p.offsetBytes.toNat then
-                .error .undefined
+                .error (spanFaultV2 (some a) p.offsetBytes.toNat delta)
               else
                 .ok (.ptr { p with
                   offsetBytes := UInt64.ofNat (p.offsetBytes.toNat - delta) })
@@ -1202,13 +1202,13 @@ noncomputable def sliceElemAddrV2 (mem : MemoryState) (elem : MirTy)
           match p.allocId with
           | none => .error .unsupported
           | some aid =>
+            let elemOff := p.offsetBytes.toNat + idx * elemLay.size
             match findAllocation aid mem.allocations with
-            | none => .error .undefined
+            | none => .error (spanFaultV2 none elemOff elemLay.size)
             | some a =>
-              let elemOff := p.offsetBytes.toNat + idx * elemLay.size
               if !a.live || !isInBounds a elemOff elemLay.size ||
                   !isAligned a elemOff elemLay.alignLog2 then
-                .error .undefined
+                .error (spanFaultV2 (some a) elemOff elemLay.size)
               else
                 .ok (leafTy, aid, elemOff + subOff)
   | _ => .error .unsupported
@@ -1317,14 +1317,14 @@ noncomputable def readDerefProjectedV2 (locals : List LocalSlot)
             | .ok (leafTy, off) =>
               match layoutOfTyV2 leafTy, findAllocation aid mem.allocations with
               | none, _ => .error .unsupported
-              | _, none => .error .undefined
+              | _, none => .error (spanFaultV2 none pv.offsetBytes.toNat ptLay.size)
               | some leafLay, some a =>
                 if !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 ||
                     (isRef && (!a.live ||
                       !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||
                     (!isRef && Nat.blt 0 leafLay.size && !a.live) ||
                     !Nat.blt off (Nat.pow 2 tp.ptrBits) then
-                  .error .undefined
+                  .error (spanFaultV2 (some a) pv.offsetBytes.toNat ptLay.size)
                 else
                   -- References already checked whole-pointee liveness and
                   -- bounds above; for raw pointers, non-zero projection
@@ -1370,13 +1370,13 @@ noncomputable def readDerefProjectedV2 (locals : List LocalSlot)
                 | .ok optVal => .ok (leafTy, optVal, locals, mem)
             | some aid =>
               match findAllocation aid mem.allocations with
-              | none => .error .undefined
+              | none => .error (spanFaultV2 none pv.offsetBytes.toNat ptLay.size)
               | some a =>
                 if !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 ||
                     (isRef && (!a.live || !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||
                     (!isRef && Nat.blt 0 leafLay.size && !a.live) ||
                     !Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 tp.ptrBits) then
-                  .error .undefined
+                  .error (spanFaultV2 (some a) pv.offsetBytes.toNat ptLay.size)
                 else
                   -- References already checked whole-pointee liveness and
                   -- bounds above; for raw pointers, non-zero projection

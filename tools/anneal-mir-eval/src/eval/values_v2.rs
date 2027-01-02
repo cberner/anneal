@@ -20,8 +20,8 @@ use super::{
 use crate::{
     ir::{CastKind, CoreCallOp, IntTy, IntWidth, Mutability, Ty},
     memory::{
-        MemoryState, TargetEndian, decode_uint, encode_uint, int_layout, layout_of_ty,
-        ref_or_refs_valid, refs_fault, refs_valid_in_mem,
+        Held, MemoryState, TargetEndian, decode_uint, encode_uint, int_layout, layout_of_ty,
+        ref_or_refs_valid, refs_valid_in_mem, values_fault,
     },
     ops::eval_int_to_int_cast,
     target::TargetLayout,
@@ -268,7 +268,7 @@ pub(super) fn exec_option_unwrap(
                     ref_or_refs_valid(mem, endian, inner, &vs[0])?;
                     if !check_val(&vs[0], inner, true) {
                         let err = FaultDetail::undefined("invalid Option payload in unwrap");
-                        return Err(refs_fault(core::slice::from_ref(inner), err));
+                        return Err(values_fault(Held::one(mem, endian, inner, &vs[0]), err));
                     }
                     check_payload(mem, endian, inner, &vs[0])?;
                     returned(vs[0].clone())

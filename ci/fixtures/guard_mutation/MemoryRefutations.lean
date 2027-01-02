@@ -250,11 +250,14 @@ theorem refute_mem_v2_slice_uninit :
   rfl
 
 /-- Guard `mem_v2_slice_missing_alloc`: `sliceRefRawCheck` rejects a pointer
-whose allocation does not exist, even for a zero-length slice. -/
+whose allocation does not exist, even for a zero-length slice. Rust accepts that
+one, so it is `.unsupported`. -/
 theorem refute_mem_v2_slice_missing_alloc :
+    sliceRefRawCheck MemoryState.empty false 1 0 ⟨some 1, 0, .isize⟩ 1 =
+      .error .undefined ∧
     sliceRefRawCheck MemoryState.empty false 1 0 ⟨some 1, 0, .isize⟩ 0 =
-      .error .undefined :=
-  rfl
+      .error .unsupported :=
+  ⟨rfl, rfl⟩
 
 /-- Anti-overreach canary: unlike `sliceFromRawPartsCheck`
 (`refute_mem_v2_slice_uninit`), `sliceRefRawCheck` accepts uninitialized
@@ -309,12 +312,12 @@ theorem refute_mem_uninit_zst_misaligned :
   rfl
 
 /-- Zero-size `readBytes` / `writeBytes` against a nonexistent allocation id
-faults with `.undefined`. -/
+faults with `.unsupported`, because Rust accepts it. -/
 theorem refute_mem_zst_missing_alloc :
     readBytes (singleAllocMem liveMut4Alloc) ⟨99, 0⟩ 0 0 =
-      .error .undefined ∧
+      .error .unsupported ∧
     writeBytes (singleAllocMem liveMut4Alloc) ⟨99, 0⟩ 0 [] =
-      .error .undefined :=
+      .error .unsupported :=
   ⟨rfl, rfl⟩
 
 /-- Anti-overreach positive canaries matching `rustc` `get_place_alloc` /
@@ -561,5 +564,59 @@ theorem refute_mem_tb_reaches :
     let reaches (ty : MirTy) := tyReachesTb isChar (.tuple [.bool, ty])
     reaches (.rawPtr .mut .char) = true ∧ reaches (.rawPtr .mut .bool) = false :=
   ⟨rfl, rfl⟩
+
+/-- Allocation 1 is live, and allocation 2 is dead. Both have two bytes. -/
+private noncomputable def esMem : MemoryState :=
+  let two (aid : AllocId) (live : Bool) : Allocation := {
+    allocId := aid
+    alignLog2 := 0
+    mutability := .mut
+    bytes := [.init 1 none, .init 1 none]
+    live := live
+  }
+  { allocations := [two 1 true, two 2 false], nextAllocId := 10 }
+
+private noncomputable def esPtr (aid : AllocId) (off : UInt64 := 0) : PtrVal :=
+  ⟨some aid, off, .isize⟩
+
+private noncomputable def esFault {α : Type} : Except FaultKind α → Option FaultKind
+  | .ok _ => none
+  | .error k => some k
+
+/-- Guards `empty_spans_size`, `empty_spans_unknown`, `empty_spans_live`, and
+`empty_spans_bounds`: only the span of zero bytes at a place without live memory
+has no verdict. -/
+theorem refute_empty_span_fault :
+    let fault (live : Bool) (off size : Nat) : FaultKind :=
+      spanFaultV2
+        (some ⟨1, 0, .mut, [.init 1 none, .init 1 none], live⟩) off size
+    spanFaultV2 none 0 0 = .unsupported ∧
+    spanFaultV2 none 0 1 = .undefined ∧
+    fault false 0 0 = .unsupported ∧
+    fault false 0 1 = .undefined ∧
+    fault true 3 0 = .unsupported ∧
+    fault true 3 1 = .undefined ∧
+    fault true 2 0 = .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `empty_spans_read`, `empty_spans_write`, `empty_spans_add_unknown`,
+`empty_spans_add`, `empty_spans_sub_unknown`, `empty_spans_sub`,
+`empty_spans_slice_unknown`, and `empty_spans_slice`: an access, an offset, and
+a slice of zero bytes have no verdict there. -/
+theorem refute_empty_span_memory :
+    esFault (readBytes esMem ⟨9, 0⟩ 0 0) = some .unsupported ∧
+    esFault (readBytes esMem ⟨9, 0⟩ 1 0) = some .undefined ∧
+    esFault (writeBytes esMem ⟨9, 0⟩ 0 []) = some .unsupported ∧
+    esFault (writeBytes esMem ⟨9, 0⟩ 0 [.uninit]) = some .undefined ∧
+    esFault (ptrAddInMem esMem 1 (esPtr 9) 0) = some .unsupported ∧
+    esFault (ptrAddInMem esMem 1 (esPtr 2) 0) = some .unsupported ∧
+    esFault (ptrAddInMem esMem 1 (esPtr 2) 1) = some .undefined ∧
+    esFault (ptrSubInMem esMem 1 (esPtr 9) 0) = some .unsupported ∧
+    esFault (ptrSubInMem esMem 1 (esPtr 1 5) 0) = some .unsupported ∧
+    esFault (ptrSubInMem esMem 1 (esPtr 1 5) 1) = some .undefined ∧
+    esFault (sliceRefRawCheck esMem false 1 0 (esPtr 9) 0) = some .unsupported ∧
+    esFault (sliceRefRawCheck esMem false 1 0 (esPtr 2) 0) = some .unsupported ∧
+    esFault (sliceRefRawCheck esMem false 1 0 (esPtr 2) 1) = some .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end GuardMutation

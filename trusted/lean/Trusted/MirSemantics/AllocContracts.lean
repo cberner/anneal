@@ -469,7 +469,8 @@ noncomputable def evalVecPushOutcome (m : MemoryState) (elem : MirTy)
   if !checkValV2 value elem then
     .fault .unsupported
   else if !pushLoansOkV2 m elem selfPtr value then
-    .fault .undefined
+    .fault (valuesFaultV2 [] m [.ref .mut (.vec elem), elem]
+      [.ptr selfPtr, value])
   else
     match readVecFromRef m true elem selfPtr, layoutOfTyV2 elem,
         encodeValV2 profileV2TargetEndian elem value with
@@ -1774,7 +1775,8 @@ noncomputable def evalByteCowMove (m : MemoryState) (op : CoreCallOp)
   -- library/core/src/convert/mod.rs:767-791.
   | .cowIdentity, (ty, v) =>
     if !isByteCow dstTy || !MirTy.beq ty dstTy then .fault .unsupported
-    else if !checkValV2 v ty || !tryPayloadValidV2 m ty v then .fault .undefined
+    else if !checkValV2 v ty || !tryPayloadValidV2 m ty v then
+      .fault (valuesFaultV2 [] m [ty] [v])
     else .ok v m
   | .cowFromVec, (.vec (.int .i8 false), v) =>
     if !isByteCow dstTy then .fault .unsupported
@@ -1911,7 +1913,8 @@ noncomputable def ringIterV2 (m : MemoryState) (ty : MirTy) (p : PtrVal)
       | .ok q =>
         let parts := Val.tuple [.slicePtr q (UInt64.ofNat first),
           .slicePtr v.ptr (UInt64.ofNat (n - first))]
-        if !tryPayloadValidV2 m dstTy parts then .fault .undefined
+        if !tryPayloadValidV2 m dstTy parts then
+          .fault (valuesFaultV2 [] m [dstTy] [parts])
         else .ok parts m
 
 /-- Copy the shorter section when a wrapped buffer grows. The

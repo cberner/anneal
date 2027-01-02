@@ -542,9 +542,9 @@ Returned references are also considered live for the aliasing rules (lines
 44-45 there). Popping the frame deallocates the callee's locals
 (`compiler/rustc_const_eval/src/interpret/stack.rs:442-453`, `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), so a reference into callee stack
-memory would dangle (`refsStayInCallerMem`). Conservative divergence: a
-reference to a zero-sized callee local never dangles in Rust, but Lean rejects
-it.
+memory would dangle (`refsStayInCallerMem`). A reference to a zero-sized callee
+local never dangles in Rust, but Lean rejects it with `.unsupported`
+(`returnFaultV2`).
 Heap buffers that the call created and did not free stay visible to the
 caller (`extractReturnMemoryV2`).
 
@@ -633,7 +633,7 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
                   valueAccessSpans mem retTy retVal
                  else
                   valueAccessSpansWithVTables body.vtables mem retTy retVal) then
-            .fault .undefined
+            .fault (returnFaultV2 body.vtables callerMem mem retTy retVal)
           else
             .done (.returned
               ⟨retVal, extractReturnMemoryV2 callerMem mem frame.locals⟩)
@@ -1054,7 +1054,7 @@ noncomputable def evalCallWithV2 (admitCallee : Program → Body → Bool)
                           valueAccessSpansList mem1 paramTys argVals
                          else
                           valueAccessSpansListWithVTables p.vtables mem1 paramTys argVals) then
-                    .fault (argsFaultV2 paramTys)
+                    .fault (argsFaultV2 p.vtables mem1 paramTys argVals)
                   else
                     let calleeFrame : FrameState := {
                       defId := callee
@@ -1241,7 +1241,7 @@ noncomputable def evalCallIndirectV2 (p : Program) (body : Body)
                                       valueAccessSpansList mem1 paramTys argVals
                                      else
                                       valueAccessSpansListWithVTables p.vtables mem1 paramTys argVals) then
-                                .fault (argsFaultV2 paramTys)
+                                .fault (argsFaultV2 p.vtables mem1 paramTys argVals)
                               else
                                 let calleeFrame : FrameState := {
                                   defId := callee
@@ -1332,7 +1332,7 @@ noncomputable def evalVtableCallV2 (p : Program) (body : Body) (frame : FrameSta
                   if !refsValidInMemListWithVTables p.vtables mem1 allArgTys allArgVals ||
                       !spansPairwiseDisjoint
                         (valueAccessSpansListWithVTables p.vtables mem1 allArgTys allArgVals) then
-                    .fault (argsFaultV2 allArgTys)
+                    .fault (argsFaultV2 p.vtables mem1 allArgTys allArgVals)
                   else
                     match getElem? p.vtables vtId with
                     | none => .fault .undefined
@@ -1381,7 +1381,8 @@ noncomputable def evalVtableCallV2 (p : Program) (body : Body) (frame : FrameSta
                                             valueAccessSpansList mem1 calleeParamTys calleeArgVals
                                            else
                                             valueAccessSpansListWithVTables p.vtables mem1 calleeParamTys calleeArgVals) then
-                                      .fault (argsFaultV2 calleeParamTys)
+                                      .fault (argsFaultV2 p.vtables mem1 calleeParamTys
+                                        calleeArgVals)
                                     else
                                       let calleeFrame : FrameState := {
                                         defId := entry.callee
@@ -1441,7 +1442,7 @@ noncomputable def enterCalleeV2 (frame : FrameState)
     .fault .unsupported
   else if !refsValidInMemList mem1 paramTys argVals ||
       !spansPairwiseDisjoint (refAccessSpansList paramTys argVals) then
-    .fault (argsFaultV2 paramTys)
+    .fault (argsFaultV2 [] mem1 paramTys argVals)
   else
     let calleeFrame : FrameState := {
       defId := callee
@@ -1693,7 +1694,8 @@ noncomputable def prepareOptionMapV2 (via : CallVia) (body cb : Body) (frame : F
         | .optionNoneOr =>
           match values with
           | [(ty, v), (env, f)] =>
-            if !refsValidInMem m ty v || !refsValidInMem m env f then .error .undefined
+            if !refsValidInMem m ty v || !refsValidInMem m env f then
+              .error (valuesFaultV2 [] m [ty, env] [v, f])
             else selectNoneOrV2 cb dstTy values
           | _ => .error .unsupported
         | .optionMap =>
@@ -1701,7 +1703,8 @@ noncomputable def prepareOptionMapV2 (via : CallVia) (body cb : Body) (frame : F
           | [_, (env, v)] =>
             if (optionMapStructTb dstTy).isSome then selectRecordMapV2 cb dstTy values
             else if !isLeaseMapper env then selectIndexMapV2 cb dstTy values
-            else if !refsValidInMem m env v then .error .undefined
+            else if !refsValidInMem m env v then
+              .error (valuesFaultV2 [] m [env] [v])
             else selectLeaseMap cb dstTy values
           | _ => .error .unsupported
         | .boolThen => selectBoolThenV2 cb dstTy values
@@ -1714,7 +1717,8 @@ noncomputable def prepareOptionMapV2 (via : CallVia) (body cb : Body) (frame : F
         let live := match via, values with
           | .boolThen, [_, (env, v)] => refsValidInMem m env v
           | _, _ => true
-        if !live then .error .undefined
+        if !live then
+          .error (valuesFaultV2 [] m (argTypes values) (argValues values))
         else
           match writePlaceV2 body.locals locals m dst dstTy d with
           | .error k => .error k
@@ -1976,7 +1980,7 @@ noncomputable def startExtendV2 (program : Program) (unwind : UnwindAction)
           let tys := [MirTy.ref .mut (.vec elem), MirTy.ref mu env]
           if !refsValidInMemList m1 tys [.ptr p, ref] ||
               !spansPairwiseDisjoint (valueAccessSpansList m1 tys [.ptr p, ref]) then
-            .fault .undefined
+            .fault (valuesFaultV2 [] m1 tys [.ptr p, ref])
           else match evalVecReserveOutcome m1 elem p (UInt64.ofNat (hi.toNat - lo.toNat)) with
             | .ok .unit m2 =>
               advanceExtendV2 body { frame with locals := ls } m2 cm callee cb dst exit
@@ -2049,7 +2053,7 @@ noncomputable def startMapNextV2 (body : Body) (frame : FrameState)
             | .tuple [s, .tuple []] =>
               if !refsValidInMem mem ty v || !spansPairwiseDisjoint
                   (valueAccessSpansList mem [.ref .mut ty, ty] [.ptr p, v]) then
-                .error .undefined
+                .error (valuesFaultV2 [] mem [ty] [v])
               else match sliceIteratorTake mem e s 1 false with
                 | .error k => .error k
                 | .ok none => .ok (.optionVal none, v)
@@ -2137,7 +2141,7 @@ noncomputable def startChildChainV2 (p : Program) (body : Body) (frame : FrameSt
         | some .dead, _ => .fault .undefined
         | some _, some (e, empty) =>
           let advance (v : Val) : Except FaultKind (Val × Val) :=
-            if !tryPayloadValidV2 mem ty v then .error .undefined
+            if !tryPayloadValidV2 mem ty v then .error (valuesFaultV2 [] mem [ty] [v])
             else match childChainNextV2 mem e v with
               | .error k => .error k
               | .ok none => .ok (.optionVal none, v)
@@ -2316,7 +2320,8 @@ noncomputable def startEditV2 (ps : PanicStrategy) (via : CallVia)
     | .ok ([(src, v), (env, f)], ls, mem) =>
       if !editSignatureV2 via cb src env dstTy ||
           !Nat.beq ls.length body.locals.length then .fault .unsupported
-      else if !editArgsValidV2 mem (src, v) (env, f) then .fault .undefined
+      else if !editArgsValidV2 mem (src, v) (env, f) then
+        .fault (valuesFaultV2 [] mem [src, env] [v, f])
       else match getElem? ls dst.localId with
         | none => .fault .unsupported
         | some .dead => .fault .undefined
@@ -2614,7 +2619,8 @@ noncomputable def startSliceFoldV2 (p : Program) (unwind : UnwindAction)
       | none => .fault .unsupported
       | some .dead => .fault .undefined
       | some _ =>
-        if !checkValV2 v ty || !refsValidInMem m ty v then .fault .undefined
+        if !checkValV2 v ty || !refsValidInMem m ty v then
+          .fault (valuesFaultV2 [] m [ty] [v])
         else
           let caller := { frame with locals := locals }
           match via, ty, v with
@@ -2649,12 +2655,12 @@ must be live.
 - `.refPartialEq negate`: there are two arguments, and the callee returns
   `bool`, as does `dst`. Entering
   `core`'s forwarding function checks its two `&&A` arguments as any call
-  does (`refsValidInMemList` and `spansPairwiseDisjoint`, `.undefined`
-  otherwise); its body then reads `*self` and `*other`
-  (`derefSharedRefArgsV2`) and calls the callee with them
-  (`enterCalleeV2`). `evalReturnToCallerV2` negates the result when
-  `negate` holds. The forwarding frame itself has no other effect, so it is
-  not materialized.
+  does (`refsValidInMemList` and `spansPairwiseDisjoint`, with the fault of
+  `valuesFaultV2` if either fails); its body then
+  reads `*self` and `*other` (`derefSharedRefArgsV2`) and calls the callee
+  with them (`enterCalleeV2`). `evalReturnToCallerV2` negates the result
+  when `negate` holds. The forwarding frame itself has no other effect, so
+  it is not materialized.
 - `.boxClone pointee`: the callee returns `pointee`, a sized owned data type
   (`isOwnedDataTyV2`), and `dst` is a `Box<pointee>`. `Box::clone`'s frame
   entry checks its `&Box<pointee>` argument as any call does; its body
@@ -2735,7 +2741,7 @@ noncomputable def evalCallViaV2 (p : Program) (body : Body) (frame : FrameState)
                     if !refsValidInMemList mem1 outerTys outerVals ||
                         !spansPairwiseDisjoint
                           (refAccessSpansList outerTys outerVals) then
-                      .fault (refsFaultV2 outerTys)
+                      .fault (valuesFaultV2 [] mem1 outerTys outerVals)
                     else
                       match derefSharedRefArgsV2 mem1 outerArgs with
                       | .error k => .fault k
@@ -2761,7 +2767,7 @@ noncomputable def evalCallViaV2 (p : Program) (body : Body) (frame : FrameState)
                     if !refsValidInMemList mem1 outerTys outerVals ||
                         !spansPairwiseDisjoint
                           (refAccessSpansList outerTys outerVals) then
-                      .fault (refsFaultV2 outerTys)
+                      .fault (valuesFaultV2 [] mem1 outerTys outerVals)
                     else
                       match outerArgs with
                       | [(.ref .shared (.box pt), .ptr selfPtr)] =>
@@ -3199,7 +3205,7 @@ noncomputable def evalReturnToCallerV2 (p : Program) (body : Body)
                   valueAccessSpans mem1 retTy retVal
                  else
                   valueAccessSpansWithVTables body.vtables mem1 retTy retVal) then
-            .fault .undefined
+            .fault (valuesFaultV2 body.vtables mem1 [retTy] [retVal])
           else
             match frame.retDst?, frame.retTarget? with
             | some dst, some t =>

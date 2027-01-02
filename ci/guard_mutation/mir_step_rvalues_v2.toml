@@ -551,10 +551,10 @@ anchor = '''
                 refsValidInMem mem1 srcTy v
                else
                 refsValidInMemWithVTables vtables mem1 srcTy v) then
-            .error (refFaultV2 mem1 srcTy v)'''
+            .error (refFaultV2 mem1 srcTy v vtables)'''
 replacement = '''
           if false then
-            .error (refFaultV2 mem1 srcTy v)'''
+            .error (refFaultV2 mem1 srcTy v vtables)'''
 fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_use_retag_invalid_ref"
 sanity_module = "StepRvaluesSanity"

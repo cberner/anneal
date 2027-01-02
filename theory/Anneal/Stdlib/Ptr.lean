@@ -203,11 +203,26 @@ theorem ptrAddInMem_overflow_err (m : MemoryState) {elemSize count : Nat}
   rw [nat_blt_false hGe]
   rfl
 
-/-- `ptrAddInMem` faults with `.undefined` when the pointer's provenance is
-missing from `m.allocations`. -/
+/-- A nonzero offset of a pointer with provenance has undefined behavior if
+`ptrAddInMem` rejects it. A zero offset has no verdict (`spanFaultV2`). -/
+theorem spanFaultV2_pos (a? : Option Allocation) (offset : Nat) {size : Nat}
+    (hPos : 0 < size) : spanFaultV2 a? offset size = .undefined := by
+  have hNe : Nat.beq size 0 = false := by
+    cases hEq : Nat.beq size 0 with
+    | false => rfl
+    | true =>
+      rw [Nat.eq_of_beq_eq_true hEq] at hPos
+      exact False.elim (Nat.lt_irrefl 0 hPos)
+  unfold spanFaultV2 isStaleEmptySpanV2
+  rw [hNe]
+  rfl
+
+/-- `ptrAddInMem` faults with `.undefined` when the offset is not zero and the
+pointer's provenance is missing from `m.allocations`. -/
 theorem ptrAddInMem_missing_alloc_err (m : MemoryState) (elemSize count : Nat)
     {aid : AllocId} (off : UInt64) (w : IntWidth)
-    (hMiss : findAllocation aid m.allocations = none) :
+    (hMiss : findAllocation aid m.allocations = none)
+    (hPos : 0 < count * elemSize) :
     ptrAddInMem m elemSize ⟨some aid, off, w⟩ count = .error .undefined := by
   unfold ptrAddInMem
   dsimp only
@@ -215,13 +230,16 @@ theorem ptrAddInMem_missing_alloc_err (m : MemoryState) (elemSize count : Nat)
   | false => rfl
   | true =>
     rw [hMiss]
+    dsimp only
+    rw [spanFaultV2_pos none off.toNat hPos]
     rfl
 
-/-- `ptrAddInMem` faults with `.undefined` when the allocation is dead. -/
+/-- `ptrAddInMem` faults with `.undefined` when the offset is not zero and the
+allocation is dead. -/
 theorem ptrAddInMem_dead_alloc_err (m : MemoryState) (elemSize count : Nat)
     {aid : AllocId} (off : UInt64) (w : IntWidth) {a : Allocation}
     (hFind : findAllocation aid m.allocations = some a)
-    (hDead : a.live = false) :
+    (hDead : a.live = false) (hPos : 0 < count * elemSize) :
     ptrAddInMem m elemSize ⟨some aid, off, w⟩ count = .error .undefined := by
   unfold ptrAddInMem
   dsimp only
@@ -230,15 +248,16 @@ theorem ptrAddInMem_dead_alloc_err (m : MemoryState) (elemSize count : Nat)
   | true =>
     rw [hFind]
     dsimp only
-    rw [hDead]
+    rw [hDead, spanFaultV2_pos (some a) off.toNat hPos]
     rfl
 
-/-- `ptrAddInMem` faults with `.undefined` when `offset + count * elemSize`
-exceeds the allocation's byte length. -/
+/-- `ptrAddInMem` faults with `.undefined` when the offset is not zero and
+`offset + count * elemSize` exceeds the allocation's byte length. -/
 theorem ptrAddInMem_oob_err (m : MemoryState) (elemSize count : Nat)
     {aid : AllocId} (off : UInt64) (w : IntWidth) {a : Allocation}
     (hFind : findAllocation aid m.allocations = some a)
-    (hOob : a.bytes.length < off.toNat + count * elemSize) :
+    (hOob : a.bytes.length < off.toNat + count * elemSize)
+    (hPos : 0 < count * elemSize) :
     ptrAddInMem m elemSize ⟨some aid, off, w⟩ count = .error .undefined := by
   unfold ptrAddInMem
   dsimp only
@@ -247,7 +266,7 @@ theorem ptrAddInMem_oob_err (m : MemoryState) (elemSize count : Nat)
   | true =>
     rw [hFind]
     dsimp only
-    rw [nat_ble_false hOob]
+    rw [nat_ble_false hOob, spanFaultV2_pos (some a) off.toNat hPos]
     cases a.live <;> rfl
 
 /-- `ptrAddInMem` succeeds with `specPtrAdd` for a live, in-bounds

@@ -140,7 +140,7 @@ private theorem array_owned (m : MemoryState) (id : Nat)
 
 -- Both shared pointer checks read back the entire new allocation.
 private theorem check_base {ty : MirTy} {v : Val} {lay : LayoutData}
-    {bytes : List AllocByte}
+    {bytes : List AllocByte} (fault : Option Allocation → FaultKind)
     (missing : findAllocation m.nextAllocId m.allocations = none)
     (len : bytes.length = lay.size) (field : Plain ty v bytes)
     (fields : tbArcFieldsValid (memory m lay bytes) ty v bytes = true)
@@ -149,10 +149,10 @@ private theorem check_base {ty : MirTy} {v : Val} {lay : LayoutData}
     let mem := memory m lay bytes
     let id := m.nextAllocId
     (match findAllocation id mem.allocations with
-    | none => Except.error FaultKind.undefined
+    | none => Except.error (fault none)
     | some a =>
       if !a.live || !isInBounds a 0 lay.size ||
-          !isAligned a 0 lay.alignLog2 then .error .undefined
+          !isAligned a 0 lay.alignLog2 then .error (fault (some a))
       else tbDecodeOwnedValid mem false [id] ty
         ((a.bytes.drop 0).take lay.size)) = .ok () := by
   dsimp only
@@ -175,7 +175,8 @@ theorem word_valid (missing : findAllocation m.nextAllocId m.allocations = none)
     (bound : n < 2 ^ 64) :
     refValidInMemTb (memory m ⟨8, 3⟩ (wordBytes n)) .shared usize
       (.ptr (pointer m.nextAllocId)) {} none [] = .ok () :=
-  check_base (lay := ⟨8, 3⟩) missing rfl (wordField bound) rfl rfl
+  check_base (lay := ⟨8, 3⟩) (fun _ => .undefined) missing rfl
+    (wordField bound) rfl rfl
 
 theorem array_valid
     (missing : findAllocation m.nextAllocId m.allocations = none)
@@ -183,7 +184,8 @@ theorem array_valid
     refValidInMemTb (memory m ⟨k, 0⟩ (storage bs)) .shared (.array byte k)
       (.ptr (pointer m.nextAllocId)) {} none [] = .ok () := by
   have size : (storage bs).length = k := (List.length_map _).trans len
-  exact check_base (lay := ⟨k * 1, 0⟩) missing
+  exact check_base (lay := ⟨k * 1, 0⟩)
+    (fun a => spanFaultV2 a 0 (k * 1)) missing
     (size.trans (Nat.mul_one k).symm) (arrayField len) rfl (array_owned _ _ len)
 
 variable {s : StateTb} {x : Heap} {tys : List MirTy} {i : Nat} {xs ys : Slots}

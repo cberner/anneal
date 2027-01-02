@@ -170,7 +170,7 @@ private theorem unpack {m : MemoryState} {xs : Bytes}
       [(ty_21, success xs)] arrTy = .ok (arrayVal xs) m := by
   change (if !checkValV2 (arrayVal xs) arrTy ||
       !refsValidInMem m arrTy (arrayVal xs)
-    then CoreCallOutcome.fault .undefined else .ok (arrayVal xs) m) = _
+    then CoreCallOutcome.fault _ else .ok (arrayVal xs) m) = _
   rw [ok, refs]
   rfl
 

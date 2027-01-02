@@ -20,7 +20,7 @@ use crate::{
     ir::{CoreCallOp, IntTy, IntWidth, Mutability, Ty},
     memory::{
         LayoutData, MemPlace, MemoryState, TargetEndian, decode_val, encode_val, layout_of_ty,
-        ptr_add_in_mem,
+        ptr_add_in_mem, span_fault,
     },
     target::TargetLayout,
     value::{
@@ -69,8 +69,7 @@ fn is_raw(ty: &Ty, mutability: Mutability, pointee: &Ty) -> bool {
 /// (`ptrSubInMem`).
 fn ptr_sub_in_mem(mem: &MemoryState, elem_size: u64, ptr: PtrVal, count: u64) -> Checked<PtrVal> {
     let delta = u128::from(count) * u128::from(elem_size);
-    let class =
-        if delta == 0 { UbClass::ZeroOffsetDeadOrOobPtr } else { UbClass::PtrOffsetOverflowOrOob };
+    let class = UbClass::PtrOffsetOverflowOrOob;
     let out = |reason| Err(FaultDetail::undefined_classified(class, reason));
     if delta >= u128::from(TargetLayout::current().isize_max_bytes()) {
         return out("pointer offset delta exceeds isize::MAX");
@@ -86,7 +85,13 @@ fn ptr_sub_in_mem(mem: &MemoryState, elem_size: u64, ptr: PtrVal, count: u64) ->
             {
                 Ok(PtrVal { offset_bytes: ptr.offset_bytes - delta as u64, ..ptr })
             }
-            _ => out("pointer offset out of bounds or on dead allocation"),
+            alloc => Err(span_fault(
+                alloc,
+                ptr.offset_bytes,
+                delta as u64,
+                class,
+                "pointer offset out of bounds or on dead allocation",
+            )),
         },
     }
 }

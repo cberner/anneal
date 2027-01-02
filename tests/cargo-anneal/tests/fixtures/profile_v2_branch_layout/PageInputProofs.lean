@@ -74,9 +74,9 @@ theorem supply (mode : Mutability) {xs : Bytes} (h : xs.length < isizeMaxBytes) 
       dsimp only
       rw [len, Nat.mul_one, small, found]
       change (if !a.live || !isInBounds a 0 xs.length || !isAligned a 0 0
-        then Except.error FaultKind.undefined
+        then Except.error _
         else if mode.beq .mut && Nat.blt 0 xs.length && !mode.beq .mut then
-          .error .undefined else .ok (some a)) = _
+          Except.error FaultKind.undefined else .ok (some a)) = _
       rw [endOk, isAligned_zero]
       cases mode with
       | shared => rfl

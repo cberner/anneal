@@ -22,8 +22,8 @@ use super::{
 use crate::{
     ir::{AdtTagEncoding, CoreCallOp, IntTy, IntWidth, Mutability, Ty},
     memory::{
-        MemoryState, TargetEndian, layout_of_ty, ref_or_refs_valid, refs_fault, refs_valid_in_mem,
-        values_disjoint,
+        Held, MemoryState, TargetEndian, layout_of_ty, ref_or_refs_valid, refs_valid_in_mem,
+        values_disjoint, values_fault,
     },
     value::{
         FaultDetail, PtrVal, Val, check_val, is_leaf_cursor, is_leaf_run,
@@ -318,7 +318,7 @@ pub(super) fn check_payload(
     Err(if disjoint(&stored_refs_as_raw(ty, false)) {
         FaultDetail::unsupported(err.reason)
     } else {
-        refs_fault(core::slice::from_ref(ty), err)
+        values_fault(Held::one(mem, endian, ty, val), err)
     })
 }
 

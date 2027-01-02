@@ -362,7 +362,7 @@ private theorem copy_key {tys : List MirTy} {ls : List LocalSlot}
   dsimp only
   rw [h]
   change (if !(refsValidInMem m borrowedTy v) then
-    (.error .undefined : RvResult)
+    (.error _ : RvResult)
     else .ok (v, ls, m)) = _
   rw [ok]
   rfl

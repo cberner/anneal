@@ -2398,11 +2398,11 @@ noncomputable def ptrValidInMemFromV2 (m : MemoryState) (isMut : Bool)
           | .error k => .error k
       | some aid =>
         match findAllocation aid m.allocations with
-        | none => .error .undefined
+        | none => .error (spanFaultV2 none p.offsetBytes.toNat lay.size)
         | some a =>
           if !a.live || !isInBounds a p.offsetBytes.toNat lay.size ||
               !isAligned a p.offsetBytes.toNat lay.alignLog2 then
-            .error .undefined
+            .error (spanFaultV2 (some a) p.offsetBytes.toNat lay.size)
           else if isMut && Nat.blt 0 lay.size &&
               !Mutability.beq a.mutability .mut then
             .error .undefined
@@ -3135,10 +3135,11 @@ enforce active-field initialization per element via `validateSliceElemsV2`.
 A pointer with no provenance is accepted only for a zero-sized pointee or
 zero-byte slice span at a non-null aligned address, such as
 `NonNull::dangling()`.
-The following approximations are intentional and conservative (`.undefined`
-where Rust is defined):
-- A pointer with provenance into a dead or out-of-bounds allocation is
-  rejected even for a zero-sized pointee.
+A pointer with provenance into a dead or out-of-bounds allocation is rejected
+even for zero bytes, which Rust accepts. So the fault is `.unsupported` then
+(`spanFaultV2`).
+The following approximation is intentional and conservative (`.undefined`
+where Rust may be defined):
 - The debated "point to a valid value" requirement is enforced. Because
   `ValidEntryArgsV2` assumes it of entry arguments, it also narrows the
   entry quantification (see `ValidEntryArgsV2`).
@@ -3230,10 +3231,10 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
       if Nat.beq p.offsetBytes.toNat 0 then .error .undefined else .ok ()
     | some aid =>
       match findAllocation aid m.allocations with
-      | none => .error .undefined
+      | none => .error (spanFaultV2 none p.offsetBytes.toNat 0)
       | some a =>
         if !a.live || !isInBounds a p.offsetBytes.toNat 0 then
-          .error .undefined
+          .error (spanFaultV2 (some a) p.offsetBytes.toNat 0)
         else
           .ok ()
   | .fmtFormatter, .ptr p =>
@@ -3388,11 +3389,11 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             | .error k => .error k
         | some aid =>
           match findAllocation aid m.allocations with
-          | none => .error .undefined
+          | none => .error (spanFaultV2 none p.offsetBytes.toNat lay.size)
           | some a =>
             if !a.live || !isInBounds a p.offsetBytes.toNat lay.size ||
                 !isAligned a p.offsetBytes.toNat lay.alignLog2 then
-              .error .undefined
+              .error (spanFaultV2 (some a) p.offsetBytes.toNat lay.size)
             else if Mutability.beq reqMut .mut && Nat.blt 0 lay.size &&
                 !Mutability.beq a.mutability .mut then
               .error .undefined
@@ -3730,55 +3731,6 @@ is not such a type: `refValidInMem` has its own arms for it, in which a stored
 reference that is not valid is undefined behavior. -/
 noncomputable def tyFollowsStoredRefsV2 (ty : MirTy) : Bool :=
   tyHasRefToHolderV2 ty && tyNeedsRefHolderV2 ty
-
-/-- The fault of a step whose values of the types `tys` are not all valid
-(`refsValidInMem`) or overlap. It is undefined behavior, unless the check of one
-of the types follows stored references (`tyFollowsStoredRefsV2`). Then the
-reason may be a stored reference that no step has used, and the step is
-unsupported. No function returns such a type (`bodyReturnsNestedRefV2`), so a
-return always has the first fault. -/
-noncomputable def refsFaultV2 (tys : List MirTy) : FaultKind :=
-  if tys.any tyFollowsStoredRefsV2 then .unsupported else .undefined
-
-/-- The fault of a call whose arguments, for parameters of the types `tys`, are
-not all valid or overlap. It is that of `refsFaultV2`, and unsupported also when
-a parameter is an `&&T` with a flat `T`: a caller may pass on a reference to a
-place that holds a dangling reference. An `&&[u8]` as the only parameter, which
-the concurrent model has too (`bodyHasNestedRefSignatureV2`), has the fault of a
-borrow. -/
-noncomputable def argsFaultV2 (tys : List MirTy) : FaultKind :=
-  match tys with
-  | [.ref .shared (.ref .shared (.slice (.int .i8 false)))] => .undefined
-  | _ => if tys.any tyHasRefToHolderV2 then .unsupported else .undefined
-
-/-- The fault of a step that finds the value `v` of type `ty` not valid
-(`refsValidInMem`). The type decides it (`refsFaultV2`), without a look at `v`
-or `m`, except for two kinds of references. If the check follows stored
-references, `refValidInMem` tells whether the reference itself is the reason.
-For a type that only Tree Borrows has (`isSupportedTbLocalTy`), there may be no
-check for the place that the reference points to. Then the model knows nothing
-about the reference, and the step is unsupported. `payloadFaultV2` is for a step
-that also asks whether the value overlaps itself. -/
-noncomputable def refFaultV2 (m : MemoryState) (ty : MirTy) (v : Val) :
-    FaultKind :=
-  match ty with
-  | .ref reqMut pt =>
-    if isSupportedV2LocalTy ty && !tyFollowsStoredRefsV2 ty then
-      .undefined
-    else
-      match refValidInMem m reqMut pt v with
-      | .error k => k
-      | .ok () => refsFaultV2 [ty]
-  | _ => refsFaultV2 [ty]
-
-/-- The fault of an operation that makes or takes an iterator with a private
-state of type `ty` when a slice in it is not valid or two slices overlap. For an
-iterator over scalars (`isScalarIteratorState`), that is undefined behavior in
-every model. For any other one there is no verdict. A program may have a slice
-of elements that no one has written, and Miri accepts an iterator over it as
-long as the program reads none of them. -/
-noncomputable def iteratorFaultV2 (ty : MirTy) : FaultKind :=
-  if isScalarIteratorState ty then .undefined else .unsupported
 
 mutual
   /-- Extract provenance-backed `(isMut, allocId, offset, byteSize)` access
@@ -4334,6 +4286,83 @@ noncomputable def valueAccessSpansListWithVTables (vtables : List VTableDesc)
       nestedOwnedRefDynSpansListV2 vtables m tys vs ++
       refAccessSpansListWithVTables vtables tys vs
 
+/-- Whether a value of `vs : tys` has a reference to zero bytes that only the
+model rejects (`isStaleEmptySpanV2`) with the allocations `allocs`. This looks
+at the references in the values and at those stored below them in `m`. -/
+noncomputable def hasStaleEmptyRefV2 (vtables : List VTableDesc)
+    (m : MemoryState) (allocs : List Allocation) (tys : List MirTy)
+    (vs : List Val) : Bool :=
+  (valueAccessSpansListWithVTables vtables m tys vs).any
+    fun (_, aid, offset, size) =>
+      isStaleEmptySpanV2 (findAllocation aid allocs) offset size
+
+/-- The fault of a step whose values of the types `tys` are not all valid
+(`refsValidInMem`) or overlap, as far as the types tell. It is undefined
+behavior, unless the check of one of the types follows stored references
+(`tyFollowsStoredRefsV2`). Then the reason may be a stored reference that no
+step has used, and the step is unsupported. No function returns such a type
+(`bodyReturnsNestedRefV2`), so a return always has the first fault. -/
+noncomputable def refsFaultV2 (tys : List MirTy) : FaultKind :=
+  if tys.any tyFollowsStoredRefsV2 then .unsupported else .undefined
+
+/-- The fault of a step that finds the values `vs : tys` not all valid or
+overlapping. It is that of `refsFaultV2`, and unsupported also if Rust accepts a
+reference to zero bytes that the model rejects (`hasStaleEmptyRefV2`). -/
+noncomputable def valuesFaultV2 (vtables : List VTableDesc) (m : MemoryState)
+    (tys : List MirTy) (vs : List Val) : FaultKind :=
+  if hasStaleEmptyRefV2 vtables m m.allocations tys vs then .unsupported
+  else refsFaultV2 tys
+
+/-- The fault of a call whose arguments `vs`, for parameters of the types `tys`,
+are not all valid or overlap. It is that of `refsFaultV2`, and unsupported also
+in two more cases. First, a parameter is an `&&T` with a flat `T`: a caller may
+pass on a reference to a place that holds a dangling reference. An `&&[u8]` as
+the only parameter, which the concurrent model has too
+(`bodyHasNestedRefSignatureV2`), has the fault of a borrow. Second, an argument
+has a reference to zero bytes that Rust accepts (`hasStaleEmptyRefV2`). -/
+noncomputable def argsFaultV2 (vtables : List VTableDesc) (m : MemoryState)
+    (tys : List MirTy) (vs : List Val) : FaultKind :=
+  if hasStaleEmptyRefV2 vtables m m.allocations tys vs then .unsupported
+  else
+    match tys with
+    | [.ref .shared (.ref .shared (.slice (.int .i8 false)))] => .undefined
+    | _ => if tys.any tyHasRefToHolderV2 then .unsupported else .undefined
+
+/-- The fault of a step that finds the value `v` of type `ty` not valid
+(`refsValidInMem`). The type decides it (`refsFaultV2`), without a look at `v`
+or `m`, except for some references. If the check follows stored
+references, `refValidInMem` tells whether the reference itself is the reason.
+For a type that only Tree Borrows has (`isSupportedTbLocalTy`), there may be no
+check for the place that the reference points to. Then the model knows nothing
+about the reference, and the step is unsupported. It is unsupported, too, if `v`
+has a reference to zero bytes that Rust accepts (`hasStaleEmptyRefV2`).
+`payloadFaultV2` is for a step that also asks whether the value overlaps
+itself. -/
+noncomputable def refFaultV2 (m : MemoryState) (ty : MirTy) (v : Val)
+    (vtables : List VTableDesc := []) : FaultKind :=
+  if hasStaleEmptyRefV2 vtables m m.allocations [ty] [v] then .unsupported else
+  match ty with
+  | .ref reqMut pt =>
+    if isSupportedV2LocalTy ty && !tyFollowsStoredRefsV2 ty then
+      .undefined
+    else
+      match refValidInMem m reqMut pt v with
+      | .error k => k
+      | .ok () => refsFaultV2 [ty]
+  | _ => refsFaultV2 [ty]
+
+/-- The fault of an operation that makes or takes an iterator with a private
+state of type `ty` when a slice in it is not valid or two slices overlap. For an
+iterator over scalars (`isScalarIteratorState`), that is undefined behavior in
+every model. For any other one there is no verdict. A program may have a slice
+of elements that no one has written, and Miri accepts an iterator over it as
+long as the program reads none of them. Nor is there a verdict if a slice of
+zero bytes is one that Rust accepts (`hasStaleEmptyRefV2`). -/
+noncomputable def iteratorFaultV2 (m : MemoryState) (ty : MirTy) (v : Val) :
+    FaultKind :=
+  if isScalarIteratorState ty then valuesFaultV2 [] m [ty] [v]
+  else .unsupported
+
 mutual
   /-- Extract all allocation ids referenced by any `.ref` inside `(ty, v)`. -/
   noncomputable def refAllocIds : MirTy → Val → List AllocId
@@ -4440,6 +4469,16 @@ noncomputable def refsStayInCallerMem (cm : CallerMemory) (ty : MirTy)
     (v : Val) : Bool :=
   (refAllocIds ty v).all (fun aid => (findAllocation aid cm.allocations).isSome)
 
+/-- The fault of a return of `v : ty` from the function of a claim if `v` is not
+valid, overlaps itself, or has a reference into memory of the function
+(`refsStayInCallerMem`). As in `valuesFaultV2`, the model has no verdict if Rust
+accepts a reference to zero bytes, also to those of a local, which is dead after
+the return. -/
+noncomputable def returnFaultV2 (vtables : List VTableDesc) (cm : CallerMemory)
+    (m : MemoryState) (ty : MirTy) (v : Val) : FaultKind :=
+  if hasStaleEmptyRefV2 vtables m cm.allocations [ty] [v] then .unsupported
+  else valuesFaultV2 vtables m [ty] [v]
+
 noncomputable def spanDisjoint (a b : Bool × AllocId × Nat × Nat) : Bool :=
   let (m1, id1, s1, n1) := a
   let (m2, id2, s2, n2) := b
@@ -4513,7 +4552,7 @@ noncomputable def payloadFaultV2 (vtables : List VTableDesc) (m : MemoryState)
       (valueAccessSpansWithVTables vtables m (storedRefsAsRawV2 false ty) v) then
     .unsupported
   else
-    refFaultV2 m ty v
+    refFaultV2 m ty v vtables
 
 /-- `rest`, and if an argument `vs : tys` leads to a slice iterator behind a
 reference, also that the slices in it are valid and overlap nothing else that

@@ -1648,4 +1648,60 @@ theorem refute_m2_stored_owner_tags :
       encodeValV2 profileV2TargetEndian storedOwnerTy storedPair, [⟨1, 16, 3⟩]) :=
   rfl
 
+/-- Allocation 2, which is dead, has two bytes. -/
+private noncomputable def esMem : MemoryState :=
+  { allocations := [⟨2, 0, .mut, [.init 1 none, .init 1 none], false⟩]
+    nextAllocId := 3 }
+
+private noncomputable def esLocals : List LocalSlot :=
+  [.immediate none, .immediate (some (.ptr ⟨some 2, 0, .isize⟩))]
+
+/-- `(*p)[1]` for a `p` in local 1. -/
+private noncomputable def esSecond : Place :=
+  ⟨1, [.deref, .constantIndex 1 2 false]⟩
+
+private noncomputable def esFault {α : Type} : Except FaultKind α → Option FaultKind
+  | .ok _ => none
+  | .error k => some k
+
+/-- Guards `empty_spans_offset`, `empty_spans_element`, and
+`empty_spans_read_place`: an offset to a place of zero bytes in a dead
+allocation, and a read of one, have no verdict, because Rust accepts both. -/
+theorem refute_empty_span_read_place :
+    let byte := MirTy.int .i8 false
+    let element (elem : MirTy) :=
+      sliceElemAddrV2 esMem elem ⟨some 2, 0, .isize⟩ 1 [.constantIndex 0 1 false]
+    let read (elem : MirTy) :=
+      readPlaceV2 [.unit, .ref .shared (.array elem 2)] esLocals esMem false
+        esSecond
+    let back := evalPtrOffsetV2 esMem 0 ⟨some 2, 0, .isize⟩
+      (.scalar ⟨.isize, true, BitVec.ofNat 128 18446744073709551615⟩)
+    esFault (element .unit) = some .unsupported ∧
+    esFault (element byte) = some .undefined ∧
+    esFault back = some .unsupported ∧
+    esFault (read .unit) = some .unsupported ∧
+    esFault (read byte) = some .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `empty_spans_offset_unknown`, `empty_spans_element_unknown`, and
+`empty_spans_read_place_unknown`: the same if no allocation has the
+identifier. -/
+theorem refute_empty_span_unknown_place :
+    let byte := MirTy.int .i8 false
+    let element (elem : MirTy) :=
+      sliceElemAddrV2 esMem elem ⟨some 9, 0, .isize⟩ 1 [.constantIndex 0 1 false]
+    let read (elem : MirTy) :=
+      readPlaceV2 [.unit, .ref .shared (.array elem 2)]
+        [.immediate none, .immediate (some (.ptr ⟨some 9, 0, .isize⟩))] esMem false
+        esSecond
+    let back (size : Nat) := evalPtrOffsetV2 esMem size ⟨some 9, 0, .isize⟩
+      (.scalar ⟨.isize, true, BitVec.ofNat 128 18446744073709551615⟩)
+    esFault (element .unit) = some .unsupported ∧
+    esFault (element byte) = some .undefined ∧
+    esFault (back 0) = some .unsupported ∧
+    esFault (back 1) = some .undefined ∧
+    esFault (read .unit) = some .unsupported ∧
+    esFault (read byte) = some .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

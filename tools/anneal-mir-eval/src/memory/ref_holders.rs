@@ -15,7 +15,8 @@ use alloc::vec::Vec;
 
 use super::{
     CallerMemory, MemoryState, NO_POINTEE_LAYOUT_MSG, RefCheck, TargetEndian, decode_val,
-    heap::Owned, is_evaluator_limit, layout_of_ty, slice_from_raw_parts_check,
+    heap::{Owned, held_spans},
+    is_evaluator_limit, is_stale_empty_span, layout_of_ty, slice_from_raw_parts_check,
 };
 use crate::{
     eval::TerminalOut,
@@ -115,24 +116,60 @@ pub(super) fn undefined(err: FaultDetail) -> FaultDetail {
     }
 }
 
-/// `err`, which says why values of the types `tys` are not valid or overlap,
-/// with the kind of fault that a step has then (`refsFaultV2`).
-pub(crate) fn refs_fault(tys: &[Ty], err: FaultDetail) -> FaultDetail {
-    if tys.iter().any(follows_stored_refs) {
+/// Values that a step needs at the same time.
+#[derive(Clone, Copy)]
+pub(crate) struct Held<'a> {
+    pub mem: &'a MemoryState,
+    pub endian: TargetEndian,
+    pub tys: &'a [Ty],
+    pub vals: &'a [Val],
+}
+
+impl<'a> Held<'a> {
+    pub(crate) fn one(
+        mem: &'a MemoryState,
+        endian: TargetEndian,
+        ty: &'a Ty,
+        val: &'a Val,
+    ) -> Self {
+        Self { mem, endian, tys: core::slice::from_ref(ty), vals: core::slice::from_ref(val) }
+    }
+
+    /// Whether one of the values has a reference to zero bytes that only the
+    /// model rejects with the allocations of `allocs` (`hasStaleEmptyRefV2`).
+    pub(crate) fn has_stale_empty_ref(&self, allocs: &MemoryState) -> bool {
+        self.has_stale_empty_ref_in(|aid| allocs.find(aid))
+    }
+
+    pub(crate) fn has_stale_empty_ref_in<'b>(
+        &self,
+        find: impl Fn(u64) -> Option<&'b super::Allocation>,
+    ) -> bool {
+        held_spans(self.mem, self.endian, self.tys, self.vals)
+            .iter()
+            .any(|span| span.size == 0 && is_stale_empty_span(find(span.alloc_id), span.offset, 0))
+    }
+}
+
+/// `err`, which says why `held` is not valid or overlaps, with the kind of
+/// fault that a step has then (`valuesFaultV2`).
+pub(crate) fn values_fault(held: Held<'_>, err: FaultDetail) -> FaultDetail {
+    if held.tys.iter().any(follows_stored_refs) || held.has_stale_empty_ref(held.mem) {
         FaultDetail::unsupported(err.reason)
     } else {
         undefined(err)
     }
 }
 
-/// `err`, which says why the arguments for parameters of the types `tys` are
-/// not valid or overlap, with the kind of fault that the call has then
-/// (`argsFaultV2`).
-pub(crate) fn args_fault(tys: &[Ty], err: FaultDetail) -> FaultDetail {
-    let is_single_key = matches!(tys, [Ty::Ref { mutability: Mutability::Shared, pointee }]
+/// `err`, which says why the arguments `held` are not valid or overlap, with the
+/// kind of fault that the call has then (`argsFaultV2`).
+pub(crate) fn args_fault(held: Held<'_>, err: FaultDetail) -> FaultDetail {
+    let is_single_key = matches!(held.tys, [Ty::Ref { mutability: Mutability::Shared, pointee }]
         if matches!(pointee.as_ref(), Ty::Ref { pointee: bytes, .. }
             if is_borrowed_key(pointee) && matches!(bytes.as_ref(), Ty::Slice { .. })));
-    if !is_single_key && tys.iter().any(has_ref_to_holder_v2) {
+    if !is_single_key && held.tys.iter().any(has_ref_to_holder_v2)
+        || held.has_stale_empty_ref(held.mem)
+    {
         FaultDetail::unsupported(err.reason)
     } else {
         undefined(err)

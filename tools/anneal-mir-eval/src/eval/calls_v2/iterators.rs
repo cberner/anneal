@@ -333,7 +333,7 @@ impl Adapter<'_> {
                     config.endian,
                     &[recv.clone(), param.clone()],
                     &[p.clone(), ptr(slot)],
-                    crate::memory::refs_fault,
+                    crate::memory::values_fault,
                 )?;
                 (CoreCallOp::VecReserve, (index.clone(), Val::usize_val(end.saturating_sub(start))))
             }
@@ -675,7 +675,7 @@ impl Adapter<'_> {
             config.endian,
             &[recv.clone(), ty.as_ref().clone()],
             &[p.clone(), val.clone()],
-            crate::memory::refs_fault,
+            crate::memory::values_fault,
         )?;
         let Val::Tuple(fields) = &val else { return Err(mismatch()) };
         let [data, Val::Tuple(fs)] = fields.as_slice() else { return Err(mismatch()) };

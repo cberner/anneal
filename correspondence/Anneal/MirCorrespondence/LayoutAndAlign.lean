@@ -4251,7 +4251,7 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                      !spansPairwiseDisjoint
                        (if !tyHasDynV2 retTy then valueAccessSpans m retTy retVal
                         else valueAccessSpansWithVTables body.vtables m retTy retVal) then
-                   .fault .undefined
+                   .fault (returnFaultV2 body.vtables callerMem m retTy retVal)
                  else
                    .done (TerminalOut.returned
                      ⟨retVal,

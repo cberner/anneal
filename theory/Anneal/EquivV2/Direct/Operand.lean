@@ -377,7 +377,8 @@ theorem deref_lives {mu : Mutability} {p : PtrVal}
       have hL : loadIndirectV2 m t ⟨a, p.offsetBytes.toNat⟩ =
           match layoutOfTyV2 t with
           | none => .error .unsupported
-          | some _ => .error .undefined := by
+          | some lay =>
+            .error (spanFaultV2 none p.offsetBytes.toNat lay.size) := by
         unfold loadIndirectV2 readBytes
         induction layoutOfTyV2 t with
         | none => rfl

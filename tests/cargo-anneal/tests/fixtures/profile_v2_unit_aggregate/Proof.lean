@@ -144,7 +144,7 @@ private theorem write_unit_deref_ok {m : MemoryState} {pv : PtrVal}
               unfold storeIndirectV2 writeBytes
               rw [hLay]; dsimp only
               change (match findAllocation id m.allocations with
-                | none => Except.error FaultKind.undefined
+                | none => Except.error _
                 | some alloc =>
                   if (!isAligned alloc pv.offsetBytes.toNat 0) = true then
                     Except.error FaultKind.undefined

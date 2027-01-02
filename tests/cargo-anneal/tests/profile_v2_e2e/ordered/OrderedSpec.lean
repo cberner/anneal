@@ -75,6 +75,7 @@ import TableApiSpec
 import ProgressSpec
 import MultiSetSpec
 import PredicateMapSpec
+import OrderedHistorySpec
 
 namespace Ordered
 open Spec TreeFlow
@@ -324,6 +325,21 @@ def Production : Prop :=
   (∀ c, Law true (Direct.words c) compareWords) ∧
   ∀ c, Law false (Direct.slices c) compareBytes
 
+-- Public reads can resume at every released version, even when the
+-- edit allocates a new root or a relocation moves the root's address.
+def History.Reads (fixed : Bool) (c : Config) (cmp : Compare) :=
+  (∀ (s : History.Version) k value prior db header count,
+    Update.Output fixed c cmp s.store s.height s.root k value prior db header count →
+    ∃ t, t.store = db ∧ History.Step fixed c cmp s (.edit k value prior) t) ∧
+  ∀ (s : History.Version) ops t, s.ready c → History.Runs fixed c cmp s ops t →
+    t.ready c ∧ History.answers cmp s.rows ops ∧
+    Ordered.Reads fixed c cmp t.store t.root (History.replay cmp s.rows ops)
+
+def Histories :=
+  (∀ c, History.Reads true (Direct.words c) compareWords) ∧
+  (∀ c, History.Reads false (Direct.slices c) compareBytes) ∧
+  ∀ f c cmp, Point.Types f c → KeyOrder c cmp → History.Reads f c cmp
+
 -- Expose the complete table-call contract as one receipt root. The
 -- read and endpoint laws include their own finite executions; the
 -- remaining controllers have their own progress obligations.
@@ -340,6 +356,7 @@ structure Calls : Prop where
   multimap : TableProgress.Multi.Map.Law
   predicates : TableProgress.Predicates.Law
   predicateExamples : TableProgress.Predicates.Examples
+  histories : Histories
 
 open Trusted.MirSemantics
 noncomputable def specs : SpecsV2 :=

@@ -51,7 +51,7 @@ theorem verify : UnitTheoremV2 ⟨Captured.program, specs⟩ := by
         observations,
       TableProgress.Multi.Map.law,
       TableProgress.Predicates.law MutCursor.law.exactlyOnce,
-      TableProgress.Predicates.examples⟩,
+      TableProgress.Predicates.examples, histories observations⟩,
     CheckModes.checked⟩
 
 theorem selectedModes {p : Trusted.MirAst.Program} (ok : specs.property p) :

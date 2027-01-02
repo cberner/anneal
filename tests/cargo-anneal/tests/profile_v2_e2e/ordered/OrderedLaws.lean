@@ -15,6 +15,7 @@ import TypedRange
 import RelocResult
 import RelocProgram
 import RelocDecode
+import OrderedHistory
 
 namespace Ordered
 open Spec
@@ -114,5 +115,18 @@ theorem production (point : Point.Production) : Production := by
     fun c => law (bytes c) (scans.2.2.2.2 c)⟩
   intro fixed c cmp ty order
   exact law (all _ _ _ ty order) (scans.2.2.1 _ _ _ ty order)
+
+private theorem historyReads (law : Law fixed c cmp) : History.Reads fixed c cmp := by
+  refine ⟨fun _ _ _ _ _ _ _ => History.edited, ?_⟩
+  intro s ops t ready trace
+  obtain ⟨after, values, rows⟩ := History.determined _ _ _ ready trace
+  refine ⟨after, values, ?_⟩
+  rw [← rows]
+  exact law.initial t.store t.height t.root after.1 after.2
+
+theorem histories (covers : Production) : Histories := by
+  obtain ⟨_, _, _, _, _, all, words, bytes⟩ := covers
+  exact ⟨fun c => historyReads (words c), fun c => historyReads (bytes c),
+    fun f c cmp ty order => historyReads (all f c cmp ty order)⟩
 
 end Ordered

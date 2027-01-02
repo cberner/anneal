@@ -257,6 +257,53 @@ pub fn sorted(v: &mut [(u32, u8)]) { sort(v) }
     );
 }
 
+/// The other two profiles cover the closures in the same way. Each instance of
+/// the function has a type of its own for the closure, and so a body of its
+/// own.
+#[test]
+fn crate_scope_covers_the_closures_of_generic_functions_in_every_profile() {
+    let source = "
+fn keep<T>(x: T) -> T { let f = |a: T| a; f(x) }
+fn pick<T: Copy, const N: usize>(x: T) -> usize { let f = move |_: T| N; f(x) }
+pub fn byte(x: u8) -> u8 { keep(x) }
+pub fn half(x: u16) -> u16 { keep(x) }
+pub fn sizes(x: u8) -> usize { pick::<u8, 3>(x) + pick::<u8, 5>(x) }
+pub fn open<T: Copy>(x: T) -> T { let f = |a: T| a; f(x) }
+pub fn opened(x: u8) -> u8 { open(x) }
+";
+    for mode in [&[][..], &["--experimental-tree-borrows"], &["--concurrent"]] {
+        let (bodies, generics) = capture_crate(source, mode);
+        for closure in [
+            "keep::<u8>::{closure#0}",
+            "keep::<u16>::{closure#0}",
+            "pick::<u8, 3>::{closure#0}",
+            "pick::<u8, 5>::{closure#0}",
+            "open::<u8>::{closure#0}",
+        ] {
+            assert_eq!(bodies.iter().filter(|b| *b == closure).count(), 1, "{mode:?}: {bodies:?}");
+        }
+        assert_eq!(
+            generics,
+            [
+                covered("keep", &["keep::<u16>", "keep::<u8>"]),
+                covered(
+                    "keep::{closure#0}",
+                    &["keep::<u16>::{closure#0}", "keep::<u8>::{closure#0}"]
+                ),
+                covered("pick", &["pick::<u8, 3>", "pick::<u8, 5>"]),
+                covered(
+                    "pick::{closure#0}",
+                    &["pick::<u8, 3>::{closure#0}", "pick::<u8, 5>::{closure#0}"]
+                ),
+                // A downstream crate can choose another `T`.
+                open("open", &["open::<u8>"]),
+                open("open::{closure#0}", &["open::<u8>::{closure#0}"]),
+            ],
+            "{mode:?}"
+        );
+    }
+}
+
 /// Each crate has a definition that downstream crates can instantiate only
 /// indirectly.
 #[test]

@@ -184,11 +184,10 @@ pub(super) fn closure_target<'tcx>(
 }
 
 /// Whether `instance` is the body that a closure in a generic function has for
-/// one set of arguments of the function. Only the default profile covers one.
+/// one set of arguments of the function.
 pub(crate) fn is_closure_instance<'tcx>(tcx: TyCtxt<'tcx>, instance: ty::Instance<'tcx>) -> bool {
     let def = instance.def_id();
-    current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
-        && tcx.def_kind(def) == DefKind::Closure
+    tcx.def_kind(def) == DefKind::Closure
         && matches!(
             closure_target(tcx, ty::Ty::new_closure(tcx, def, instance.args)),
             Ok(LocalCallTarget::Instance(target)) if target == instance
@@ -196,8 +195,8 @@ pub(crate) fn is_closure_instance<'tcx>(tcx: TyCtxt<'tcx>, instance: ty::Instanc
 }
 
 /// `body`, the MIR of `def`, with the closure's own type arguments filled in if
-/// `def` is a closure and `mode` is the default profile. The parameters of a
-/// generic function around it stay as they are.
+/// `def` is a closure. The parameters of a generic function around it stay as
+/// they are.
 ///
 /// The arguments are its synthetic type parameters in one place, its promoted
 /// constants: "`GenericArgs::identity_for_item(tcx, def)`". Such a constant is
@@ -207,9 +206,8 @@ pub(crate) fn with_closure_args<'a, 'tcx>(
     tcx: TyCtxt<'tcx>,
     def: LocalDefId,
     body: &'a mir::Body<'tcx>,
-    mode: ir::AliasingMode,
 ) -> Cow<'a, mir::Body<'tcx>> {
-    if tcx.def_kind(def) != DefKind::Closure || mode != ir::AliasingMode::NoAliasingV2 {
+    if tcx.def_kind(def) != DefKind::Closure {
         return Cow::Borrowed(body);
     }
     match *tcx.type_of(def).instantiate_identity().skip_norm_wip().kind() {

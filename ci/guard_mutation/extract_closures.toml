@@ -11,7 +11,7 @@
 guard_id = "extract_closure_refuse_generic_parent"
 target_file = "trusted/rustc-capture/src/extract/closures.rs"
 mode = "unit"
-description = "Whole-crate capture outside the default profile refuses a generic closure with no parent substitution"
+description = "check_static_closure_def refuses a closure in a generic function, which has no single body"
 anchor = "    if !is_uninstantiated_callable(tcx, parent.to_def_id()) {"
 replacement = "    if false && !is_uninstantiated_callable(tcx, parent.to_def_id()) {"
 unit_test_name = "extract::closures::tests::the_other_modes_keep_their_limits_on_closures"
@@ -479,33 +479,6 @@ replacement = """
     match uses.other.filter(|_| false) {
         Some((ctx, loc)) => Err("""
 unit_test_name = "extract::closures::tests::an_argument_tuple_is_never_borrowed"
-
-[[guards]]
-guard_id = "extract_closure_promoted_constant_by_mode"
-target_file = "trusted/rustc-capture/src/extract/closures.rs"
-mode = "unit"
-description = "with_closure_args leaves a closure body without its own type arguments outside the default profile, so capture refuses a promoted constant there"
-anchor = "tcx.def_kind(def) != DefKind::Closure || mode != ir::AliasingMode::NoAliasingV2"
-replacement = "tcx.def_kind(def) != DefKind::Closure || false && mode != ir::AliasingMode::NoAliasingV2"
-unit_test_name = "extract::closures::tests::the_other_modes_keep_their_limits_on_closures"
-
-[[guards]]
-guard_id = "extract_closure_instance_mode"
-target_file = "trusted/rustc-capture/src/extract/closures.rs"
-mode = "unit"
-description = "a closure in a generic function is an instance of its own only in the default profile"
-anchor = "    current_aliasing_mode() == ir::AliasingMode::NoAliasingV2\n        && tcx.def_kind(def) == DefKind::Closure"
-replacement = "    tcx.def_kind(def) == DefKind::Closure"
-unit_test_name = "extract::closures::tests::a_closure_is_an_instance_only_in_the_default_profile"
-
-[[guards]]
-guard_id = "extract_closure_generic_item_mode"
-target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
-mode = "unit"
-description = "the claim covers a closure through the instances of a generic function only in the default profile"
-anchor = "        if ir::AliasingMode::current() != ir::AliasingMode::NoAliasingV2 {"
-replacement = "        if false && ir::AliasingMode::current() != ir::AliasingMode::NoAliasingV2 {"
-unit_test_name = "capture::scope::generics::tests::closures_are_covered_only_in_the_default_profile"
 
 [[guards]]
 guard_id = "extract_slice_iterator_drop_mode"

@@ -975,8 +975,7 @@ fn collect_crate<'tcx>(
                 Err("Runtime(PostCleanup) MIR was already stolen before capture".into())
             } else {
                 let body_ref = steal.borrow();
-                let body_ref =
-                    extract::with_closure_args(tcx, target, &body_ref, self.aliasing_mode);
+                let body_ref = extract::with_closure_args(tcx, target, &body_ref);
                 let canon_path = extract::canonical_def_path(tcx, target);
                 if let Err(reason) =
                     tripwires::check_mir_body(self.crate_facts, &canon_path, &body_ref)

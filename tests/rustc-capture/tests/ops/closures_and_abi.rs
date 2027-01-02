@@ -517,16 +517,7 @@ fn generic_parent_closures_use_their_own_instantiation() {
         assert_ne!(environments[0], environments[1], "{manifest}");
     }
 
-    // At crate scope, only the default profile captures the closure with each
-    // instance of its parent (`generic_items::*`).
-    for mode in ["--experimental-tree-borrows", "--concurrent"] {
-        let cap = Capture::new(src);
-        let out = cap.command().args(["--scope=crate", "--panic=abort", mode]).output().unwrap();
-        assert_eq!(out.status.code(), Some(1), "{out:?}");
-        let fail = status(&out);
-        assert!(fail.to_string().contains("require a concrete parent instance"), "{fail}");
-        cap.assert_no_capture_artifacts();
-    }
+    // `generic_items::*` test the closures of generic functions at crate scope.
 }
 
 #[test]

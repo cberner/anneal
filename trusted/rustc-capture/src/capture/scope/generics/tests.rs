@@ -47,10 +47,10 @@ fn used<'tcx>(
     paths
 }
 
-/// Capture refuses a closure in a generic function in the other two profiles.
-/// So there it is not covered through its instances, and a function still is.
+/// A closure in a generic function is covered through its instances, as the
+/// function is.
 #[test]
-fn closures_are_covered_only_in_the_default_profile() {
+fn closures_are_covered_in_every_profile() {
     use ir::AliasingMode::{ConcurrentV2, NoAliasingV2, TreeBorrowsV3};
     let source = "pub fn f() { g(0u8) } fn g<T>(t: T) { let h = |_: T| (); h(t) }";
     with_generics(source, CrateType::Rlib, |tcx, _, body_owners| {
@@ -60,7 +60,7 @@ fn closures_are_covered_only_in_the_default_profile() {
             let generics = GenericIndex::new(tcx, body_owners, &exclusions, &stubs);
             let covers = |kind| generics.covered_callables(tcx).any(|d| tcx.def_kind(d) == kind);
             assert!(covers(DefKind::Fn), "{mode:?}");
-            assert_eq!(covers(DefKind::Closure), mode == NoAliasingV2, "{mode:?}");
+            assert!(covers(DefKind::Closure), "{mode:?}");
         }
     });
 }

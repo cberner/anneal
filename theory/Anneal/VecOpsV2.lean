@@ -1087,7 +1087,7 @@ theorem evalVecExtend_int {m : MemoryState} {w : IntWidth} {s : Bool}
     ∃ m', evalVecExtendFromSliceOutcome m (.int w s) p sp sn = .ok .unit m' ∧
       VecStepV2 m m' w s p vm aid (vm.len.toNat + sn.toNat) := by
   unfold evalVecExtendFromSliceOutcome appendVecElementsV2
-  rw [iteF false rfl, iteF (!isSupportedV2DataTy (.int w s)) rfl, h.read,
+  rw [iteF false rfl, iteF (!isCopiedDataTyV2 (.int w s)) rfl, h.read,
     sliceBuf_valid hSW hS, layout_int]
   dsimp only
   cases hC : Nat.blt (vm.len.toNat + sn.toNat) (Nat.pow 2 64) with

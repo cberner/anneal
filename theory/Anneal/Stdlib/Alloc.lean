@@ -1215,7 +1215,7 @@ theorem allocCall_vecResize_truncate_ok {m m1 : MemoryState} {elem : MirTy}
     {lay : LayoutData} {selfPtr : PtrVal} {selfAid id : AllocId}
     {lenSv : ScalarVal} {fillVal : Val} {valBytes : List AllocByte}
     {v : VecModel}
-    (hData : isSupportedV2DataTy elem = true)
+    (hData : isCopiedDataTyV2 elem = true)
     (hChk : checkValV2 fillVal elem = true)
     (hRead : readVecFromRef m true elem selfPtr = .ok v)
     (hLay : layoutOfTyV2 elem = some lay)
@@ -1234,7 +1234,7 @@ theorem allocCall_vecResize_truncate_ok {m m1 : MemoryState} {elem : MirTy}
       some (.ok .unit m1) ∧
     m1.nextAllocId = m.nextAllocId ∧
     findAllocation id m1.allocations = findAllocation id m.allocations := by
-  have hNotGuard : (!isSupportedV2DataTy elem || !checkValV2 fillVal elem) =
+  have hNotGuard : (!isCopiedDataTyV2 elem || !checkValV2 fillVal elem) =
       false := by
     rw [hData, hChk]; rfl
   have hNotDst : (!MirTy.beq .unit .unit || !MirTy.beq elem elem) = false := by
@@ -1268,7 +1268,7 @@ writes only the `Vec` header, and frames other allocations. -/
 theorem allocCall_vecExtendFromSlice_nil_ok {m m1 : MemoryState} {elem : MirTy}
     {lay : LayoutData} {selfPtr srcPtr : PtrVal} {selfAid id : AllocId}
     {v : VecModel} {srcLen : UInt64}
-    (hData : isSupportedV2DataTy elem = true)
+    (hData : isCopiedDataTyV2 elem = true)
     (hRead : readVecFromRef m true elem selfPtr = .ok v)
     (hSrc : heapBufValidInMem m false elem srcPtr srcLen srcLen = .ok ())
     (hLay : layoutOfTyV2 elem = some lay)
@@ -1287,7 +1287,7 @@ theorem allocCall_vecExtendFromSlice_nil_ok {m m1 : MemoryState} {elem : MirTy}
     findAllocation id m1.allocations = findAllocation id m.allocations := by
   have hNotDst : (!MirTy.beq .unit .unit || !MirTy.beq elem elem) = false := by
     rw [mirTy_beq_refl elem]; rfl
-  have hNotData : (!isSupportedV2DataTy elem) = false := by
+  have hNotData : (!isCopiedDataTyV2 elem) = false := by
     rw [hData]; rfl
   have hNewEq : v.len.toNat + srcLen.toNat = v.len.toNat := by
     rw [hSrcZero, Nat.add_zero]

@@ -536,13 +536,13 @@ noncomputable def evalVecReserveOutcome (m : MemoryState) (elem : MirTy)
 `extend_with` calls `self.reserve(n)` and then writes `n` copies of `value`;
 `truncate` sets `len` and runs `ptr::drop_in_place` on the tail, which is a
 no-op for the admitted data element types, so the tail bytes keep their
-values, and it never deallocates. Only data elements (`isSupportedV2DataTy`)
+values, and it never deallocates. Only data elements (`isCopiedDataTyV2`)
 are admitted: copying an owned handle's bytes would duplicate ownership of its
 buffer, and truncating one would skip its drop. Capture admits the call only
 for `TrivialClone` elements, whose `clone` is a copy. -/
 noncomputable def evalVecResizeOutcome (m : MemoryState) (elem : MirTy)
     (selfPtr : PtrVal) (newLen : UInt64) (value : Val) : CoreCallOutcome :=
-  if !isSupportedV2DataTy elem || !checkValV2 value elem then
+  if !isCopiedDataTyV2 elem || !checkValV2 value elem then
     .fault .unsupported
   else
     match readVecFromRef m true elem selfPtr, layoutOfTyV2 elem,
@@ -598,7 +598,7 @@ ownership and must release the source buffer on success. -/
 noncomputable def appendVecElementsV2 (transfer : Bool) (m : MemoryState)
     (elem : MirTy) (selfPtr srcPtr : PtrVal) (srcLen : UInt64) :
     CoreCallOutcome :=
-  if !(if transfer then isSplicedChild elem else isSupportedV2DataTy elem) then
+  if !(if transfer then isSplicedChild elem else isCopiedDataTyV2 elem) then
     .fault .unsupported
   else
     match readVecFromRef m true elem selfPtr,
@@ -845,7 +845,7 @@ noncomputable def evalBoxDeref (m : MemoryState) (reqMut : Mutability)
 Both allocate a fresh buffer of exactly the boxed size (the `into_boxed_slice`
 shrink is a no-op because `to_vec_in` allocates `len` elements) and copy the
 boxed bytes, so the clone never shares the original's allocation. Only data
-pointees and elements (`isSupportedV2DataTy`) are admitted, as for
+pointees and elements (`isCopiedDataTyV2`) are admitted, as for
 `evalVecResizeOutcome`. -/
 noncomputable def evalBoxClone (m : MemoryState) (pointee : MirTy)
     (selfPtr : PtrVal) : Except FaultKind (Val × MemoryState) :=
@@ -855,14 +855,14 @@ noncomputable def evalBoxClone (m : MemoryState) (pointee : MirTy)
     let elemAndCount : Except FaultKind (LayoutData × Nat) :=
       match b.pointee, b.len with
       | .slice elem, some len =>
-        if !isSupportedV2DataTy elem then
+        if !isCopiedDataTyV2 elem then
           .error .unsupported
         else
           match layoutOfTyV2 elem with
           | none => .error .unsupported
           | some lay => .ok (lay, len.toNat)
       | pt, none =>
-        if isUnsizedTy pt || !isSupportedV2DataTy pt then
+        if isUnsizedTy pt || !isCopiedDataTyV2 pt then
           .error .unsupported
         else
           match layoutOfTyV2 pt with

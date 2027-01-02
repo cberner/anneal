@@ -176,10 +176,22 @@ guard_id = "alloc_resize_data_only"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "evalVecResizeOutcome admits only data elements"
-anchor = "  if !isSupportedV2DataTy elem || !checkValV2 value elem then"
+anchor = "  if !isCopiedDataTyV2 elem || !checkValV2 value elem then"
 replacement = "  if !checkValV2 value elem then"
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_resize_data_only"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "alloc_copied_data_no_handle"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isCopiedDataTyV2 refuses data that owns a heap buffer"
+anchor = "  isOwnedDataTyV2 ty && !tyHasHeapHandleV2 ty"
+replacement = "  isOwnedDataTyV2 ty"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_alloc_copied_data"
 sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
@@ -188,7 +200,7 @@ guard_id = "alloc_extend_from_slice_data_only"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "evalVecExtendFromSliceOutcome admits only data elements"
-anchor = "if !(if transfer then isSplicedChild elem else isSupportedV2DataTy elem) then"
+anchor = "if !(if transfer then isSplicedChild elem else isCopiedDataTyV2 elem) then"
 replacement = "if !(if transfer then isSplicedChild elem else true) then"
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_extend_from_slice_data_only"
@@ -200,7 +212,7 @@ guard_id = "alloc_box_clone_data_only"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "evalBoxClone admits only data pointees"
-anchor = "        if isUnsizedTy pt || !isSupportedV2DataTy pt then"
+anchor = "        if isUnsizedTy pt || !isCopiedDataTyV2 pt then"
 replacement = "        if isUnsizedTy pt then"
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_box_clone_data_only"
@@ -213,7 +225,7 @@ target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "evalBoxClone admits only data slice elements"
 anchor = '''
-        if !isSupportedV2DataTy elem then
+        if !isCopiedDataTyV2 elem then
           .error .unsupported
         else
           match layoutOfTyV2 elem with'''

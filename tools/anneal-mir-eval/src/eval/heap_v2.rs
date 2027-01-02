@@ -24,8 +24,8 @@ use crate::{
     },
     target::TargetLayout,
     value::{
-        AllocByte, FaultDetail, PtrVal, UbClass, Val, check_val, has_provenance, is_data_ty_v2,
-        is_owned_data_ty_v2,
+        AllocByte, FaultDetail, PtrVal, UbClass, Val, check_val, has_provenance,
+        is_copied_data_ty_v2, is_owned_data_ty_v2,
     },
 };
 
@@ -254,7 +254,7 @@ fn clone_bytes(
     ptr: PtrVal,
     count: u64,
 ) -> Checked<Vec<AllocByte>> {
-    if !is_data_ty_v2(elem) {
+    if !is_copied_data_ty_v2(elem) {
         return Err(signature_mismatch());
     }
     read(mem, lay, ptr, count * lay.size)
@@ -535,7 +535,7 @@ pub(super) fn exec_heap_op_v2(
             let mut vec = VecPlace::read(mem, endian, arg, Mutability::Mut)?;
             ok_if(
                 is_unit
-                    && is_data_ty_v2(vec.elem)
+                    && is_copied_data_ty_v2(vec.elem)
                     && val_ty.structural_eq(vec.elem)
                     && check_val(val, val_ty, true),
             )?;

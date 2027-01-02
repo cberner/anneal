@@ -496,6 +496,8 @@ mod changed_variant_probes;
 mod collected_vec_probes;
 #[path = "differential_oracle/const_generic_adt_probes.rs"]
 mod const_generic_adt_probes;
+#[path = "differential_oracle/copied_elem_probes.rs"]
+mod copied_elem_probes;
 #[path = "differential_oracle/drop_cleanup_abort_probes.rs"]
 mod drop_cleanup_abort_probes;
 #[path = "differential_oracle/enum_uninhabited_overaligned_probes.rs"]

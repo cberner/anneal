@@ -217,6 +217,20 @@ theorem refute_alloc_rec_drop_vec_elems :
       (.tuple [.scalar ⟨.i8, false, 0⟩, .vec ⟨some 8, 0, .isize⟩ 1 1])) 8 9 =
       .ok (some false, some false) := rfl
 
+/-- Guard `alloc_copied_data_no_handle`: a copy of the bytes of a `Vec`, a
+`Box`, or a boxed error would own the same buffer, so it is no copy.
+`Option<u8>` and a pair with one are data, as `u8` is. -/
+theorem refute_alloc_copied_data :
+    isCopiedDataTyV2 (.vec (.int .i8 false)) = false ∧
+    isCopiedDataTyV2 (.option (.box .bool)) = false ∧
+    isCopiedDataTyV2 (.struct_ ⟨1, 16, 3, [0]⟩ [.opaqueBoxedError]) = false ∧
+    isCopiedDataTyV2 (.ref .shared (.int .i8 false)) = false ∧
+    isCopiedDataTyV2 (.int .i8 false) = true ∧
+    isCopiedDataTyV2 (.option (.int .i8 false)) = true ∧
+    isCopiedDataTyV2 (.struct_ ⟨1, 3, 0, [0, 1]⟩
+      [.int .i8 false, .option (.int .i8 false)]) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Guard `alloc_resize_data_only`: `Vec::resize` on `Box` elements would copy
 an owned handle, so it is `.unsupported` before any memory access. -/
 theorem refute_alloc_resize_data_only :

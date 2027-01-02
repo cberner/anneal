@@ -381,6 +381,12 @@ pub fn is_owned_data_ty_v2(ty: &Ty) -> bool {
     }
 }
 
+/// Whether `ty` is owned data that owns no heap buffer, so that its bytes can
+/// be copied, matching `Trusted.MirSemantics.isCopiedDataTyV2`.
+pub fn is_copied_data_ty_v2(ty: &Ty) -> bool {
+    is_owned_data_ty_v2(ty) && !has_heap_handle_v2(ty)
+}
+
 /// Whether a value of `ty` owns a heap buffer directly, not through a
 /// reference (`Trusted.MirSemantics.tyHasHeapHandleV2`).
 pub fn has_heap_handle_v2(ty: &Ty) -> bool {

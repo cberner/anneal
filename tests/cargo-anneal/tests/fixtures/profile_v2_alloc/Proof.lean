@@ -1813,7 +1813,7 @@ private theorem evalVecResize_u8_growInBounds {m m1 m2 : MemoryState}
   rw [ite_bool_false (!MirTy.unit.beq .unit ||
       !MirTy.beq (.int .i8 false) (.int .i8 false)) rfl]
   try dsimp only
-  rw [ite_bool_false (!isSupportedV2DataTy (.int .i8 false) ||
+  rw [ite_bool_false (!isCopiedDataTyV2 (.int .i8 false) ||
       !checkValV2 val (.int .i8 false)) (by rw [hVal]; rfl)]
   rw [hRead, layoutOfTyV2_u8, hEnc]; dsimp only
   rw [hTrunc]
@@ -1879,7 +1879,7 @@ private theorem evalVecExtendFromSlice_u8_inBounds {m m1 m2 : MemoryState}
   try dsimp only
   unfold appendVecElementsV2
   rw [ite_bool_false (!(if false then isSplicedChild (.int .i8 false)
-    else isSupportedV2DataTy (.int .i8 false))) rfl]
+    else isCopiedDataTyV2 (.int .i8 false))) rfl]
   rw [hRead, hSrcValid, layoutOfTyV2_u8]; dsimp only
   rw [ite_bool_false (!Nat.blt (curLen.toNat + srcLen.toNat) (Nat.pow 2 64))
     (by rw [hBound64]; rfl)]
@@ -2049,7 +2049,7 @@ private theorem evalBoxClone_slice_u8 {m m2 : MemoryState} {reqMut : Mutability}
       (.box (.slice (.int .i8 false)))) rfl]
   try dsimp only
   rw [hReadBox]; dsimp only; rw [layoutOfTyV2_u8]; dsimp only
-  rw [ite_bool_false (!isSupportedV2DataTy (.int .i8 false)) rfl]; dsimp only
+  rw [ite_bool_false (!isCopiedDataTyV2 (.int .i8 false)) rfl]; dsimp only
   rw [ite_bool_false (Nat.beq (len.toNat * 1) 0) hNz]
   rw [hZ0, hRead]
   dsimp only [allocHeapBuffer, MemoryState.reserveAllocId]

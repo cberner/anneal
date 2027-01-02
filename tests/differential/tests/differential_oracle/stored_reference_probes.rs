@@ -20,7 +20,7 @@
 //! dangles. Miri checks only the first reference, so the model may not call
 //! that undefined.
 //!
-//! The last test is about Tree Borrows, whose rules do not follow the
+//! The last two tests are about Tree Borrows, whose rules do not follow the
 //! references behind a reference.
 
 #![forbid(unsafe_code)]
@@ -35,9 +35,12 @@ use anneal_differential_tests::{
     verdict::{Expectation, IntKind, MirValue},
 };
 
-use super::prov_scalar_and_ptr_splice_probes::{
-    BATCH_LEAN_PREAMBLE, LiveV2Env, canonical_mir_value, le_bytes_with_prov, mk_miri_case,
-    observed_to_leg, ptr_arg, render_lean_query_literal, scalar_val,
+use super::{
+    padding_probes::{Machine, check_byte_programs},
+    prov_scalar_and_ptr_splice_probes::{
+        BATCH_LEAN_PREAMBLE, LiveV2Env, canonical_mir_value, le_bytes_with_prov, mk_miri_case,
+        observed_to_leg, ptr_arg, render_lean_query_literal, scalar_val,
+    },
 };
 
 const DEFS: &str = r#"
@@ -381,6 +384,59 @@ fn dangling_references_behind_a_reference_have_no_verdict_live() {
             !v.blocks_merge && v.disposition == ThreeWayDisposition::UnbridgedLeanRefusal,
             "{func}: miri={miri_leg:?} mirror={mirror_leg:?} verdict={v:?}"
         );
+    }
+}
+
+/// Functions that copy a reference to a place that holds a reference, each with
+/// a caller.
+const LOADS: &str = "
+    pub struct Named<'a> { pub count: u8, pub name: &'a u8 }
+    pub enum Either<'a> { Left(&'a u8), Right(u8) }
+    pub struct Outer<'a> { pub held: &'a Named<'a>, pub n: u8 }
+
+    fn of_struct(x: &&Named<'_>) -> u8 { x.count }
+    fn of_option(x: &&Option<&u8>) -> u8 { match **x { Some(_) => 7, None => 0 } }
+    fn of_enum(x: &&Either<'_>) -> u8 { match **x { Either::Left(_) => 7, Either::Right(b) => b } }
+    fn of_field(x: &Outer<'_>) -> u8 { x.held.count }
+    fn of_field_behind_two(x: &&Outer<'_>) -> u8 { x.held.count }
+
+    pub fn load_struct() -> u8 {
+        let n = 3;
+        let named = Named { count: 7, name: &n };
+        of_struct(&&named)
+    }
+    pub fn load_option() -> u8 { let n = 3; let option = Some(&n); of_option(&&option) }
+    pub fn load_enum() -> u8 { let n = 3; let either = Either::Left(&n); of_enum(&&either) }
+    pub fn load_field() -> u8 {
+        let n = 3;
+        let named = Named { count: 7, name: &n };
+        of_field(&Outer { held: &named, n: 1 })
+    }
+    pub fn load_field_behind_two() -> u8 {
+        let n = 3;
+        let named = Named { count: 7, name: &n };
+        let outer = Outer { held: &named, n: 1 };
+        of_field_behind_two(&&outer)
+    }
+";
+
+/// The default machine follows such a reference. Tree Borrows has no rule for
+/// the reference behind it, so it may not call the load undefined
+/// (`derefRefHolderFaultTb`). It follows one that it reads from a field.
+#[test]
+fn loads_of_a_reference_to_a_holder_are_not_undefined() {
+    let programs =
+        ["load_struct", "load_option", "load_enum", "load_field", "load_field_behind_two"]
+            .map(|name| (name, Some(7)));
+    check_byte_programs("holder_loads", Machine::Default, LOADS, &programs);
+    // One proof that runs all of them needs more memory than a CI runner has.
+    for program in programs {
+        let name = format!("holder_{}_tb", program.0);
+        let machine = match program.0 {
+            "load_field" => Machine::TreeBorrows,
+            _ => Machine::TreeBorrowsRefused,
+        };
+        check_byte_programs(&name, machine, LOADS, &[program]);
     }
 }
 

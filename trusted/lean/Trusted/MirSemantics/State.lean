@@ -2154,6 +2154,16 @@ class RunWatch where
 
 @[reducible] def watchedRuns : RunWatch := ⟨true⟩
 
+/-- The runs that the claims about `p` speak of. They are watched if `p` has a
+body that can break the references of a caller (`programMayBreakRefsTb`). A
+specification that states a law with the relations of the machine has to use
+these runs, too. The auditor checks this (`verifySpecMachine` in
+`trusted/audit/TrustedBoundary/SpecLint.lean`). -/
+@[reducible] noncomputable def runsOfTb (p : Program) : RunWatch :=
+  match programMayBreakRefsTb p with
+  | false => unwatchedRuns
+  | true => watchedRuns
+
 /-- What a watched run keeps: its arguments with their types and tags, the tags
 of the pointers that were in memory at its start (`memTags`), the type metadata
 of its first body, whether that is an `unsafe fn`, and whether it has entered a

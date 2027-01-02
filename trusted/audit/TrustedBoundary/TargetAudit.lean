@@ -845,9 +845,16 @@ def targetAuditObligation (sess : SessionState) (j : Json)
   let claimRoots := [
     expectedName, canonicalRoot, crateCtor, subjectName, specName] ++
     baselineName?.toList
-  let phase1State ← runTargetClosurePhase lookup provenance axiomPolicy
+  let statedState ← runTargetClosurePhase lookup provenance axiomPolicy
     libraryInventories libraryExports true allowSorryInProof {}
     (claimRoots ++ specAllConsts ++ specAltDeps) {}
+  -- `verifySpecMachine` needs the instances with which the claims run a
+  -- program, also if only the specification uses their class.
+  let selects := machineParams.filterMap fun param =>
+    if statedState.visited.contains param.cls then some param.select else none
+  let phase1State ← runTargetClosurePhase lookup provenance axiomPolicy
+    libraryInventories libraryExports true allowSorryInProof {}
+    selects statedState
   let phase1Closure := phase1State.visited
   for n in altSorryDecls do
     if phase1Closure.contains n then
@@ -1323,7 +1330,7 @@ def targetAuditObligation (sess : SessionState) (j : Json)
   verifyCallSafetyWiring checkedEnv canonicalRoot inScope
   let noConfusions ← noConfusionsOf arts specMods
   let authored := specAllConsts.filter (!noConfusions.contains ·)
-  verifySpecMachine checkedEnv subjectName authored specSeen
+  verifySpecMachine checkedEnv subjectName authored specSeen allMatchers
     phase1State.edgesCache
   let authoredSpecDefs ← resolveAuthoredSpecDefs j checkedEnv env arts specMods
     expectedIsMod specAllConsts expectedReached specName inScope

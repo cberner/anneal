@@ -24,11 +24,15 @@ structure Program where
   name : String
 class TargetLayoutProfile where
   ptrBits : Nat
+inductive CaptureTarget where
+  | host
+def CaptureTarget.layoutProfile (_ : CaptureTarget) : TargetLayoutProfile := ⟨64⟩
 end Trusted.MirAst
 namespace Trusted.MirSemantics
 open Trusted.MirAst
 class ByteOrder where
   isLittle : Bool
+def targetByteOrder (_ : CaptureTarget) : ByteOrder := ⟨true⟩
 instance : ByteOrder := ⟨true⟩
 instance : TargetLayoutProfile := ⟨64⟩
 structure Query where

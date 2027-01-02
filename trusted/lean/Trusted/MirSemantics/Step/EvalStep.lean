@@ -476,8 +476,9 @@ noncomputable def evalStepTbWith (p : Program) (progMeta : TbProgramMeta)
 -- themselves (`ofRunsTb`), so no instance that a specification or proof
 -- declares changes one of these. But a law that a specification states with the
 -- relations directly takes the instance in scope, which is this one if it
--- declares no other. Then the law is about runs whose end is not checked
--- (#238).
+-- declares no other. The auditor refuses such a law if the claims about the
+-- program are about watched runs (`verifySpecMachine` in
+-- `trusted/audit/TrustedBoundary/SpecLint.lean`).
 attribute [instance] unwatchedRuns
 
 end Trusted.MirSemantics

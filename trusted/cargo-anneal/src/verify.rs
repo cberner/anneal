@@ -1071,7 +1071,10 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     checked of a run whose arguments lead to the same byte through a mutable \
     reference and in another way, which no safe caller has; a law that a \
     specification states with the relations of the machine itself, such as \
-    WellFormedTbWith, is about runs of which none of this is checked; a claim \
+    WellFormedTbWith, does not say what a run that never ends does to the \
+    memory of its caller, and if it is about another program than that of the \
+    claim, what a run of that program leaves its caller is checked only if \
+    the program of the claim needs this check; a claim \
     does not cover the lifetimes in the signature of a function pointer that a \
     function returns or stores; \
     a run that uses raw pointers has no claim if its first function has a Vec \
@@ -12593,7 +12596,9 @@ mod tests {
             "what a run leaves when it aborts is not checked",
             "whose arguments lead to the same byte through a mutable reference and in another way",
             "a law that a specification states with the relations of the machine itself",
-            "is about runs of which none of this is checked",
+            "does not say what a run that never ends does to the memory of its caller",
+            "if it is about another program than that of the claim",
+            "is checked only if the program of the claim needs this check",
         ] {
             assert!(PROFILE_V3_TB_SEMANTICS_ASSUMPTION.contains(requirement), "{requirement}");
         }

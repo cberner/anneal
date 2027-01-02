@@ -4349,6 +4349,23 @@ noncomputable def tbReleaseFramesOnDone (mem : MemoryState)
       | .err _ _ => tb
     tbReleaseFramesOnDone mem tb1 rest
 
+/-- Whether the bodies of `frames` have both a local that reaches a `Vec` or
+`Box` and a raw pointer that they can use (`bodyUsesRawPtrTb`). The sequential
+machine checks at the end of a run what raw pointers did to the caller's `Vec`s
+(`tbEndRun`). A thread does not record its arguments, so this machine keeps the
+two apart. The raw pointer in a byte `Arc` does not count here. The rules for
+calls, which a thread follows too, already refuse every owner next to one
+(`canary_run_end_arc_closes`). -/
+noncomputable def framesMixHeapHandleAndRawPtrTb (p : Program)
+    (frames : List FrameTb) : Bool :=
+  let someBody (q : Body → Bool) :=
+    frames.any (fun f =>
+      match Trusted.MirSemantics.getElem? p.bodies f.frame.defId with
+      | some body => q body
+      | none => true)
+  someBody (fun b => b.locals.any tyHasHeapHandleTb) &&
+    someBody bodyUsesRawPtrTb
+
 /-- Execute one non-atomic MIR + Tree Borrows step for thread `tid` via
 `evalStepTbWithState`, checking weak-memory data-race freedom and updating
 `MemoryCellClocks` for BOTH normal MIR memory accesses and synthetic Tree
@@ -4363,7 +4380,8 @@ noncomputable def evalNonAtomicConcStepV3Tb (p : Program)
     | none => .fault .unsupported
     | some body =>
       let st0 := s.toStateTb th
-      match stepAccessesV3Tb p progMeta body f restFrames st0 with
+      if framesMixHeapHandleAndRawPtrTb p th.frames then .fault .unsupported
+      else match stepAccessesV3Tb p progMeta body f restFrames st0 with
       | .error k => .fault k
       | .ok (normAccs, tbAccs) =>
         match applyMemAccesses tid th.hbClocks.hbCur normAccs

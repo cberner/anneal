@@ -691,7 +691,8 @@ fn not_in_profile_v2(name: &str) -> Option<&'static str> {
         | "UnsafeCellGet"
         | "AtomicAsPtr"
         | "SliceFromRawParts"
-        | "SliceFromRawPartsMut" => "references and raw pointers mix only in Profile v3",
+        | "SliceFromRawPartsMut"
+        | "VecAsPtr" => "references and raw pointers mix only in Profile v3",
         "NeonDetect" => "a NEON detector call has no modeled answer",
         "ArcAsBytes" | "ArcCloneBytes" => "only Tree Borrows captures contain this call",
         _ => return None,

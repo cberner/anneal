@@ -4652,11 +4652,12 @@ noncomputable def tbArcViewCallee (callee : Body) : Bool :=
       | _ => false)
 
 /-- No raw/heap combination across direct calls except a protected
-page view inside a checked read-only entry. Capture also rejects
+page view inside a checked read-only entry, and handles that raw pointers may be
+next to (`handlesClosedTb`). Capture also rejects
 writable peers in its transitive call graph. Indirect and vtable
 calls retain their original exclusion. -/
 noncomputable def tbArcViewConflict (parent callee : Body) (direct : Bool) : Bool :=
-  parent.locals.any tyHasHeapHandleTb &&
+  parent.locals.any tyHasHeapHandleTb && handlesClosedTb parent callee &&
     !(direct && (tbBoundQuery parent || tbArcCopyResult parent) && tbArcViewCallee callee)
 
 /-- Call setup is shared with direct signature-only calls. Their
@@ -4694,7 +4695,8 @@ noncomputable def evalCallWithTb (admitted : Body → Bool)
             (calleeBody.locals.any tyHasHeapHandleTb &&
               (f :: rest).any (fun fr =>
                 match getElem? p.bodies fr.frame.defId with
-                | Option.some b => bodyHasRawPtrLocalTb b
+                | Option.some b =>
+                  bodyHasRawPtrLocalTb b && handlesClosedTb calleeBody b
                 | Option.none => true)) then
           .fault .unsupported
         else
@@ -4873,12 +4875,16 @@ noncomputable def evalVtableCallTb (progMeta : TbProgramMeta) (p : Program)
                                     (vtablesHaveHeapHandleTb p.vtables ||
                                       (f :: rest).any (fun fr =>
                                         match getElem? p.bodies fr.frame.defId with
-                                        | Option.some b => b.locals.any tyHasHeapHandleTb
+                                        | Option.some b =>
+                                          b.locals.any tyHasHeapHandleTb &&
+                                            handlesClosedTb b calleeBody
                                         | Option.none => true))) ||
                                   (calleeBody.locals.any tyHasHeapHandleTb &&
                                     (f :: rest).any (fun fr =>
                                       match getElem? p.bodies fr.frame.defId with
-                                      | Option.some b => bodyHasRawPtrLocalTb b
+                                      | Option.some b =>
+                                        bodyHasRawPtrLocalTb b &&
+                                          handlesClosedTb calleeBody b
                                       | Option.none => true)) then
                                 .fault .unsupported
                               else match getElem? calleeBody.locals 0 with
@@ -4988,7 +4994,9 @@ noncomputable def evalCallIndirectTb (progMeta : TbProgramMeta) (p : Program)
                           (bodyHasRawPtrLocalTb calleeBody &&
                             (f :: rest).any (fun fr =>
                               match getElem? p.bodies fr.frame.defId with
-                              | Option.some b => b.locals.any tyHasHeapHandleTb
+                              | Option.some b =>
+                                b.locals.any tyHasHeapHandleTb &&
+                                  handlesClosedTb b calleeBody
                               | Option.none => true)) ||
                           !((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
                             vtableDescListBeq calleeBody.vtables p.vtables) ||
@@ -4996,7 +5004,9 @@ noncomputable def evalCallIndirectTb (progMeta : TbProgramMeta) (p : Program)
                           (calleeBody.locals.any tyHasHeapHandleTb &&
                             (f :: rest).any (fun fr =>
                               match getElem? p.bodies fr.frame.defId with
-                              | Option.some b => bodyHasRawPtrLocalTb b
+                              | Option.some b =>
+                                bodyHasRawPtrLocalTb b &&
+                                  handlesClosedTb calleeBody b
                               | Option.none => true)) then
                         .fault .unsupported
                       else

@@ -1036,10 +1036,15 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     provenance, so the claim does not say which provenance such bytes have \
     after the run, and an unsafe function that needs its caller to have no \
     such bytes must say so in its contract; \
+    a caller of a safe function whose Vec has no buffer, but a pointer into \
+    other memory, is represented by the same address without provenance, also \
+    if a call with an accepted claim left it this Vec, and an unsafe function \
+    that needs its caller to have no such Vec must say so in its contract; \
     a run must use each reference of its caller only for the bytes that this \
-    leads to, also if it aborts or never ends, and the values and borrow \
-    states that it leaves its caller are checked at its end, but only if the \
-    run uses a raw pointer, \
+    leads to, and write to no buffer of a Vec or Box that the caller shares, \
+    also if it aborts or never ends, and the values and borrow states that it \
+    leaves its caller are checked at its end, but only if the run uses a raw \
+    pointer, \
     slice::from_raw_parts, or a transmute to a type with references, Box, Vec \
     or function pointers; for other runs the claim relies on the borrow \
     checker of the pinned rustc; a safe function that accesses memory through \
@@ -1054,6 +1059,9 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     WellFormedTbWith, is about runs of which none of this is checked; a claim \
     does not cover the signature of a function pointer that a function returns \
     or stores; \
+    a run that uses raw pointers has no claim if its first function has a Vec \
+    with an UnsafeCell inside or around it, which rests on the capture \
+    marking every such function; \
     field views of frozen owners assume valid Rust inputs. Unread \
     referents and unread ADT fields retain their size and alignment, \
     with no interpretation of their contents. The owner may only \
@@ -12515,8 +12523,9 @@ mod tests {
     #[test]
     fn profile_v3_receipt_discloses_what_the_end_of_a_run_checks() {
         for requirement in [
-            "must use each reference of its caller only for the bytes that this leads to, \
-             also if it aborts or never ends",
+            "must use each reference of its caller only for the bytes that this leads to",
+            "write to no buffer of a Vec or Box that the caller shares, also if it aborts or \
+             never ends",
             "values and borrow states that it leaves its caller are checked at its end",
             "only if the run uses a raw pointer, slice::from_raw_parts, or a transmute",
             "relies on the borrow checker of the pinned rustc",
@@ -12528,6 +12537,29 @@ mod tests {
             "whose arguments lead to the same byte through a mutable reference and in another way",
             "a law that a specification states with the relations of the machine itself",
             "is about runs of which none of this is checked",
+        ] {
+            assert!(PROFILE_V3_TB_SEMANTICS_ASSUMPTION.contains(requirement), "{requirement}");
+        }
+    }
+
+    #[test]
+    fn profile_v3_receipt_discloses_callers_with_vectors_without_a_buffer() {
+        for requirement in [
+            "a caller of a safe function whose Vec has no buffer, but a pointer into other memory",
+            "is represented by the same address without provenance",
+            "also if a call with an accepted claim left it this Vec",
+            "an unsafe function that needs its caller to have no such Vec must say so",
+        ] {
+            assert!(PROFILE_V3_TB_SEMANTICS_ASSUMPTION.contains(requirement), "{requirement}");
+        }
+    }
+
+    #[test]
+    fn profile_v3_receipt_discloses_that_capture_marks_vectors_with_cells() {
+        for requirement in [
+            "a run that uses raw pointers has no claim",
+            "a Vec with an UnsafeCell inside or around it",
+            "rests on the capture marking every such function",
         ] {
             assert!(PROFILE_V3_TB_SEMANTICS_ASSUMPTION.contains(requirement), "{requirement}");
         }

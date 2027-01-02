@@ -470,10 +470,10 @@ theorem_name = "refute_tb_sysroot_call_rejects_inplace_args"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "tb_init_state_rejects_heap_handle_raw_ptr_mix"
+guard_id = "tb_init_state_rejects_box_raw_ptr_mix"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
-description = "initStateTbWith rejects bodies mixing Vec/Box heap handles with raw pointers"
+description = "initStateTbWith rejects bodies mixing Box with raw pointers"
 anchor = """
           !body.locals.all isSupportedTbLocalTy ||
           bodyMixesHeapHandleAndRawPtrTb body then
@@ -483,14 +483,14 @@ replacement = """
           false then
         .error .unsupported"""
 fixture_module = "TreeBorrowsExecRefutations"
-theorem_name = "refute_tb_init_state_rejects_heap_handle_raw_ptr_mix"
+theorem_name = "refute_tb_init_state_rejects_box_raw_ptr_mix"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "tb_call_rejects_heap_handle_raw_ptr_mix"
+guard_id = "tb_call_rejects_box_raw_ptr_mix"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "bodyCallAdmittedTb rejects callees mixing Vec/Box heap handles with raw pointers"
+description = "bodyCallAdmittedTb rejects callees mixing Box with raw pointers"
 anchor = """
     bodyIteratorUsesValidV2 callee &&
     !bodyMixesHeapHandleAndRawPtrTb callee &&"""
@@ -498,14 +498,14 @@ replacement = """
     bodyIteratorUsesValidV2 callee &&
     true &&"""
 fixture_module = "TreeBorrowsExecRefutations"
-theorem_name = "refute_tb_call_rejects_heap_handle_raw_ptr_mix"
+theorem_name = "refute_tb_call_rejects_box_raw_ptr_mix"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "tb_call_rejects_caller_heap_callee_raw"
+guard_id = "tb_call_rejects_caller_box_callee_raw"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "Direct calls reject raw callees across live heap frames except protected shared Arc getters"
+description = "evalCallTb rejects calling a raw-pointer callee when any active caller frame reaches a Box"
 anchor = """
         if !admitted calleeBody ||
             (bodyHasRawPtrLocalTb calleeBody &&
@@ -518,7 +518,74 @@ replacement = """
         if !admitted calleeBody then
           .fault .unsupported"""
 fixture_module = "TreeBorrowsExecRefutations"
-theorem_name = "refute_tb_call_rejects_caller_heap_callee_raw"
+theorem_name = "refute_tb_call_rejects_caller_box_callee_raw"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_call_rejects_caller_raw_callee_box"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallTb rejects calling a function with a Box when an active frame uses raw pointers"
+anchor = "                  bodyHasRawPtrLocalTb b && handlesClosedTb calleeBody b"
+replacement = "                  false"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_calls_keep_boxes_apart"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vtable_call_rejects_caller_box"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "A trait call rejects a method with raw pointers when an active frame reaches a Box"
+anchor = """
+                                          b.locals.any tyHasHeapHandleTb &&
+                                            handlesClosedTb b calleeBody"""
+replacement = """
+                                          false"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_calls_keep_boxes_apart"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vtable_call_rejects_callee_box"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "A trait call rejects a method with a Box when an active frame uses raw pointers"
+anchor = """
+                                        bodyHasRawPtrLocalTb b &&
+                                          handlesClosedTb calleeBody b"""
+replacement = """
+                                        false"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_calls_keep_boxes_apart"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_call_indirect_rejects_caller_box"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "An indirect call rejects a function with raw pointers when an active frame reaches a Box"
+anchor = """
+                                b.locals.any tyHasHeapHandleTb &&
+                                  handlesClosedTb b calleeBody"""
+replacement = """
+                                false"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_calls_keep_boxes_apart"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_call_indirect_rejects_callee_box"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "An indirect call rejects a function with a Box when an active frame uses raw pointers"
+anchor = """
+                                bodyHasRawPtrLocalTb b &&
+                                  handlesClosedTb calleeBody b"""
+replacement = """
+                                false"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_calls_keep_boxes_apart"
 needs_wf_helper = false
 
 [[guards]]
@@ -683,7 +750,9 @@ anchor = """
                           (calleeBody.locals.any tyHasHeapHandleTb &&
                             (f :: rest).any (fun fr =>
                               match getElem? p.bodies fr.frame.defId with
-                              | Option.some b => bodyHasRawPtrLocalTb b
+                              | Option.some b =>
+                                bodyHasRawPtrLocalTb b &&
+                                  handlesClosedTb calleeBody b
                               | Option.none => true)) then
                         .fault .unsupported
                       else
@@ -694,7 +763,9 @@ replacement = """
                           (calleeBody.locals.any tyHasHeapHandleTb &&
                             (f :: rest).any (fun fr =>
                               match getElem? p.bodies fr.frame.defId with
-                              | Option.some b => bodyHasRawPtrLocalTb b
+                              | Option.some b =>
+                                bodyHasRawPtrLocalTb b &&
+                                  handlesClosedTb calleeBody b
                               | Option.none => true)) then
                         .fault .unsupported
                       else

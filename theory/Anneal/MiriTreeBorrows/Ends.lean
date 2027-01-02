@@ -28,23 +28,47 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas
 open Anneal.MirWp Anneal.MirWp.V2Memory.Internal
 open Anneal.MiriTreeBorrows.Steps
 
-/-- The caller of a run can go on if its references are still valid
-(`args_valid`), if it can use what it got together with what it has
-(`places_kept`), if the run used each pointer of the caller only for what its
-type permits, and if each function pointer that the caller finds points to a
-function. `Runs.onlyOwn` leads to the third hypothesis. `rfl` proves the last if
-there is no function pointer in the types of the arguments and of the
-result. -/
+/-- What a run has done is fine for the caller if the run used each pointer of
+the caller only for what its type permits, got no vector that has cells, and
+wrote to none that the caller shares. `Runs.onlyOwn` leads to the first
+hypothesis, and `rfl` proves the others if no argument leads to a vector. If it
+cannot compute where the arguments lead, `shared_kept` proves the last one. -/
+theorem uses_kept {vtables : List VTableDesc} {st : StateTb}
+    (hpointers : tbPointersKept vtables st = true)
+    (hcells : st.run.tmeta.cellVecs = false)
+    (hshared : (tbPlacesBefore vtables st st.run.argTys).all
+      (tbReadOnlyKept st) = true := by rfl) :
+    tbUsesKept vtables st = true := by
+  unfold tbUsesKept
+  rw [hpointers, hcells, hshared]
+  cases st.run.mayBreakRefs <;> cases st.run.rawPtrsUsed <;> rfl
+
+/-- The caller of a run can go on if that is so (`uses_kept`), if its references
+are still valid (`args_valid`), if it can use what it got together with what it
+has (`places_kept`), if each function pointer that it finds points to a
+function, and if it can use its vectors. `rfl` proves the last two if there is
+no function pointer in the types of the arguments and of the result, and no
+argument leads to a vector. -/
 theorem caller_safe {vtables : List VTableDesc} {st : StateTb}
     {ret : Option (MirTy × Val × TbTagVal)} {after : CallerMemory}
+    (huses : tbUsesKept vtables st = true)
     (hargs : tbArgsValidAfter vtables st ret after = true)
     (hplaces : tbPlacesKept vtables st ret after = true)
-    (hpointers : tbPointersKept vtables st = true)
-    (hpromises : tbPromisesKept vtables st ret after = true) :
+    (hpromises : tbPromisesKept vtables st ret after = true)
+    (hhandles : tbHandlesUsable vtables st ret after = true) :
     tbCallerSafe vtables st ret after = true := by
-  unfold tbCallerSafe tbUsesKept
-  rw [hargs, hplaces, hpointers, hpromises]
-  cases st.run.mayBreakRefs <;> rfl
+  unfold tbCallerSafe
+  rw [huses, hargs, hplaces, hpromises, hhandles]
+  cases st.run.mayBreakRefs <;> cases st.run.rawPtrsUsed <;> rfl
+
+/-- What a run used a pointer for depends only on the borrow tree of the
+allocation. -/
+theorem only_used_congr {st st' : StateTb} {aid : AllocId} {off size tag : Nat}
+    (h : miriFindAllocTree? aid st'.tbState.allocTrees =
+      miriFindAllocTree? aid st.tbState.allocTrees) :
+    tbOnlyUsed st' aid off size tag = tbOnlyUsed st aid off size tag := by
+  unfold tbOnlyUsed
+  rw [h]
 
 /-- A run without raw pointers that makes no reference with `transmute` passes
 the check, whatever its arguments and its result are. -/
@@ -202,7 +226,7 @@ theorem ref_places (v : Val) (k : Mutability) {pt : MirTy} (tag : TbTagVal)
     (hdyn : ∀ id, pt ≠ .dynTrait id) :
     let to := { path with
       unique := path.unique && Mutability.beq k .mut, borrowed := true,
-      owned := false, stored := !path.via.isEmpty,
+      owned := false, empty := false, stored := !path.via.isEmpty,
       cell := cells 0 && Mutability.beq k .mut }
     tbValuePlaces vtables sff behind path v (.ref k pt) tag cells facts size =
       (tbPlaceBehind to pt v tag facts size).flatMap
@@ -257,22 +281,24 @@ private theorem flat_dyn {k : Mutability} {pt : MirTy}
   rw [hpt] at h
   cases h
 
-private theorem behind_flat {to : TbPath} {k : Mutability} {pt : MirTy}
-    {v : Val} {tag : TbTagVal} {facts : MiriTypeFacts} {size : Option Nat}
-    (hto : to.stored = false) (h : flat (.ref k pt) = true) :
+private theorem behind_flat {ok : TbPlace → Bool} {to : TbPath}
+    {k : Mutability} {pt : MirTy} {v : Val} {tag : TbTagVal}
+    {facts : MiriTypeFacts} {size : Option Nat}
+    (hto : ∀ p : TbPlace, p.path = to → ok p = false)
+    (h : flat (.ref k pt) = true) :
     ((tbPlaceBehind to pt v tag facts size).flatMap
-      (tbPlaceAndBehind behind v)).filter (fun p => p.path.stored) = [] := by
+      (tbPlaceAndBehind behind v)).filter ok = [] := by
   have hone : ∀ span facts tag,
       ([(⟨to, span, pt, facts, tag⟩ : TbPlace)].flatMap
-        (tbPlaceAndBehind behind v)).filter (fun p => p.path.stored) = [] := by
+        (tbPlaceAndBehind behind v)).filter ok = [] := by
     intro span facts tag
     change (tbPlaceAndBehind behind v ⟨to, span, pt, facts, tag⟩ ++
       []).filter _ = []
     rw [flat_behind (k := k) (p := ⟨to, span, pt, facts, tag⟩) v h]
-    change (match to.stored with
+    change (match ok ⟨to, span, pt, facts, tag⟩ with
       | true => _
       | false => []) = []
-    rw [hto]
+    rw [hto _ rfl]
   cases v with
   | ptr p =>
     change (List.flatMap _ (match p.allocId with
@@ -296,15 +322,18 @@ private theorem flat_value {ty : MirTy} (h : flat ty = true)
   | ref k pt => exact absurd rfl (hty k pt)
   | _ => exact not_true h
 
-private theorem flat_places {v : Val} {ty : MirTy} {tag : TbTagVal}
-    {cells : Nat → Bool} {facts : MiriTypeFacts} {size : Option Nat}
-    (hpath : path.via = []) (h : flat ty = true) :
+private theorem flat_places {ok : TbPlace → Bool} {v : Val} {ty : MirTy}
+    {tag : TbTagVal} {cells : Nat → Bool} {facts : MiriTypeFacts}
+    {size : Option Nat} (hpath : path.via = [])
+    (hok : ∀ p : TbPlace, p.path.stored = false → p.path.owned = false →
+      ok p = false) (h : flat ty = true) :
     (tbValuePlaces vtables sff behind path v ty tag cells facts size).filter
-      (fun p => p.path.stored) = [] := by
+      ok = [] := by
   cases ty with
   | ref k pt =>
     rw [ref_places v k tag cells facts size (flat_dyn h)]
-    refine behind_flat (k := k) ?_ h
+    refine behind_flat (k := k) (fun p hp => hok p ?_ (by rw [hp])) h
+    rw [hp]
     dsimp only
     rw [hpath]
     rfl
@@ -323,11 +352,15 @@ private theorem filter_append (ok : TbPlace → Bool) (ys : List TbPlace) :
     | true => rw [hx] at h; cases h
     | false => rw [hx] at h; exact filter_append ok ys xs h
 
-private theorem flat_args {tmeta : TbTypeMeta} {m : MemoryState} :
+/-- No place that the arguments lead to is behind a stored reference or in the
+buffer of a vector, if the arguments are `flat`. -/
+private theorem flat_args {ok : TbPlace → Bool} {tmeta : TbTypeMeta}
+    {m : MemoryState}
+    (hok : ∀ p : TbPlace, p.path.stored = false → p.path.owned = false →
+      ok p = false) :
     ∀ {vs : List Val} {tys : List MirTy} {tags : List TbTagVal} {idx : Nat},
       tys.all flat = true →
-        (tbPlaces vtables tmeta tagsAt m idx vs tys tags).filter
-          (fun p => p.path.stored) = []
+        (tbPlaces vtables tmeta tagsAt m idx vs tys tags).filter ok = []
   | [], _, _, _, _ => rfl
   | _ :: _, [], _, _, _ => rfl
   | v :: vs, ty :: tys, tags, idx, h => by
@@ -336,7 +369,8 @@ private theorem flat_args {tmeta : TbTypeMeta} {m : MemoryState} :
       cases hf : flat ty with
       | true => rw [hf] at h; exact ⟨rfl, h⟩
       | false => rw [hf] at h; cases h
-    exact (filter_append _ _ _ (flat_places rfl hty)).trans (flat_args htys)
+    exact (filter_append _ _ _ (flat_places rfl hok hty)).trans
+      (flat_args hok htys)
 
 /-- A run gives its caller no new place if it returns no reference, and if the
 caller has none behind another one. -/
@@ -354,8 +388,27 @@ theorem places_kept {st : StateTb} {ty : MirTy} {v : Val} {tag : TbTagVal}
   dsimp only
   rw [hreturned]
   unfold tbArgPlaces
-  rw [flat_args hargs]
+  rw [flat_args (fun _ h _ => h) hargs]
   rfl
+
+private theorem all_of_filter {ok : TbPlace → Bool} : ∀ {ps : List TbPlace},
+    ps.filter (fun p => !ok p) = [] → ps.all ok = true
+  | [], _ => rfl
+  | p :: ps, h => by
+    unfold List.filter at h
+    change (ok p && ps.all ok) = true
+    cases hp : ok p with
+    | true => rw [hp] at h; exact all_of_filter h
+    | false => rw [hp] at h; cases h
+
+/-- A run writes to no buffer that the caller shares if no argument leads to a
+vector. -/
+theorem shared_kept {st : StateTb} (hargs : st.run.argTys.all flat = true) :
+    (tbPlacesBefore vtables st st.run.argTys).all (tbReadOnlyKept st) = true :=
+  all_of_filter (flat_args (fun _ _ howned => by
+    unfold tbReadOnlyKept
+    rw [howned]
+    rfl) hargs)
 
 end Places
 

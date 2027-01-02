@@ -11,7 +11,7 @@
 //! `visit_freeze_sensitive`
 //! (`vendor/lean-miri/Miri/TreeBorrows/FreezeVisitor.lean`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use rustc_abi::{FieldIdx, FieldsShape, Variants};
 use rustc_hir::LangItem;
@@ -29,6 +29,8 @@ use crate::{
 };
 
 const MAX_FREEZE_VISIT_DEPTH: usize = 64;
+/// How many types `leads_to_cell_vec` follows at most.
+const MAX_CELL_VEC_TYPES: usize = 4096;
 const MAX_MIXED_ARRAY_REPEAT: usize = 256;
 
 /// Whether `t` is the authenticated sysroot `core::cell::UnsafeCell<T>` lang
@@ -445,6 +447,69 @@ fn peel_immediate_options<'tcx, 'ir>(
     (raw, ir)
 }
 
+/// Whether `raw_ty` leads to a `Vec` whose elements have an `UnsafeCell`, or to
+/// one that is itself in an `UnsafeCell`.
+///
+/// The machine needs the answer for the places that a caller can use
+/// (`Trusted.MirSemantics.tbUsesKept`). None of them is behind a raw pointer
+/// (`tbValuePlaces`), so this does not follow raw pointers. Besides, capture
+/// refuses a raw pointer to a `Vec`, except to read the length of a slice of
+/// them (`Ty::has_handle_slice_ptr_v2`).
+///
+/// A recursive type leads back to itself, so this follows each type once. It
+/// also says yes if there are more than `MAX_CELL_VEC_TYPES`, because a generic
+/// type can lead to new ones without end.
+fn leads_to_cell_vec<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    raw_ty: ty::Ty<'tcx>,
+) -> Result<bool> {
+    // Each type with whether it is in an `UnsafeCell`.
+    let mut todo = vec![(raw_ty, false)];
+    let mut seen = HashSet::new();
+    while let Some((next, in_cell)) = todo.pop() {
+        let t = tcx.erase_and_anonymize_regions(next);
+        if !seen.insert((t, in_cell)) {
+            continue;
+        }
+        if seen.len() > MAX_CELL_VEC_TYPES {
+            return Ok(true);
+        }
+        if let Some(pt) = owned_box_pointee(tcx, t) {
+            todo.push((pt, in_cell));
+            continue;
+        }
+        let in_cell = in_cell || is_sysroot_unsafe_cell(tcx, t);
+        match *t.kind() {
+            ty::Ref(_, pt, _) => todo.push((pt, in_cell)),
+            ty::Array(elem, _) | ty::Slice(elem) => todo.push((elem, in_cell)),
+            ty::Tuple(elems) => todo.extend(elems.iter().map(|elem| (elem, in_cell))),
+            ty::Closure(_, args) => {
+                todo.extend(args.as_closure().upvar_tys().iter().map(|upvar| (upvar, in_cell)));
+            }
+            ty::Adt(adt, args) => {
+                if core_or_alloc_def_path(tcx, adt.did()).as_deref() == Some("alloc::vec::Vec")
+                    && let Some(elem) = args.first().and_then(|a| a.as_type())
+                {
+                    if in_cell || !elem.is_freeze(tcx, typing_env) {
+                        return Ok(true);
+                    }
+                    todo.push((elem, false));
+                    continue;
+                }
+                for field in adt.all_fields() {
+                    let field = tcx
+                        .try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
+                        .map_err(|_| format!("failed to normalize a field of {t:?}"))?;
+                    todo.push((field, in_cell));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
 /// Collect per-field facts for aligned structs, including the unique
 /// payload variant of core Option. Reject nested non-Freeze pointers
 /// without a distinct place to store their metadata.
@@ -761,6 +826,37 @@ pub(crate) fn extract_body_tb_local_facts<'tcx>(
         }
     }
     Ok((out, struct_facts.into_iter().collect()))
+}
+
+/// Whether a local leads to a `Vec` with an `UnsafeCell` inside or around it
+/// (`Trusted.MirAst.TbTypeMeta.cellVecs`). `local_tys` and
+/// `extra_local_raw_tys` are as for [`extract_body_tb_local_facts`].
+///
+/// This says no for a body with an owner that the model does not check. No body
+/// of a run that starts there may use raw pointers
+/// (`Trusted.MirSemantics.handlesClosedTb`), so the answer does not matter.
+pub(crate) fn body_has_cell_vec<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    body: &mir::Body<'tcx>,
+    local_tys: &[Ty],
+    extra_local_raw_tys: &[Option<ty::Ty<'tcx>>],
+    aliasing_mode: AliasingMode,
+) -> Result<bool> {
+    if aliasing_mode != AliasingMode::TreeBorrowsV3 || local_tys.iter().any(Ty::has_box_tb) {
+        return Ok(false);
+    }
+    let raw_tys = body.local_decls.iter().map(|decl| Some(decl.ty));
+    for (raw_ty, ir_ty) in raw_tys.chain(extra_local_raw_tys.iter().copied()).zip(local_tys) {
+        // Capture gives a local that it leaves out the type `()`.
+        if let Some(raw_ty) = raw_ty
+            && *ir_ty != Ty::Unit
+            && leads_to_cell_vec(tcx, typing_env, raw_ty)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Extract signature-level Tree Borrows `TbLocalFacts` (`Body.tbMeta`) for an

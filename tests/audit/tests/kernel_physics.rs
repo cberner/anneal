@@ -229,7 +229,10 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   module has more than 20 (`Value`). `Beq` compares code by numbered forms,
 ///   which needs none. The other 60 were added before, without a change of this
 ///   constant: 57 of them in `Anneal.AutoV2`, for the types of redb's cursors.
-const MAX_SPARSE_CASES_ON: usize = 1739;
+/// - `1739 -> 1762`: the proofs in MiriTreeBorrows.Vectors need 23 helpers for
+///   matches with wildcards. 18 of them are for the splitters of two trusted
+///   functions, `arcServiceLayout` and `isBytePairV2`.
+const MAX_SPARSE_CASES_ON: usize = 1762;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

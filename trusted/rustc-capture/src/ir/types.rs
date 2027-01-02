@@ -5079,6 +5079,36 @@ impl Ty {
         }
     }
 
+    /// Whether this type is or reaches an owner next to which a run may not use
+    /// raw pointers: a `Box`, an opaque owner, a `Vec` whose elements are not
+    /// plain owned data, a type of the library with a `Vec` that promises more
+    /// about it, such as a `String` or a `VecDeque`, a `vec::Drain`, or a byte
+    /// `Cow`, mirroring `Trusted.MirSemantics.tyHasBoxTb`.
+    pub fn has_box_tb(&self) -> bool {
+        let mut found = false;
+        self.for_each_nested(&mut |ty| {
+            found |= match ty {
+                Self::Box { .. } | Self::OpaqueBoxedError | Self::OpaqueHandle(_) => true,
+                Self::Vec { elem } => !elem.is_owned_data(),
+                Self::Struct(sty) => {
+                    let program_struct =
+                        sty.lean_data_id() <= u64::from(u32::MAX) || sty.is_vector_view();
+                    !program_struct && sty.fields().iter().any(Self::has_heap_handle_v2)
+                        || ty.drain_item().is_some()
+                }
+                ty => ty.is_byte_cow(),
+            }
+        });
+        found
+    }
+
+    /// Whether this type is or reaches a byte `Arc` ([`Self::is_byte_arc`]).
+    pub(super) fn has_byte_arc(&self) -> bool {
+        let mut found = false;
+        self.for_each_nested(&mut |ty| found |= ty.is_byte_arc());
+        found
+    }
+
     /// Whether this type contains any `DynTrait` or `DynMetadata`, mirroring
     /// `Trusted.MirSemantics.tyHasDynV2`.
     pub fn has_dyn_v2(&self) -> bool {

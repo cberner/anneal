@@ -1,0 +1,541 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# Guard-mutation catalog for the writes of a Tree Borrows run to places that its
+# caller shares.
+
+[[guards]]
+guard_id = "shared_run_checked"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbUsesKept refuses a run that wrote to a place that the caller shares"
+anchor = "          (tbPlacesBefore vtables st st.run.argTys).all (tbReadOnlyKept st) ||"
+replacement = "          (tbPlacesBefore vtables st st.run.argTys).all (fun _ => true) ||"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_buffer"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_passed"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadOnlyKept asks nothing about the place of a reference that is an argument"
+anchor = "  !(p.path.owned && !p.path.empty) || p.path.unique ||"
+replacement = "  p.path.unique ||"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_passed"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_empty"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "A Vec without a buffer shares nothing, also if tbReadOnlyKept alone has to say so (tbPointersKept refuses each run in which this matters)"
+anchor = "  !(p.path.owned && !p.path.empty) || p.path.unique ||"
+replacement = "  !p.path.owned || p.path.unique ||"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_empty"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_empty_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "The place of a reference is not the buffer of a Vec without one"
+anchor = "        empty := false, stored := !path.via.isEmpty, cell := cells 0 && isMut }"
+replacement = "        stored := !path.via.isEmpty, cell := cells 0 && isMut }"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_empty_behind"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_empty_box"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "Nor is that of a Box"
+anchor = "      let to := { path with owned := true, empty := false, cell := cells 0 }"
+replacement = "      let to := { path with owned := true, cell := cells 0 }"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_empty_behind"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_unique"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "A run may write to a place that only its caller can use"
+anchor = "  !(p.path.owned && !p.path.empty) || p.path.unique ||"
+replacement = "  !(p.path.owned && !p.path.empty) ||"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_buffer"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_no_witness"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadOnlyKept is false for a shared place without a witness"
+anchor = """
+        (tbLookupRootTag aid st.run.witnesses).any (tbReadable st aid off size)
+"""
+replacement = """
+        (tbLookupRootTag aid st.run.witnesses).all (tbReadable st aid off size)
+"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_unknown"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_read"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadOnlyKept is false after a write to a place that the caller shares"
+anchor = """
+      readable off size ||
+"""
+replacement = """
+      true ||
+"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_buffer"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadOnlyKept looks where the place is in its allocation"
+anchor = """
+      readable off size ||
+"""
+replacement = """
+      readable 0 size ||
+"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_range"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_size"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadOnlyKept looks at every byte of the place"
+anchor = """
+      readable off size ||
+"""
+replacement = """
+      readable off 1 ||
+"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_range"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_cell"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "A run may write to a byte in an UnsafeCell"
+anchor = "        natAllBelow (fun i => p.inCell i || readable (off + i) 1) size"
+replacement = "        natAllBelow (fun i => readable (off + i) 1) size"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_cell"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_cell_other"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "A byte in an UnsafeCell does not excuse a write to another byte"
+anchor = "        natAllBelow (fun i => p.inCell i || readable (off + i) 1) size"
+replacement = "        natAllBelow (fun i => p.inCell i || true) size"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_cell"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadOnlyKept is false for a place that the model does not know"
+anchor = """
+        natAllBelow (fun i => p.inCell i || readable (off + i) 1) size
+    | none => false
+"""
+replacement = """
+        natAllBelow (fun i => p.inCell i || readable (off + i) 1) size
+    | none => true
+"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_unknown"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_readable"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadable is false if a write disabled the reference"
+anchor = "        | some entry => !miriPermIsDisabled entry.loc.perm"
+replacement = "        | some entry => (true || miriPermIsDisabled entry.loc.perm)"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_readable"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_readable_entry"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadable is false for a reference that the tree does not know"
+anchor = """
+        | some entry => !miriPermIsDisabled entry.loc.perm
+        | none => false)
+  | none => false
+"""
+replacement = """
+        | some entry => !miriPermIsDisabled entry.loc.perm
+        | none => true)
+  | none => false
+"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_readable"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_readable_tree"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadable is false for an allocation without a tree"
+anchor = """
+        | some entry => !miriPermIsDisabled entry.loc.perm
+        | none => false)
+  | none => false
+"""
+replacement = """
+        | some entry => !miriPermIsDisabled entry.loc.perm
+        | none => false)
+  | none => true
+"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_readable"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_readable_span"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadable looks at no other byte"
+anchor = "      !miriSegmentOverlaps off size seg ||"
+replacement = "      (miriSegmentOverlaps off size seg && false) ||"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_readable"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_needed"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "A Vec behind a shared reference needs a witness wherever a type has it"
+anchor = """
+    | .ref .shared pt => tyHasHeapHandleTb pt
+    | _ => false) ty
+"""
+replacement = """
+    | .ref .shared pt => tyHasHeapHandleV2 pt
+    | _ => false) ty
+"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_needed"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_witness_frozen"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "A write ends the reference that the caller has as a witness"
+anchor = "      { isFreeze := true } 0 with"
+replacement = "      { isFreeze := false } 0 with"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_buffer"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_witness_size"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "The witness of the caller is no access"
+anchor = "      { isFreeze := true } 0 with"
+replacement = "      { isFreeze := true } 1 with"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_witness_size"
+sanity_module = "RunPlainSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_witness_none"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "The caller has no witness to an allocation that permits none"
+anchor = """
+        witnesses := (a.allocId, tag) :: st.run.witnesses } }
+  | _ => st
+"""
+replacement = """
+        witnesses := (a.allocId, tag) :: st.run.witnesses } }
+  | _ => { st with run := { st.run with
+      witnesses := (a.allocId, a.allocId) :: st.run.witnesses } }
+"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_witness_none"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_witnesses"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "The caller has a witness for each of its allocations"
+anchor = "                    q.callerMem.allocations.foldl tbWitness st else st"
+replacement = "                    st else st"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_witnesses"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_cell_write_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Cell::set and Cell::replace write under Tree Borrows"
+anchor = "      match tbAccessMem st (Option.some aid) (tbExtractPtrTag? selfTag) off lay.size .write with"
+replacement = "      match tbAccessMem st (Option.some aid) (tbExtractPtrTag? selfTag) off lay.size .read with"
+fixture_module = "SharedWriteRefutations"
+theorem_name = "refute_tb_cell_write"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_mem_replace_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "mem::replace writes under Tree Borrows"
+anchor = """
+        match tbAccessMem st (Option.some aid) (tbExtractPtrTag? t0)
+            p.offsetBytes.toNat lay.size .write with
+"""
+replacement = """
+        match tbAccessMem st (Option.some aid) (tbExtractPtrTag? t0)
+            p.offsetBytes.toNat lay.size .read with
+"""
+fixture_module = "SharedWriteRefutations"
+theorem_name = "refute_tb_mem_replace"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_maybe_uninit_write_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "MaybeUninit::write writes under Tree Borrows, also if the reborrow of its argument does not (implicitWrites := false)"
+anchor = """
+              p.offsetBytes.toNat lay.size .write
+        match accessed with
+"""
+replacement = """
+              p.offsetBytes.toNat lay.size .read
+        match accessed with
+"""
+fixture_module = "SharedWriteRefutations"
+theorem_name = "refute_tb_maybe_uninit_write"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_place_store_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "A store to a place in memory, as in Option::get_or_insert_with, is a write under Tree Borrows"
+anchor = "    match tbAccessMem st (Option.some place.allocId) tagOpt place.offset lay.size .write with"
+replacement = "    match tbAccessMem st (Option.some place.allocId) tagOpt place.offset lay.size .read with"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_tb_place_store"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_slice_next_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "slice::Iter::next writes the start of the iterator under Tree Borrows, also if the reborrow of its argument does not (implicitWrites := false)"
+anchor = "            match tbAccessMem st2 p.allocId cursor place.offset written .write with"
+replacement = "            match tbAccessMem st2 p.allocId cursor place.offset written .read with"
+fixture_module = "SharedWriteRefutations"
+theorem_name = "refute_tb_slice_next"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vec_pop_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Vec::pop writes the length under Tree Borrows"
+anchor = "      match tbAccessMem st1 p.allocId (tbExtractPtrTag? tag) lenOff 8 .write with"
+replacement = "      match tbAccessMem st1 p.allocId (tbExtractPtrTag? tag) lenOff 8 .read with"
+fixture_module = "SharedWriteRefutations"
+theorem_name = "refute_tb_vec_pop"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vec_push_growth_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A push that grows a Vec writes the capacity and the pointer under Tree Borrows"
+anchor = "        match tbAccessMem s p.allocId (tbExtractPtrTag? tag) off vecLenOffsetV2 .write,"
+replacement = "        match tbAccessMem s p.allocId (tbExtractPtrTag? tag) off vecLenOffsetV2 .read,"
+fixture_module = "SharedWriteRefutations"
+theorem_name = "refute_tb_vec_push_growth"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vec_reserve_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Growing a Vec<u8> writes the capacity and the pointer under Tree Borrows"
+anchor = "          else match tbAccessMem s p.allocId t off vecLenOffsetV2 .write with"
+replacement = "          else match tbAccessMem s p.allocId t off vecLenOffsetV2 .read with"
+fixture_module = "SharedWriteRefutations"
+theorem_name = "refute_tb_vec_reserve"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vec_resize_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Vec::resize writes the length under Tree Borrows"
+anchor = "        match tbAccessMem st2 p.allocId (tbExtractPtrTag? tag) lenOff 8 .write with"
+replacement = "        match tbAccessMem st2 p.allocId (tbExtractPtrTag? tag) lenOff 8 .read with"
+fixture_module = "SharedWriteRefutations"
+theorem_name = "refute_tb_vec_resize"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vec_extend_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Vec::extend_from_slice writes the length under Tree Borrows"
+anchor = "              match tbAccessMem s3 p.allocId t (off + vecLenOffsetV2) 8 .write with"
+replacement = "              match tbAccessMem s3 p.allocId t (off + vecLenOffsetV2) 8 .read with"
+fixture_module = "SharedWriteRefutations"
+theorem_name = "refute_tb_vec_extend"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vec_append_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Vec::extend with another Vec writes the length under Tree Borrows"
+anchor = "        match tbAccessMem s1 p.allocId (tbExtractPtrTag? tag) pos 8 .write with"
+replacement = "        match tbAccessMem s1 p.allocId (tbExtractPtrTag? tag) pos 8 .read with"
+fixture_module = "SharedWriteRefutations"
+theorem_name = "refute_tb_vec_append"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vec_words_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Vec::clear and mem::take of a vector write to its handle"
+anchor = "    match tbAccessMem s p.allocId (tbExtractPtrTag? tag) off size .write with"
+replacement = "    match tbAccessMem s p.allocId (tbExtractPtrTag? tag) off size .read with"
+fixture_module = "SharedWriteRefutations"
+theorem_name = "refute_tb_vec_words"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_path_push_growth_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A push of a cursor frame that grows the buffer writes the capacity and the pointer"
+anchor = "        match tbAccessMem s p.allocId (tbExtractPtrTag? tag) off vecLenOffsetV2 .write with"
+replacement = "        match tbAccessMem s p.allocId (tbExtractPtrTag? tag) off vecLenOffsetV2 .read with"
+fixture_module = "SharedWriteRefutations"
+theorem_name = "refute_tb_path_push_growth"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_slice_reverse_first_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The reverse of a slice writes the first word of each pair"
+anchor = "      match tbAccessMem s1 a.allocId t a.offsetBytes.toNat 8 .write with"
+replacement = "      match tbAccessMem s1 a.allocId t a.offsetBytes.toNat 8 .read with"
+fixture_module = "SharedWriteRefutations"
+theorem_name = "refute_tb_slice_reverse"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_slice_reverse_second_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The reverse of a slice writes the second word of each pair"
+anchor = "        match tbAccessMem s2 b.allocId t b.offsetBytes.toNat 8 .write with"
+replacement = "        match tbAccessMem s2 b.allocId t b.offsetBytes.toNat 8 .read with"
+fixture_module = "SharedWriteRefutations"
+theorem_name = "refute_tb_slice_reverse"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_deque_slot_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Storing an element in a VecDeque writes its slot under Tree Borrows"
+anchor = "      match tbAccessMem st q.allocId tag (32 * start) (32 * count) .write with"
+replacement = "      match tbAccessMem st q.allocId tag (32 * start) (32 * count) .read with"
+fixture_module = "SharedWriteRefutations"
+theorem_name = "refute_tb_deque_push"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_deque_header_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Storing an element in a VecDeque writes its start and length under Tree Borrows"
+anchor = "      tbAccessMem s p.allocId loan (off + start) (stop - start) .write"
+replacement = "      tbAccessMem s p.allocId loan (off + start) (stop - start) .read"
+fixture_module = "SharedWriteRefutations"
+theorem_name = "refute_tb_deque_push"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false

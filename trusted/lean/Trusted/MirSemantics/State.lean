@@ -745,11 +745,11 @@ noncomputable def initStateV2 (p : Program) (q : Query) :
 mutual
   /-- Return `true` when `ty` is a reference, a `Box` (which the aliasing
   models treat like a unique reference), or a `Vec` (whose buffer pointer is
-  `Unique` too, and whose model-internal handle bytes no raw pointer may
-  reach, so no body holding one may also hold a raw pointer), or an option,
-  range, tuple, struct, or fixed-size array containing one. Kept exhaustive
-  over `MirTy` so adding new aggregate/container constructors forces updating
-  reference tracking. -/
+  `Unique` too), or an option, range, tuple, struct, or fixed-size array
+  containing one. In Profile v2, no body that holds one of these may also hold a
+  raw pointer (`bodyMixesRefsAndRawPtrsV2`), so none can reach the handle bytes
+  of a `Vec`. Kept exhaustive over `MirTy` so adding new aggregate/container
+  constructors forces updating reference tracking. -/
   noncomputable def tyHasRefV2 : MirTy → Bool
     | .ref _ _ => true
     | .array elem _ => tyHasRefV2 elem
@@ -1575,18 +1575,68 @@ about such a program are about watched runs (`Trusted.Framework.ofRunsTb`). -/
 noncomputable def programMayBreakRefsTb (p : Program) : Bool :=
   p.bodies.any bodyMayBreakRefsTb
 
+/-- Whether `ty` is an owner of memory next to which a run may not use raw
+pointers. No body with one runs while a body with a type that leads to such an
+owner is on the stack (`handlesClosedTb`). These are:
+
+- a `Box`, whose pointer is retagged like a unique reference,
+- an owner whose fields the model does not know,
+- a `Vec` whose elements have references or are such owners,
+- a type of the library that has a `Vec` and promises more about it than the
+  checks of `tbEndRun` ask. Capture gives each of these an id outside of the
+  ranges for the structs of a program (`StructIdRangeV2`), such as a `String`, a
+  `VecDeque`, and a `vec::IntoIter`,
+- a `vec::Drain` (`drainItemV2`), which borrows a `Vec` and repairs it only when
+  it is dropped. Capture still refuses it under Tree Borrows,
+- a byte `Cow`, which can own such a `Vec` too. -/
+noncomputable def isClosedOwnerTb : MirTy → Bool
+  | .box _ | .opaqueBoxedError | .opaqueHandle _ => true
+  | .vec elem => !isOwnedDataTyV2 elem
+  | .struct_ l fs =>
+    !(StructIdRangeV2.plain.has l.id || StructIdRangeV2.vectorView.has l.id) &&
+        tyListHasHeapHandleV2 fs ||
+      (drainItemV2 (.struct_ l fs)).isSome
+  | ty => isByteCow ty
+
+/-- Whether `ty` is or reaches an owner as in `isClosedOwnerTb`. -/
+noncomputable def tyHasBoxTb : MirTy → Bool :=
+  tyReachesTb isClosedOwnerTb
+
+/-- Whether the raw pointers of `user` may not be next to the `Vec`s and `Box`es
+that `owner` can reach.
+
+A `Vec` of plain data is not retagged and may be next to raw pointers. Capture
+checks its layout, so a raw pointer that reaches the handle has the effect that
+it has in the compiled program. Every operation on the `Vec` checks the handle
+again (`readVecFromRef`, `refValidInMemTb`), and `tbEndRun` checks those of the
+caller. A raw pointer to a sibling field can reach any other owner too, and the
+model does not check those, so they stay closed (`tyHasBoxTb`). The pointer in a
+byte `Arc` (`byteArcSlotTb`) leads to memory that has other owners. Nothing
+checks it at the end, so next to one all of them stay closed. -/
+noncomputable def handlesClosedTb (owner user : Body) : Bool :=
+  owner.locals.any tyHasBoxTb || user.locals.any (tyReachesTb byteArcSlotTb)
+
+/-- Whether `body` has a raw pointer to a slice whose elements own a heap buffer
+(`tyHasHandleSlicePtrV2`) for more than to read the length of a slice. The list
+has the type of each local with such a pointer, and `()` for every other one. -/
+noncomputable def bodyUsesHandleSlicePtrTb (body : Body) : Bool :=
+  bodyHasRawPtrLocalLoopTb body 0
+    (body.locals.map fun ty => if tyHasHandleSlicePtrV2 ty then ty else .unit)
+
 /-- Check for a local reaching an owned handle or a raw slice pointer
 to stored handles, together with a non-`FakeForPtrMetadata` raw pointer
-(`bodyHasRawPtrLocalTb`). Profile v3 Tree Borrows rejects this combination
-fail-closed so sibling-field raw pointers cannot observe or corrupt Anneal's
-hardcoded `Vec`/`Box` handle layouts. A single terminal copy from
-an immutable page is safe because no heap handle can be observed.
+(`bodyHasRawPtrLocalTb`) that may not be next to it (`handlesClosedTb`), or
+that leads to stored handles itself (`bodyUsesHandleSlicePtrTb`). Profile v3
+Tree Borrows rejects this combination fail-closed so sibling-field raw pointers
+cannot observe or corrupt what the model does not check. A single terminal copy
+from an immutable page is safe because no heap handle can be observed.
 A range predicate can only borrow immutable owners and entries.
 The slice check also covers the reserved layout for pairs of borrowed
 byte slices. They carry no `Vec` or `Box` for the ownership walk to find. -/
 noncomputable def bodyMixesHeapHandleAndRawPtrTb (body : Body) : Bool :=
   (body.locals.any tyHasHeapHandleTb || tyListHasHandleSlicePtrV2 body.locals) &&
     bodyHasRawPtrLocalTb body &&
+    (handlesClosedTb body body || bodyUsesHandleSlicePtrTb body) &&
     !tbArcCopyResult body && !tbBoundQuery body
 
 /-- Return `true` when any `VTableDesc` concrete receiver type in `vtables`
@@ -2086,8 +2136,9 @@ def FrameTb.mk (frameId : Nat) (frame : FrameState)
 (`StateTb.run`). At the end, it is `.unsupported` if the run has done something
 that is undefined behavior for a safe caller, or if safe code of the caller
 could go on to cause some (`tbEndRun`). To find out, it gives some pointers of
-the caller tags of their own at the start (`tbTrackPointers`). No step of the
-run fails or succeeds because of them.
+the caller tags of their own at the start (`tbTrackPointers`), and the caller
+some references (`tbWitness`). No step of the run fails or succeeds because of
+them.
 
 Like the byte order, this is a parameter of the machine. `unwatchedRuns` is the
 default for statements about runs. A claim about a program chooses it by the
@@ -2102,12 +2153,13 @@ class RunWatch where
 /-- What a watched run keeps: its arguments with their types and tags, the tags
 of the pointers that were in memory at its start (`memTags`), the type metadata
 of its first body, whether that is an `unsafe fn`, and whether it has entered a
-body that can break references (`bodyMayBreakRefsTb`). `tracked` are the tags
-that the run gave to pointers of its caller, each with its allocation
-(`tbTrackPointers`). The end of the run needs all this (`tbCallerSafe`).
-`fnPtrs` says whether the program can read a function pointer
-(`programHasFnPtrTb`). In a run that is not watched, this stays as it is by
-default in `StateTb`. -/
+body that can break references (`bodyMayBreakRefsTb`) and one with raw pointers
+(`bodyUsesRawPtrTb`). `tracked` are the tags that the run gave to pointers of
+its caller, each with its allocation (`tbTrackPointers`). `witnesses` are
+references that the caller has meanwhile to its allocations, in the same form
+(`tbWitness`). The end of the run needs all this (`tbCallerSafe`). `fnPtrs` says
+whether the program can read a function pointer (`programHasFnPtrTb`). In a run
+that is not watched, this stays as it is by default in `StateTb`. -/
 structure TbRun where
   argTys : List MirTy := []
   args : List Val := []
@@ -2118,6 +2170,8 @@ structure TbRun where
   mayBreakRefs : Bool := false
   tracked : List (AllocId × Nat) := []
   fnPtrs : Bool := false
+  rawPtrsUsed : Bool := false
+  witnesses : List (AllocId × Nat) := []
 
 /-- Whole-machine state under Tree Borrows execution (`MirProfileV3Tb`). -/
 structure StateTb where
@@ -2495,7 +2549,8 @@ mutual
   /-- Mixed owners may contain vectors and shared views. Only byte pairs
   and byte Cows can carry borrows into a vector. A replacement leaf
   owns its upper bound, a spliced child its optional separator. Keep
-  both out of raw pointees, which must never expose a handle's bytes. -/
+  both out of the raw pointee grammar, in which no type has a handle. A raw
+  pointer to another field can still reach the handle (`handlesClosedTb`). -/
   noncomputable def isBufferOwnerTb : MirTy → Bool
     | .opaqueBoxedError | .opaqueHandle _ => true
     | .vec elem => isBytePairTb elem || isByteCow elem || isSplicedChild elem ||
@@ -3737,8 +3792,9 @@ that is stored in memory does not, nor does a raw pointer that the caller
 passes. What a trait object hides can store both.
 
 The pointer in a `Vec` or `Box` does not count, because its buffer is an
-allocation of its own. Nor do raw pointers if the function is unsafe, because
-the end of its run asks nothing about them (`tbPointersKept`). -/
+allocation of its own. (`asksPlainVecsTb` is about a `Vec` without a buffer.)
+Nor do raw pointers if the function is unsafe, because the end of its run asks
+nothing about them (`tbPointersKept`). -/
 noncomputable def tbNeedsTracking (body : Body) (tmeta : TbTypeMeta)
     (tys : List MirTy) : Bool :=
   let pinned (facts : MiriTypeFacts) : Bool :=
@@ -3747,6 +3803,15 @@ noncomputable def tbNeedsTracking (body : Body) (tmeta : TbTypeMeta)
     tys.any tyStoresRefTb || tyListHasDynV2 tys ||
     tmeta.localFacts.any (fun x => pinned x.2) ||
     tmeta.structFieldFacts.any (fun x => pinned x.2)
+
+/-- Whether an argument of type `ty` can lead to a place that the caller shares
+with others and that the machine lets the run write to all the same. That is so
+for the buffer of a `Vec` or `Box` behind a shared reference: the reference does
+not restrict the pointer in it. -/
+noncomputable def tyNeedsWitnessTb (ty : MirTy) : Bool :=
+  tyReachesTb (fun ty => match ty with
+    | .ref .shared pt => tyHasHeapHandleTb pt
+    | _ => false) ty
 
 /-- A tag for a pointer that has the tag `tag`: a new one if that is the root
 tag of an allocation. The new one is made from the root tag. It permits every
@@ -3814,10 +3879,29 @@ noncomputable def tbTrackPointers (st : StateTb) : StateTb :=
     memTags := memTags
     run := { st.run with argTags := argTags, memTags := memTags } }
 
-/-- Record that a run enters `body`. The caller of this adds the frame. -/
+/-- Give the caller of the run a shared reference to the allocation `a`, which
+stands for those that safe code can have to parts of it. It has the size 0, so
+that the machine does not count it as an access. It permits to read each byte
+all the same, until something writes this byte through another pointer
+(`tbReadOnlyKept`). If the allocation permits none, the caller gets none. That
+is so for freed memory, where it has no place either. -/
+noncomputable def tbWitness (st : StateTb) (a : Allocation) : StateTb :=
+  match tbReborrowOnePtr st Option.none .default_ false .shared false
+      ⟨Option.some a.allocId, 0, .isize⟩
+      (.ptrTag (tbLookupRootTag a.allocId st.allocRootTags))
+      { isFreeze := true } 0 with
+  | .ok (st, .ptrTag (Option.some tag)) =>
+    { st with run := { st.run with
+        witnesses := (a.allocId, tag) :: st.run.witnesses } }
+  | _ => st
+
+/-- Record that a run enters `body`. The caller of this adds the frame. A body
+that uses raw pointers can always break references (`bodyMayBreakRefsTb`). -/
 noncomputable def tbEnterBody (body : Body) (st : StateTb) : StateTb :=
   if !bodyMayBreakRefsTb body then st
-  else { st with run := { st.run with mayBreakRefs := true } }
+  else { st with run := { st.run with
+    mayBreakRefs := true
+    rawPtrsUsed := st.run.rawPtrsUsed || bodyUsesRawPtrTb body } }
 
 /-- Whether `ty` is the type of a function pointer. -/
 noncomputable def tyIsFnPtrTb : MirTy → Bool
@@ -3907,6 +3991,8 @@ noncomputable def initStateTbWith [runs : RunWatch] (p : Program) (progMeta : Tb
                     fnPtrs := programHasFnPtrTb p } }
                   let st := if tbNeedsTracking body entryMeta paramTys then
                     tbTrackPointers st else st
+                  let st := if paramTys.any tyNeedsWitnessTb then
+                    q.callerMem.allocations.foldl tbWitness st else st
                   let lTags := tbInitCallLocalTags body.argumentCount
                     st.run.argTags 0 body.locals
                   .ok { tbEnterBody body st with

@@ -1633,8 +1633,8 @@ theorem refute_stub_boundary_tb_requires_profile_v3 :
   rfl
 
 private def tbHeapRawMixStructTy : MirTy :=
-  .struct_ { id := 9105, size := 32, alignLog2 := 3, fieldOffsets := [0, 8] }
-    [.int .i64 false, .vec (.int .i8 false)]
+  .struct_ { id := 9105, size := 16, alignLog2 := 3, fieldOffsets := [0, 8] }
+    [.int .i64 false, .box (.int .i8 false)]
 
 private def tbHeapRawMixBody : Body :=
   { argumentCount := 1
@@ -1651,10 +1651,10 @@ private def tbHeapRawMixProg : Program :=
     pointerWidthBits := 64
     mirProfileVersion := 3 }
 
-/-- Guard `boundary_tb_rejects_heap_handle_raw_ptr_mix`: `BodyStaticAdmittedTb`
-rejects a Profile v3 body mixing a `Vec`-bearing struct reference with a raw
+/-- Guard `boundary_tb_rejects_box_raw_ptr_mix`: `BodyStaticAdmittedTb` rejects
+a Profile v3 body mixing a reference to a struct that stores a `Box` with a raw
 pointer local. -/
-theorem refute_boundary_tb_rejects_heap_handle_raw_ptr_mix :
+theorem refute_boundary_tb_rejects_box_raw_ptr_mix :
     BodyStaticAdmittedTb tbHeapRawMixProg tbHeapRawMixBody = false :=
   rfl
 
@@ -1664,7 +1664,7 @@ private def tbStubHeapRawMixBody : Body :=
     isExternal := true
     identity := "guard::tb_stub_heap_raw_mix"
     locals :=
-      [.unit, .ref .shared (.vec (.int .i8 false)),
+      [.unit, .ref .shared (.box (.int .i8 false)),
        .rawPtr .shared (.int .i64 false)]
     basicBlocks := [] }
 
@@ -1675,10 +1675,9 @@ private def tbStubHeapRawMixProg : Program :=
     pointerWidthBits := 64
     mirProfileVersion := 3 }
 
-/-- Guard `stub_boundary_tb_rejects_heap_handle_raw_ptr_mix`:
-`StubBodyStaticAdmittedTb` rejects a Profile v3 stub mixing `&Vec<u8>` with
-`*const u64`. -/
-theorem refute_stub_boundary_tb_rejects_heap_handle_raw_ptr_mix :
+/-- Guard `stub_boundary_tb_rejects_box_raw_ptr_mix`: `StubBodyStaticAdmittedTb`
+rejects a Profile v3 stub mixing `&Box<u8>` with `*const u64`. -/
+theorem refute_stub_boundary_tb_rejects_box_raw_ptr_mix :
     StubBodyStaticAdmittedTb tbStubHeapRawMixProg tbStubHeapRawMixBody = false :=
   rfl
 
@@ -1742,6 +1741,88 @@ theorem refute_boundary_tb_entry_by_value :
     }
     ClaimEntryTb body ⟨[.bool true], pointerInMemory⟩ :=
   ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩
+
+/-- The body of a function with one parameter of type `ty`. -/
+private def pointerBody (ty : MirTy) : Body :=
+  { argumentCount := 1
+    locals := [.unit, ty]
+    basicBlocks := [{ statements := [], terminator := .return_ }]
+    identity := "guard_mutation::pointer_bytes" }
+
+/-- Allocation `aid` with eight-byte words of the given provenance, whose bytes
+are the given number and then zeros. -/
+private noncomputable def pointerWords (aid : AllocId)
+    (words : List (Option AllocId × UInt8)) (alignLog2 : Nat := 3) :
+    Allocation :=
+  { allocId := aid, alignLog2 := alignLog2, mutability := .mut
+    bytes := words.flatMap fun (prov, n) =>
+      .init n prov :: List.replicate 7 (.init 0 prov) }
+
+/-- Guards `boundary_tb_entry_vec_pointer_bytes`,
+`boundary_tb_entry_field_offset`, and `boundary_tb_entry_pointer_offset`: as
+`refute_boundary_tb_entry_pointer_bytes` for the pointer of a `Vec<u8>` in the
+second field of a struct, which is not at the start of its allocation. -/
+theorem refute_boundary_tb_entry_vec_pointer_bytes :
+    let layout : StructLayout :=
+      { id := 9106, size := 32, alignLog2 := 3, fieldOffsets := [0, 8] }
+    ClaimEntryTb
+      (pointerBody (.ref .shared
+        (.struct_ layout [.int .i64 false, .vec (.int .i8 false)])))
+      ⟨[.ptr ⟨some 2, 8, .isize⟩], ⟨[pointerWords 1 [(none, 5)] 0,
+        pointerWords 2 [(none, 0), (none, 7), (none, 8), (some 1, 0),
+          (none, 8)]]⟩⟩ :=
+  ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl, rfl⟩
+
+/-- Guards `boundary_tb_entry_empty_vec`, `boundary_tb_entry_empty_vec_only`,
+and `boundary_tb_entry_empty_vec_both`: if a `Vec` has no buffer, its pointer
+has no provenance either, although it can lead into allocation 1. That also goes
+for a `Vec` in an `Option`. -/
+theorem refute_boundary_tb_entry_empty_vec :
+    let vec : MirTy := .vec (.int .i8 false)
+    let entry (ty : MirTy) (cap : UInt8) (to : Option AllocId) :=
+      ClaimEntryTb (pointerBody (.ref .shared ty)) ⟨[.ptr ⟨some 2, 0, .isize⟩],
+        ⟨[pointerWords 1 [(none, 5)] 0,
+          pointerWords 2 [(none, cap), (to, 1), (none, 0)]]⟩⟩
+    entry vec 0 none ∧ ¬ entry vec 0 (some 1) ∧ entry (.option vec) 0 none ∧
+      ¬ entry (.option vec) 0 (some 1) := by
+  refine ⟨⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl, rfl⟩, fun h => ?_,
+    ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩, fun h => ?_⟩
+  · exact Bool.noConfusion (h.2.2 : false = true)
+  · exact Bool.noConfusion (h.2 : false = true)
+
+/-- Guards `boundary_tb_plain_vecs`, `boundary_tb_plain_vecs_unsafe`, and
+`boundary_tb_plain_vecs_tracked`: which functions have that condition. -/
+theorem refute_boundary_tb_plain_vecs :
+    let byte : MirTy := .int .i8 false
+    let vec : MirTy := .vec byte
+    let asks (tys : List MirTy) (isUnsafe : Bool := false) : Bool :=
+      asksPlainVecsTb { pointerBody byte with
+        locals := .unit :: tys, argumentCount := tys.length
+        isUnsafe := isUnsafe }
+    [vec, .ref .mut vec, .ref .mut (.option vec), .ref .shared (.slice vec),
+        .ref .mut (.array vec 2), .ref .mut (.vec vec)].all
+          (fun ty => asks [ty]) = true ∧
+      asks [.ref .mut byte] = false ∧ asks [.ref .mut vec] true = false ∧
+      asks [.ref .mut vec, .ref .mut (.ref .mut byte)] = false ∧
+      asks [.ref .mut vec, .rawPtr .shared byte] = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `boundary_tb_entry_nested_vec` and
+`boundary_tb_entry_value_pointers`: the condition does not follow a `Vec` to
+another one, or a `Box` that is passed by value, so it must accept every such
+caller. -/
+theorem refute_boundary_tb_entry_unknown_pointers :
+    let word : MirTy := .int .i64 false
+    let handle (to : AllocId) : List (Option AllocId × UInt8) :=
+      [(none, 1), (some to, 0), (none, 1)]
+    ClaimEntryTb (pointerBody (.ref .shared (.vec (.vec word))))
+        ⟨[.ptr ⟨some 3, 0, .isize⟩], ⟨[pointerWords 1 [(none, 5)],
+          pointerWords 2 (handle 1), pointerWords 3 (handle 2)]⟩⟩ ∧
+      ClaimEntryTb (pointerBody (.box (.box word)))
+        ⟨[.boxPtr ⟨some 2, 0, .isize⟩ none], ⟨[pointerWords 1 [(none, 5)],
+          pointerWords 2 [(some 1, 0)]]⟩⟩ :=
+  ⟨⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩⟩
 
 /-- Guard `boundary_tb_pointer_types`: a claim has no condition on the bytes of
 the caller if one of these types is behind a parameter. They store a pointer, or

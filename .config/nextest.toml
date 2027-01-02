@@ -113,6 +113,13 @@ filter = 'test(/init_replace_states_a_claim_about_two_functions|init_compares_a_
 threads-required = 2
 slow-timeout = { period = "150s", terminate-after = 6 }
 
+# The proofs in these tests follow the borrow trees of whole functions, some of
+# them with a loop. In CI, next to three other tests, the slowest one took 533s.
+[[profile.default.overrides]]
+filter = 'test(/^tree_borrows_e2e::/)'
+threads-required = 2
+slow-timeout = { period = "150s", terminate-after = 4 }
+
 # The redb leaf edit proof checks four extra captures and a 483-slot
 # insertion frame. With a cold proof cache, compilation and replay have
 # exceeded 1200s. Allow 30 minutes here and in ws-test.

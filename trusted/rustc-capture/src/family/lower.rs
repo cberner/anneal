@@ -1610,7 +1610,9 @@ impl<'tcx> LoweringCtx<'tcx> {
                 Ok(FamilyCoreCallOp::NonNullNewUnchecked(pointee))
             }
             "core::ptr::const_ptr::<impl *const T>::is_aligned"
-            | "core::ptr::mut_ptr::<impl *mut T>::is_aligned" => {
+            | "core::ptr::mut_ptr::<impl *mut T>::is_aligned"
+            | "core::ptr::const_ptr::<impl *const T>::align_offset"
+            | "core::ptr::mut_ptr::<impl *mut T>::align_offset" => {
                 let mutability = if path.contains("mut_ptr") {
                     ir::Mutability::Mut
                 } else {
@@ -1618,6 +1620,9 @@ impl<'tcx> LoweringCtx<'tcx> {
                 };
                 let raw = self.normalize_ty(arg_ty(0)?)?;
                 let pointee = self.lower_pointee_layout_ty(raw, path)?;
+                if path.ends_with("::align_offset") {
+                    return Ok(FamilyCoreCallOp::PtrAlignOffset { mutability, pointee });
+                }
                 Ok(FamilyCoreCallOp::PtrIsAligned { mutability, pointee })
             }
             "core::ptr::read_unaligned"
@@ -3877,6 +3882,7 @@ fn family_uses_param_nested(family: &FamilyBody, slot: usize) -> bool {
                     | FamilyCoreCallOp::PtrAdd { pointee: t, .. }
                     | FamilyCoreCallOp::PtrIsNull { pointee: t, .. }
                     | FamilyCoreCallOp::PtrIsAligned { pointee: t, .. }
+                    | FamilyCoreCallOp::PtrAlignOffset { pointee: t, .. }
                     | FamilyCoreCallOp::PtrReadUnaligned { ty: t, .. }
                     | FamilyCoreCallOp::PtrWriteUnaligned { ty: t }
                     | FamilyCoreCallOp::PtrCopyNonoverlapping { elem: t, .. }
@@ -4104,6 +4110,7 @@ fn visit_concrete_tys_in_family_block<'a>(
                 | FamilyCoreCallOp::PtrAdd { pointee: ty, .. }
                 | FamilyCoreCallOp::PtrIsNull { pointee: ty, .. }
                 | FamilyCoreCallOp::PtrIsAligned { pointee: ty, .. }
+                | FamilyCoreCallOp::PtrAlignOffset { pointee: ty, .. }
                 | FamilyCoreCallOp::PtrReadUnaligned { ty, .. }
                 | FamilyCoreCallOp::PtrWriteUnaligned { ty }
                 | FamilyCoreCallOp::PtrCopyNonoverlapping { elem: ty, .. }

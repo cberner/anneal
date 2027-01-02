@@ -495,19 +495,19 @@ theorem ReachesV2.head {p : Program} {s₁ s₂ s₃ : State}
   | refl => exact ReachesV2.tail (ReachesV2.refl s₁) h_first
   | tail _ h_last ih => exact ReachesV2.tail ih h_last
 
-/-- Whether every basic block of every body in `p` contains no returning
-`CoreCallOp.fmtWriteStr` terminator, making `StepV2` everywhere
-deterministic. -/
-@[expose] noncomputable def programHasNoFmtWriteStr (p : Program) : Bool :=
+/-- Whether no basic block of a body in `p` ends in a returning call of an
+operation with a choice of results, which makes `StepV2` deterministic in each
+state. -/
+@[expose] noncomputable def programHasNoChoice (p : Program) : Bool :=
   p.bodies.all (fun b =>
-    b.basicBlocks.all (fun bb => (fmtWriteStrTerm? bb.terminator).isNone))
+    b.basicBlocks.all (fun bb => (choiceTerm? bb.terminator).isNone))
 
 /-- Choice `0` is always admissible under `ValidChoiceV2`. -/
 theorem validChoiceV2_zero (p : Program) (s : State) : ValidChoiceV2 p s 0 := by
   unfold ValidChoiceV2
-  cases isFmtWriteStrStepV2 p s with
-  | true => exact Or.inl rfl
-  | false => rfl
+  cases choiceStepOpV2? p s with
+  | some _ => exact Or.inl rfl
+  | none => rfl
 
 private theorem list_all_getElem {α : Type} {f : α → Bool} :
     ∀ {xs : List α} {i : Nat} {x : α},
@@ -529,12 +529,12 @@ private theorem list_all_getElem {α : Type} {f : α → Bool} :
       rw [hFa] at hAll
       exact list_all_getElem hAll hGet
 
-/-- When `programHasNoFmtWriteStr p = true`, `isFmtWriteStrStepV2 p s = false`
+/-- When `programHasNoChoice p = true`, `choiceStepOpV2? p s = none`
 for every state `s`. -/
-theorem isFmtWriteStrStepV2_false_of_noFmt {p : Program}
-    (hNoFmt : programHasNoFmtWriteStr p = true) (s : State) :
-    isFmtWriteStrStepV2 p s = false := by
-  unfold isFmtWriteStrStepV2
+theorem choiceStepOpV2_none_of_noChoice {p : Program}
+    (hNoChoice : programHasNoChoice p = true) (s : State) :
+    choiceStepOpV2? p s = none := by
+  unfold choiceStepOpV2?
   cases hFrames : s.frames with
   | nil => rfl
   | cons frame callers =>
@@ -567,20 +567,20 @@ theorem isFmtWriteStrStepV2_false_of_noFmt {p : Program}
           | none =>
             unfold activeFrameBody at hBody
             rw [hSys] at hBody
-            have hBAll := list_all_getElem hNoFmt hBody
+            have hBAll := list_all_getElem hNoChoice hBody
             have hBbOk := list_all_getElem hBAll hBb
-            cases hTerm : fmtWriteStrTerm? bb.terminator with
+            cases hTerm : choiceTerm? bb.terminator with
             | none => rfl
             | some _ =>
               rw [hTerm] at hBbOk
               cases hBbOk
 
-/-- When `programHasNoFmtWriteStr p = true`, `evalStepV2Choice` agrees with
+/-- When `programHasNoChoice p = true`, `evalStepV2Choice` agrees with
 `evalStepV2` on every state and choice. -/
-theorem evalStepV2Choice_eq_of_noFmt {p : Program}
-    (hNoFmt : programHasNoFmtWriteStr p = true) (c : Choice) (s : State) :
+theorem evalStepV2Choice_eq_of_noChoice {p : Program}
+    (hNoChoice : programHasNoChoice p = true) (c : Choice) (s : State) :
     evalStepV2Choice p c s = evalStepV2 p s := by
-  have hFalse := isFmtWriteStrStepV2_false_of_noFmt hNoFmt s
+  have hFalse := choiceStepOpV2_none_of_noChoice hNoChoice s
   unfold evalStepV2Choice
   cases hEv : evalStepV2 p s with
   | step _ => rfl
@@ -590,7 +590,7 @@ theorem evalStepV2Choice_eq_of_noFmt {p : Program}
     | undefined => rfl
     | unsupported =>
       dsimp only
-      unfold isFmtWriteStrStepV2 at hFalse
+      unfold choiceStepOpV2? at hFalse
       cases hFrames : s.frames with
       | nil => rfl
       | cons frame callers =>
@@ -613,9 +613,10 @@ theorem evalStepV2Choice_eq_of_noFmt {p : Program}
             | false => rfl
             | true =>
               rw [hIdx] at hFalse
-              cases hTerm : fmtWriteStrTerm? bb.terminator with
+              cases hTerm : choiceTerm? bb.terminator with
               | none => rfl
-              | some _ =>
+              | some r =>
+                let ⟨op, _⟩ := r
                 rw [hTerm] at hFalse
                 cases hFalse
 
@@ -680,11 +681,11 @@ theorem execOutcomeStateV2_of_reaches
       exact ⟨fuel₂, h_e₁⟩
 
 /-- `execOutcomeStateV2_of_reaches` for arbitrary `onFault` when
-`programHasNoFmtWriteStr p = true`. -/
-theorem execOutcomeStateV2_of_reaches_of_noFmt
+`programHasNoChoice p = true`. -/
+theorem execOutcomeStateV2_of_reaches_of_noChoice
     {p : Program} {onDone : TerminalOut → Prop} {onFault : FaultKind → Prop}
     {s₁ s₂ : State} {fuel : Nat}
-    (h_noFmt : programHasNoFmtWriteStr p = true)
+    (h_noChoice : programHasNoChoice p = true)
     (h_exec : execOutcomeStateV2 p onDone onFault fuel s₁)
     (h_reach : ReachesV2 p s₁ s₂) :
     ∃ fuel', execOutcomeStateV2 p onDone onFault fuel' s₂ := by
@@ -696,7 +697,7 @@ theorem execOutcomeStateV2_of_reaches_of_noFmt
     | zero => exact False.elim h_e₁
     | succ fuel₂ =>
       let ⟨c, _, h_eval⟩ := h_step
-      rw [evalStepV2Choice_eq_of_noFmt h_noFmt c sMid] at h_eval
+      rw [evalStepV2Choice_eq_of_noChoice h_noChoice c sMid] at h_eval
       change (match evalStepV2 p sMid with
         | .step st' => execOutcomeStateV2 p onDone onFault fuel₂ st'
         | .done out => onDone out
@@ -748,11 +749,11 @@ theorem exists_terminal_of_execOutcomeStateV2
         exact ⟨s, .fault .undefined, ReachesV2.refl s, h_st, h_exec⟩
 
 /-- `exists_terminal_of_execOutcomeStateV2` for arbitrary `onFault` when
-`programHasNoFmtWriteStr p = true`. -/
-theorem exists_terminal_of_execOutcomeStateV2_of_noFmt
+`programHasNoChoice p = true`. -/
+theorem exists_terminal_of_execOutcomeStateV2_of_noChoice
     {p : Program} {onDone : TerminalOut → Prop} {onFault : FaultKind → Prop}
     {fuel : Nat} {s : State}
-    (h_noFmt : programHasNoFmtWriteStr p = true)
+    (h_noChoice : programHasNoChoice p = true)
     (h_exec : execOutcomeStateV2 p onDone onFault fuel s) :
     ∃ s_end res, ReachesV2 p s s_end ∧ StepV2 p s_end res ∧
       match res with
@@ -767,7 +768,7 @@ theorem exists_terminal_of_execOutcomeStateV2_of_noFmt
       | .done out => onDone out
       | .fault k => onFault k) at h_exec
     have h_step0 : StepV2 p s (evalStepV2 p s) :=
-      ⟨0, validChoiceV2_zero p s, evalStepV2Choice_eq_of_noFmt h_noFmt 0 s⟩
+      ⟨0, validChoiceV2_zero p s, evalStepV2Choice_eq_of_noChoice h_noChoice 0 s⟩
     cases h_eval : evalStepV2 p s with
     | step s' =>
       rw [h_eval] at h_exec h_step0
@@ -806,10 +807,10 @@ theorem not_infinite_trace_of_execOutcomeStateV2
       (fun n => trace (n + 1)) h_exec (fun n => h_steps (n + 1))
 
 /-- `not_infinite_trace_of_execOutcomeStateV2` for arbitrary `onFault` when
-`programHasNoFmtWriteStr p = true`. -/
-theorem not_infinite_trace_of_execOutcomeStateV2_of_noFmt
+`programHasNoChoice p = true`. -/
+theorem not_infinite_trace_of_execOutcomeStateV2_of_noChoice
     {p : Program} {onDone : TerminalOut → Prop} {onFault : FaultKind → Prop}
-    (h_noFmt : programHasNoFmtWriteStr p = true) :
+    (h_noChoice : programHasNoChoice p = true) :
     ∀ {fuel : Nat} (trace : Nat → State),
       execOutcomeStateV2 p onDone onFault fuel (trace 0) →
       (∀ n : Nat, StepV2 p (trace n) (.step (trace (n + 1)))) →
@@ -817,13 +818,13 @@ theorem not_infinite_trace_of_execOutcomeStateV2_of_noFmt
   | 0, _, h_exec, _ => h_exec
   | fuel + 1, trace, h_exec, h_steps => by
     let ⟨c, _, h_eval⟩ := h_steps 0
-    rw [evalStepV2Choice_eq_of_noFmt h_noFmt c (trace 0)] at h_eval
+    rw [evalStepV2Choice_eq_of_noChoice h_noChoice c (trace 0)] at h_eval
     change (match evalStepV2 p (trace 0) with
       | .step st' => execOutcomeStateV2 p onDone onFault fuel st'
       | .done out => onDone out
       | .fault k => onFault k) at h_exec
     rw [h_eval] at h_exec
-    exact not_infinite_trace_of_execOutcomeStateV2_of_noFmt h_noFmt
+    exact not_infinite_trace_of_execOutcomeStateV2_of_noChoice h_noChoice
       (fun n => trace (n + 1)) h_exec (fun n => h_steps (n + 1))
 
 /-- Exact-outcome adequacy theorem for Profile v2 `execProgV2`: derives

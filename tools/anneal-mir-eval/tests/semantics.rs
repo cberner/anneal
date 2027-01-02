@@ -6943,7 +6943,7 @@ fn raw_ptr_guards_slice_ptr_unaligned_and_copy_core_calls() {
             &is_aligned_prog,
             0,
             &[Val::Ptr(PtrVal { alloc_id: Some(10), offset_bytes: 1, width: IntWidth::Isize })],
-            aligned_cm,
+            aligned_cm.clone(),
             16,
             &cfg,
         ),
@@ -6954,12 +6954,53 @@ fn raw_ptr_guards_slice_ptr_unaligned_and_copy_core_calls() {
             &is_aligned_prog,
             0,
             &[Val::Ptr(PtrVal { alloc_id: Some(10), offset_bytes: 4, width: IntWidth::Isize })],
-            low_align_cm,
+            low_align_cm.clone(),
             16,
             &cfg,
         ),
         FaultKind::Unsupported,
     );
+
+    // PtrAlignOffset follows the choice 0: no offset if the pointer can have
+    // the alignment already, and the failure `usize::MAX` if it cannot.
+    let align_offset_prog = mk_prog(
+        vec![Ty::Int(IntTy::USIZE), raw_const_u32.clone(), Ty::Int(IntTy::USIZE)],
+        CoreCallOp::PtrAlignOffset { mutability: Mutability::Shared, pointee: u32_ty.clone() },
+        vec![
+            Operand::Copy { local: 1, projection: Vec::new() },
+            Operand::Copy { local: 2, projection: Vec::new() },
+        ],
+    );
+    let align_offset = |alloc_id, offset_bytes, align, memory: &CallerMemory| {
+        let ptr = PtrVal { alloc_id, offset_bytes, width: IntWidth::Isize };
+        eval_body_with_caller_mem(
+            &align_offset_prog,
+            0,
+            &[Val::Ptr(ptr), Val::usize_val(align)],
+            memory.clone(),
+            16,
+            &cfg,
+        )
+    };
+    for (alloc_id, offset, align, memory, want) in [
+        (None, 0, 64, &aligned_cm, 0),
+        (None, 4, 64, &aligned_cm, u64::MAX),
+        (None, 3, 1, &aligned_cm, 0),
+        (Some(10), 4, 64, &aligned_cm, 0),
+        (Some(10), 1, 64, &aligned_cm, u64::MAX),
+        (Some(10), 2, 2, &aligned_cm, 0),
+        (Some(10), 1, 64, &low_align_cm, 0),
+        (Some(11), 1, 64, &aligned_cm, 0),
+    ] {
+        assert_returned(&align_offset(alloc_id, offset, align, memory), Val::usize_val(want));
+    }
+    for align in [0, 3, 48, u64::MAX] {
+        let trace = align_offset(None, 0, align, &aligned_cm);
+        assert!(
+            matches!(trace.outcome, Outcome::Aborted { .. }),
+            "a call with the alignment {align} must panic: {trace:?}"
+        );
+    }
 
     // 3. PtrReadUnaligned & PtrWriteUnaligned at unaligned offset 1
     let ro_bytes_cm = CallerMemory {

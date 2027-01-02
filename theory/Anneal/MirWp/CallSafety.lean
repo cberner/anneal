@@ -406,11 +406,11 @@ theorem evalStepV2_entryProgForBody (p : Program) (defId : DefId) (s : State) :
                     | _ => rfl
               | _ => rfl
 
-/-- `isFmtWriteStrStepV2` ignores `p.entryDefId`. -/
-theorem isFmtWriteStrStepV2_entryProgForBody (p : Program) (defId : DefId)
+/-- `choiceStepOpV2?` ignores `p.entryDefId`. -/
+theorem choiceStepOpV2_entryProgForBody (p : Program) (defId : DefId)
     (s : State) :
-    isFmtWriteStrStepV2 (entryProgForBody p defId) s =
-      isFmtWriteStrStepV2 p s :=
+    choiceStepOpV2? (entryProgForBody p defId) s =
+      choiceStepOpV2? p s :=
   rfl
 
 /-- `ValidChoiceV2` ignores `p.entryDefId`. -/
@@ -419,18 +419,19 @@ theorem validChoiceV2_entryProgForBody_iff (p : Program) (defId : DefId)
     ValidChoiceV2 (entryProgForBody p defId) s c ↔ ValidChoiceV2 p s c :=
   Iff.rfl
 
-/-- `evalFmtWriteStrStepV2` ignores `p.entryDefId`. -/
-theorem evalFmtWriteStrStepV2_entryProgForBody (p : Program) (defId : DefId)
+/-- `evalChoiceStepV2` ignores `p.entryDefId`. -/
+theorem evalChoiceStepV2_entryProgForBody (p : Program) (defId : DefId)
     (body : Body) (frame : FrameState) (callers : List FrameState)
-    (mem : MemoryState) (cm : CallerMemory) (args : List Operand) (dst : Place)
-    (target : BasicBlockId) (unwind : UnwindAction) (c : Choice) :
-    evalFmtWriteStrStepV2 (entryProgForBody p defId) body frame callers mem cm
-        args dst target unwind c =
-      evalFmtWriteStrStepV2 p body frame callers mem cm args dst target unwind
+    (mem : MemoryState) (cm : CallerMemory) (op : CoreCallOp)
+    (args : List Operand) (dst : Place) (target : BasicBlockId)
+    (unwind : UnwindAction) (c : Choice) :
+    evalChoiceStepV2 (entryProgForBody p defId) body frame callers mem cm
+        op args dst target unwind c =
+      evalChoiceStepV2 p body frame callers mem cm op args dst target unwind
         c := by
-  dsimp only [evalFmtWriteStrStepV2]
+  dsimp only [evalChoiceStepV2]
   cases (!dst.projection.isEmpty ||
-      !coreCallOperandsAdmittedV2 frame.locals .fmtWriteStr args dst) with
+      !coreCallOperandsAdmittedV2 frame.locals op args dst) with
   | true => rfl
   | false =>
     dsimp only [ite_false_eq_true']
@@ -487,17 +488,12 @@ theorem evalStepV2Choice_entryProgForBody (p : Program) (defId : DefId)
               | false => rfl
               | true =>
                 dsimp only [ite_true_eq_true']
-                cases fmtWriteStrTerm? bb.terminator with
+                cases choiceTerm? bb.terminator with
                 | none => rfl
                 | some t =>
-                  cases t with
-                  | mk args t2 =>
-                    cases t2 with
-                    | mk dst t3 =>
-                      cases t3 with
-                      | mk target unwind =>
-                        exact evalFmtWriteStrStepV2_entryProgForBody p defId body
-                          frame callers mem callerMem args dst target unwind c
+                  let ⟨op, args, dst, target, unwind⟩ := t
+                  exact evalChoiceStepV2_entryProgForBody p defId body
+                    frame callers mem callerMem op args dst target unwind c
     | _ => rfl
 
 /-- `StepV2` ignores `p.entryDefId`. -/

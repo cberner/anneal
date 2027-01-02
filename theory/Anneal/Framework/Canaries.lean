@@ -16,6 +16,7 @@ public import Trusted.Framework.Instances
 public import Trusted.Framework.Bridge
 public import Trusted.MirSemantics.CanaryFixtures
 public import Anneal.MirWp
+public import Anneal.MirWp.TbChoice
 public import Anneal.MirWp.V2Memory
 public import Anneal.MirWp.V2StepShield
 public import Anneal.Framework
@@ -2297,6 +2298,7 @@ theorem canary_panic_abstraction_gap_and_non_ub_assert_negative_controls :
     cases q with
     | mk args cm =>
       dsimp [MirProfileV2, mkMirExecutionModel] at hDom hFault
+      have hFault := hFault.2
       have hValCm : validCallerMemory cm = true := hDom.1
       have hChk : checkArgsMatchV2 args
           (((canaryPtrAssertBody kind).locals.drop 1).take
@@ -2397,8 +2399,8 @@ theorem canary_panic_abstraction_gap_and_non_ub_assert_negative_controls :
                   cases hEndStep
             | false =>
               have hStep0 : ∀ w, evalStepV2Choice ep w s0 = .fault .unsupported := fun w => by
-                have hNoFmt : Anneal.MirWp.programHasNoFmtWriteStr ep = true := rfl
-                rw [Anneal.MirWp.evalStepV2Choice_eq_of_noFmt hNoFmt]
+                have hNoChoice : Anneal.MirWp.programHasNoChoice ep = true := rfl
+                rw [Anneal.MirWp.evalStepV2Choice_eq_of_noChoice hNoChoice]
                 change (if assertMsgMayPanicV2 kind false then
                   evalSingleFrameUnwindPanicV2 (canaryPtrAssertBody kind)
                     { defId := 0, blockIdx := 0, stmtIdx := 0,
@@ -2721,15 +2723,16 @@ byte. -/
 
 /-- A state whose step is a fault reaches only itself. -/
 private theorem reachesTbWith_only_self {p : Program} {progMeta : TbProgramMeta}
-    {s₀ s : StateTb} (hReach : ReachesTbWith p progMeta s₀ s)
+    {s₀ s : StateTb} (fixed : programChoicesExactV2 p = true)
+    (hReach : ReachesTbWith p progMeta s₀ s)
     (hStuck : evalStepTbWith p progMeta 0 s₀ = .fault .unsupported) :
     s = s₀ := by
   induction hReach with
   | refl => rfl
   | tail _ hOne ih =>
     subst ih
-    let ⟨c, hChoice, hEq⟩ := hOne
-    cases hChoice
+    have hEq := (Anneal.MirWp.TbChoice.step_iff
+      (Anneal.MirWp.TbChoice.fixed_of_exact fixed _)).mp hOne
     rw [hStuck] at hEq
     cases hEq
 
@@ -2753,9 +2756,10 @@ theorem canary_load_behind_two_refs_is_no_refutation
   refine ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, hV2.2, fun hRef => ?_, fun hRef => ?_⟩
   · let ⟨q, _, _, hPre, hFault⟩ := hRef.2.2.2.2
     cases hWitness q hPre
-    exact hV2.1.2 .undefined hFault
+    exact hV2.1.2 .undefined hFault.2
   · let ⟨q, _, _, hPre, hFault⟩ := hRef.2.2.2.2
     cases hWitness q hPre
+    have hFault := hFault.2
     have hStuck : ∃ s₀, initStateTbWith (canaryReadCountProg 3)
         { bodyMeta := [] } canaryReadCountQuery = .ok s₀ ∧
         evalStepTbWith (canaryReadCountProg 3) { bodyMeta := [] } 0 s₀ =
@@ -2765,11 +2769,27 @@ theorem canary_load_behind_two_refs_is_no_refutation
       canaryReadCountQuery (.fault .undefined) at hFault
     unfold ReachesResultTbWith at hFault
     rw [hInit3] at hFault
-    let ⟨s, hReach, c, hChoice, hStep⟩ := hFault
-    cases hChoice
-    cases reachesTbWith_only_self hReach hStep3
+    let ⟨s, hReach, hOne⟩ := hFault
+    cases reachesTbWith_only_self rfl hReach hStep3
+    have hStep := (Anneal.MirWp.TbChoice.step_iff
+      (Anneal.MirWp.TbChoice.fixed_of_exact rfl _)).mp hOne
     rw [hStep3] at hStep
     cases hStep
+
+/-! ## Programs With Runs That Rust Does Not Have -/
+
+/-- In every execution model with refutations, a claim of undefined behavior
+needs a program each of whose runs in the model is one in Rust. A program that
+calls `align_offset` is not one (`programChoicesExactV2`). -/
+theorem canary_refutation_needs_exact_choices (stubs : List MirAssumedStub)
+    (p : Program) (q : Query) :
+    (MirProfileV2.faultsUB p q → programChoicesExactV2 p = true) ∧
+    (MirProfileV3Tb.faultsUB p q → programChoicesExactV2 p = true) ∧
+    ((MirProfileV2WithStubs stubs).faultsUB p q →
+      programChoicesExactV2 p = true) ∧
+    ((MirProfileV3WithStubs stubs).faultsUB p q →
+      programChoicesExactV2 p = true) :=
+  ⟨And.left, And.left, And.left, And.left⟩
 
 /-! ## Intra-Crate `unsafe fn` Callee Call-Site Safety Canaries (`T2-05`)
 
@@ -2973,7 +2993,8 @@ theorem canary_t205_envelope_v3_refutes_violated_callee_safety
           rw [hEq1]
           rfl
         have hSafe := hCall s₀ s₀ s₁ hS0 (ReachesTbWith.refl s₀)
-          ⟨0, rfl, hStep⟩ hLen calleeTb rest hFrames t205UnsafeCalleeBody hDef rfl
+          (Anneal.MirWp.TbChoice.step_of_eval hStep) hLen calleeTb rest hFrames
+          t205UnsafeCalleeBody hDef rfl
         cases hExt : extractImmediateArgs
             ((calleeTb.frame.locals.drop 1).take t205UnsafeCalleeBody.argumentCount) with
         | none =>

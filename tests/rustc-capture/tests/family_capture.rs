@@ -4124,6 +4124,10 @@ pub fn ptr_is_aligned_const<T>(p: *const T) -> bool {
     p.is_aligned()
 }
 
+pub fn ptr_align_offset_mut<T>(p: *mut T, align: usize) -> usize {
+    p.align_offset(align)
+}
+
 pub fn ptr_read_unaligned_fn<T>(p: *const T) -> T {
     unsafe { core::ptr::read_unaligned(p) }
 }
@@ -4275,6 +4279,7 @@ pub fn bad_req_const_loop<const N: usize>() {
             ("ptr_is_null_const", "ptr_is_null_const", tcx.mk_args(&[tcx.types.u32.into()])),
             ("ptr_is_null_mut", "ptr_is_null_mut", tcx.mk_args(&[tcx.types.u16.into()])),
             ("ptr_is_aligned_const", "ptr_is_aligned_const", tcx.mk_args(&[tcx.types.u32.into()])),
+            ("ptr_align_offset_mut", "ptr_align_offset_mut", tcx.mk_args(&[tcx.types.u32.into()])),
             ("ptr_read_unaligned_fn", "ptr_read_unaligned", tcx.mk_args(&[tcx.types.u32.into()])),
             ("ptr_write_unaligned_fn", "ptr_write_unaligned", tcx.mk_args(&[tcx.types.u32.into()])),
             (
@@ -4558,6 +4563,7 @@ import T217cFamilyTest
                `TestT217c.bodyOf_ptr_is_null_const, `TestT217c.hyp_ptr_is_null_const,
                `TestT217c.bodyOf_ptr_is_null_mut, `TestT217c.hyp_ptr_is_null_mut,
                `TestT217c.bodyOf_ptr_is_aligned_const, `TestT217c.hyp_ptr_is_aligned_const,
+               `TestT217c.bodyOf_ptr_align_offset_mut, `TestT217c.hyp_ptr_align_offset_mut,
                `TestT217c.bodyOf_ptr_read_unaligned, `TestT217c.hyp_ptr_read_unaligned,
                `TestT217c.bodyOf_ptr_write_unaligned, `TestT217c.hyp_ptr_write_unaligned,
                `TestT217c.bodyOf_ptr_copy_nonoverlapping, `TestT217c.hyp_ptr_copy_nonoverlapping,

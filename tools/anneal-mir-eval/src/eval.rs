@@ -2176,6 +2176,7 @@ fn core_call_operands_admitted_v2(
         | CoreCallOp::PtrNull { .. }
         | CoreCallOp::PtrSliceFromRawParts { .. }
         | CoreCallOp::PtrIsAligned { .. }
+        | CoreCallOp::PtrAlignOffset { .. }
         | CoreCallOp::PtrReadUnaligned { .. }
         | CoreCallOp::PtrWriteUnaligned { .. }
         | CoreCallOp::NeonLd1 { .. }
@@ -7339,6 +7340,47 @@ fn exec_core_call_op(
                     Ok(CoreCallValue::Returned(Val::Bool(p.offset_bytes % align == 0)))
                 }
             }
+        }
+        // `execPtrAlignOffsetOutcome`. The model knows the address only up to
+        // the alignment of the allocation, so the call may give any offset
+        // that fits it or `usize::MAX`. The evaluator follows the choice 0.
+        (
+            CoreCallOp::PtrAlignOffset { mutability, pointee },
+            [(Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }, Val::Ptr(p)), (align_ty, Val::Scalar(align))],
+        ) => {
+            let word = Ty::Int(IntTy::USIZE);
+            if arg_mut != mutability
+                || !arg_pt.structural_eq(pointee)
+                || *align_ty != word
+                || *dst_ty != word
+                || pointee.is_unsized()
+                || pointee.as_overflow_pair().is_some()
+                || !is_supported_pointee_v2(pointee)
+                || p.width != IntWidth::Isize
+            {
+                return Err(FaultDetail::unsupported(
+                    "PtrAlignOffset argument or destination type mismatch",
+                ));
+            }
+            if layout_of_ty(pointee, true).is_none() {
+                return Err(FaultDetail::unsupported(
+                    "PtrAlignOffset pointee has no Profile v2 layout",
+                ));
+            }
+            let align = align.bits as u64;
+            if !align.is_power_of_two() {
+                return Ok(CoreCallValue::Panicked(
+                    "align_offset: align is not a power-of-two",
+                ));
+            }
+            let known = match p.alloc_id {
+                None => align,
+                Some(aid) => {
+                    mem.find(aid).map_or(1, |alloc| align.min(1 << alloc.align_log2.min(63)))
+                }
+            };
+            let offset = if p.offset_bytes % known == 0 { 0 } else { u64::MAX };
+            Ok(CoreCallValue::Returned(Val::usize_val(offset)))
         }
         (
             CoreCallOp::PtrReadUnaligned { mutability, ty },

@@ -3354,6 +3354,12 @@ reason = "existing_tier2_unmigrated"
 note = "Nondeterministic 3-way demonic core::fmt::Formatter::write_str contract via ValidChoiceV2."
 
 [[excluded]]
+lean_ctor = "ptrAlignOffset"
+rust_variant = "PtrAlignOffset"
+reason = "existing_tier2_unmigrated"
+note = "Nondeterministic <*const T>::align_offset and <*mut T>::align_offset contract via ValidChoiceV2."
+
+[[excluded]]
 lean_ctor = "atomicNew"
 rust_variant = "AtomicNew"
 reason = "existing_tier2_unmigrated"

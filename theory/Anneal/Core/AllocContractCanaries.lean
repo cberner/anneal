@@ -1074,7 +1074,7 @@ theorem evalVecLen_spec {m : MemoryState} {elem : MirTy}
 
 theorem faultProgV2_of_execFault {p : Program} {fuel : Nat} {q : Query}
     {expected : FaultKind} (hExec : execFaultProgV2 p fuel q expected)
-    (hNoFmt : programHasNoFmtWriteStr p = true := by rfl) :
+    (hNoChoice : programHasNoChoice p = true := by rfl) :
     ¬ WellFormedV2 p q := by
   intro hWf
   unfold execFaultProgV2 at hExec
@@ -1087,7 +1087,7 @@ theorem faultProgV2_of_execFault {p : Program} {fuel : Nat} {q : Query}
   | ok s0 =>
     rw [hInit] at hExec
     let ⟨sEnd, res, hReach, hTerm, hRes⟩ :=
-      exists_terminal_of_execOutcomeStateV2_of_noFmt hNoFmt hExec
+      exists_terminal_of_execOutcomeStateV2_of_noChoice hNoChoice hExec
     cases res with
     | step _ => exact hRes
     | done _ => exact hRes
@@ -1231,9 +1231,9 @@ private def isStepResult : StepResult State TerminalOut → Bool
 private theorem validChoiceV2_zero_local (p : Program) (s : State) :
     ValidChoiceV2 p s 0 := by
   unfold ValidChoiceV2
-  cases isFmtWriteStrStepV2 p s with
-  | true => exact Or.inl rfl
-  | false => rfl
+  cases choiceStepOpV2? p s with
+  | some _ => exact Or.inl rfl
+  | none => rfl
 
 private theorem evalStepV2Choice_eq_of_evalStepV2 {p : Program} {c : Choice}
     {s : State} {r : StepResult State TerminalOut}

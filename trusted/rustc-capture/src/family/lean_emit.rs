@@ -1131,6 +1131,11 @@ fn render_core_call_op(op: &FamilyCoreCallOp) -> Result<String, String> {
             mutability_name(*mutability)?,
             render_family_ty(pointee)?
         ),
+        FamilyCoreCallOp::PtrAlignOffset { mutability, pointee } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrAlignOffset Trusted.MirAst.Mutability.{} {})",
+            mutability_name(*mutability)?,
+            render_family_ty(pointee)?
+        ),
         FamilyCoreCallOp::PtrReadUnaligned { mutability, ty } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrReadUnaligned Trusted.MirAst.Mutability.{} {})",
             mutability_name(*mutability)?,
@@ -1972,6 +1977,10 @@ mod tests {
                 mutability: Mutability::Shared,
                 pointee: FamilyTy::Param(0),
             },
+            FamilyCoreCallOp::PtrAlignOffset {
+                mutability: Mutability::Mut,
+                pointee: FamilyTy::Param(0),
+            },
             FamilyCoreCallOp::PtrReadUnaligned {
                 mutability: Mutability::Shared,
                 ty: FamilyTy::Param(0),
@@ -1996,6 +2005,7 @@ mod tests {
             "Trusted.MirAst.CoreCallOp.ptrCast Trusted.MirAst.Mutability.shared",
             "Trusted.MirAst.CoreCallOp.ptrIsNull Trusted.MirAst.Mutability.mut",
             "Trusted.MirAst.CoreCallOp.ptrIsAligned Trusted.MirAst.Mutability.shared",
+            "Trusted.MirAst.CoreCallOp.ptrAlignOffset Trusted.MirAst.Mutability.mut",
             "Trusted.MirAst.CoreCallOp.ptrReadUnaligned Trusted.MirAst.Mutability.shared",
             "Trusted.MirAst.CoreCallOp.ptrWriteUnaligned",
             "Trusted.MirAst.CoreCallOp.ptrCopyNonoverlapping Trusted.MirAst.Mutability.shared",

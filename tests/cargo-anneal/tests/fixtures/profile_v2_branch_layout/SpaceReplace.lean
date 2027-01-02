@@ -28,7 +28,7 @@ theorem path {check : StateTb → Prop}
   | reached hit => exact ⟨_, .refl _, hit⟩
   | step e _ ih =>
     let ⟨t, reach, hit⟩ := ih
-    exact ⟨t, reachesTbWith_prepend ⟨0, rfl, e⟩ reach, hit⟩
+    exact ⟨t, reachesTbWith_prepend (TbChoice.step_of_eval e) reach, hit⟩
   | done _ h => exact False.elim h
 
 theorem segment (run : Chain (entryProgForBody program fn) tbProgramMeta

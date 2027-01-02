@@ -331,6 +331,7 @@ impl CoreCallOp {
             | Self::PtrNull { .. }
             | Self::PtrSliceFromRawParts { .. }
             | Self::PtrIsAligned { .. }
+            | Self::PtrAlignOffset { .. }
             | Self::PtrReadUnaligned { .. }
             | Self::PtrWriteUnaligned { .. }
             | Self::PtrCopyNonoverlapping { .. }

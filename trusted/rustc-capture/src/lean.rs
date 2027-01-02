@@ -833,6 +833,11 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
         ),
+        CoreCallOp::PtrAlignOffset { mutability, pointee } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrAlignOffset Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, pointee, indent)
+        ),
         CoreCallOp::PtrReadUnaligned { mutability, ty } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrReadUnaligned Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),

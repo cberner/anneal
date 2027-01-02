@@ -2580,7 +2580,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .ptrByteOffset _ _ | .ptrByteAdd _ _ | .ptrByteSub _ _
               | .ptrWrappingByteOffset _ _ | .ptrWrappingByteAdd _ _
               | .ptrWrappingByteSub _ _ | .ptrCast _ | .ptrIsNull _ _ | .ptrNull _ _
-              | .ptrSliceFromRawParts _ _ | .ptrIsAligned _ _
+              | .ptrSliceFromRawParts _ _ | .ptrIsAligned _ _ | .ptrAlignOffset _ _
               | .ptrReadUnaligned _ _ | .ptrWriteUnaligned _ | .neonLd1 _ | .neonSt1 _
               | .ptrCopyNonoverlapping _ _ | .ptrCopyFromNonoverlapping _
               | .ptrRead _ _ | .ptrWrite _ | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _

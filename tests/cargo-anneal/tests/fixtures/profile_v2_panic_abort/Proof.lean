@@ -295,13 +295,13 @@ private theorem execOutcomeStateV2_of_reaches_post {p : Program}
     {s₁ s₂ : State} {fuel : Nat}
     (hReach : ReachesV2 p s₁ s₂)
     (hExec : execOutcomeStateV2 p onDone onFault fuel s₂)
-    (hNoFmt : Anneal.MirWp.programHasNoFmtWriteStr p = true := by rfl) :
+    (hNoChoice : Anneal.MirWp.programHasNoChoice p = true := by rfl) :
     ∃ fuel', execOutcomeStateV2 p onDone onFault fuel' s₁ := by
   induction hReach generalizing fuel with
   | refl => exact ⟨fuel, hExec⟩
   | @tail sMid sNext _ hStep ih =>
     let ⟨c, _, hEval⟩ := hStep
-    rw [Anneal.MirWp.evalStepV2Choice_eq_of_noFmt hNoFmt c sMid] at hEval
+    rw [Anneal.MirWp.evalStepV2Choice_eq_of_noChoice hNoChoice c sMid] at hEval
     exact ih (execOutcomeStateV2_step hEval hExec)
 
 private theorem evalStepV2_mk {B : Body} (p : Program) (frame : FrameState)

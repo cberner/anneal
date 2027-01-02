@@ -8,6 +8,7 @@
 
 module
 prelude
+public import Anneal.MirWp.TbChoice
 public import Init.Core
 public import Init.NotationExtra
 public import Init.Data.Nat.Basic
@@ -147,14 +148,14 @@ theorem runStepsLoopTb_done_reaches (p : Program) (progMeta : TbProgramMeta)
     | done o =>
       rw [hStep] at hRun
       cases hRun
-      exact ⟨s, .refl s, 0, rfl, hStep⟩
+      exact ⟨s, .refl s, TbChoice.step_of_eval hStep⟩
     | step sNext =>
       rw [hStep] at hRun
       cases ih sNext hRun with
       | intro sEnd hPair =>
         cases hPair with
         | intro hReach hLast =>
-          exact ⟨sEnd, reachesTbWith_prepend ⟨0, rfl, hStep⟩ hReach, hLast⟩
+          exact ⟨sEnd, reachesTbWith_prepend (TbChoice.step_of_eval hStep) hReach, hLast⟩
 
 /-- Lift `runStepsLoopTb = .fault kf` (`kf ≠ .unsupported`) into
 `ReachesTbWith` + faulting step. -/
@@ -178,14 +179,15 @@ theorem runStepsLoopTb_fault_reaches (p : Program) (progMeta : TbProgramMeta)
     | fault kf' =>
       rw [hStep] at hRun
       cases hRun
-      exact ⟨s, .refl s, 0, rfl, hStep⟩
+      refine ⟨s, .refl s, TbChoice.step_of_eval hStep ?_⟩
+      exact fun h => hNotUnsupported (StepResult.fault.inj h)
     | step sNext =>
       rw [hStep] at hRun
       cases ih sNext hRun with
       | intro sEnd hPair =>
         cases hPair with
         | intro hReach hLast =>
-          exact ⟨sEnd, reachesTbWith_prepend ⟨0, rfl, hStep⟩ hReach, hLast⟩
+          exact ⟨sEnd, reachesTbWith_prepend (TbChoice.step_of_eval hStep) hReach, hLast⟩
 
 /-- Soundness bridge: `runProgramTbWith ... = .done out → BehaviorTbWith`. -/
 theorem runProgramTbWith_done_implies_behavior (p : Program)
@@ -229,7 +231,7 @@ theorem runNStepsTb_reaches (p : Program) (progMeta : TbProgramMeta)
     | done o => rw [hStep] at hRun; dsimp only at hRun; cases hRun
     | step sNext =>
       rw [hStep] at hRun
-      exact reachesTbWith_prepend ⟨0, rfl, hStep⟩ (ih sNext hRun)
+      exact reachesTbWith_prepend (TbChoice.step_of_eval hStep) (ih sNext hRun)
 
 theorem runProgramTbWith_chunked3_behavior (p : Program)
     (progMeta : TbProgramMeta) (q : Query) (k1 k2 k3 : Nat) (out : TerminalOut)
@@ -272,20 +274,6 @@ theorem runProgramTbWith_chunked4_behavior (p : Program)
           hReachEnd,
         hLast⟩
 
-private theorem stepTbWith_det {p : Program} {progMeta : TbProgramMeta}
-    {s : StateTb} {r1 r2 : StepResult StateTb TerminalOut}
-    (h1 : StepTbWith p progMeta s r1) (h2 : StepTbWith p progMeta s r2) :
-    r1 = r2 := by
-  cases h1 with
-  | intro c1 hc1 =>
-    cases h2 with
-    | intro c2 hc2 =>
-      have e1 : c1 = 0 := hc1.1
-      have e2 : c2 = 0 := hc2.1
-      rw [e1] at hc1
-      rw [e2] at hc2
-      rw [← hc1.2, hc2.2]
-
 /-- Determinism + adequacy of `execOutcomeStateTb`: any state satisfying
 `execOutcomeStateTb p progMeta post (fun _ => False) fuel s` never faults along
 any reachable prefix and every terminal outcome it reaches satisfies `post`. -/
@@ -306,28 +294,26 @@ theorem execOutcomeStateTb_sound (p : Program) (progMeta : TbProgramMeta)
       exact False.elim h
     | done out =>
       rw [hStep] at h
-      have hSelf : StepTbWith p progMeta s (.done out) := ⟨0, rfl, hStep⟩
       have hReachEq : ∀ s', ReachesTbWith p progMeta s s' → s' = s := by
         intro s' hR
         induction hR with
         | refl => rfl
         | tail hR' hSt ih =>
           rw [ih] at hSt
-          have hEq := stepTbWith_det hSelf hSt
+          have hEq := TbChoice.eq_of_step hStep hSt
           cases hEq
       refine ⟨?_, ?_⟩
       · intro s' k hR hF
         rw [hReachEq s' hR] at hF
-        have hEq := stepTbWith_det hSelf hF
+        have hEq := TbChoice.eq_of_step hStep hF
         cases hEq
       · intro s' out' hR hD
         rw [hReachEq s' hR] at hD
-        have hEq := stepTbWith_det hSelf hD
+        have hEq := TbChoice.eq_of_step hStep hD
         cases hEq
         exact h
     | step sNext =>
       rw [hStep] at h
-      have hSelf : StepTbWith p progMeta s (.step sNext) := ⟨0, rfl, hStep⟩
       have ih := execOutcomeStateTb_sound p progMeta post fuel sNext h
       have hReachStep : ∀ s', ReachesTbWith p progMeta s s' →
           s' = s ∨ ReachesTbWith p progMeta sNext s' := by
@@ -338,7 +324,7 @@ theorem execOutcomeStateTb_sound (p : Program) (progMeta : TbProgramMeta)
           cases ihR with
           | inl hEq =>
             rw [hEq] at hSt
-            have hStepEq := stepTbWith_det hSelf hSt
+            have hStepEq := TbChoice.eq_of_step hStep hSt
             cases hStepEq
             exact Or.inr (.refl _)
           | inr hFromNext => exact Or.inr (.tail hFromNext hSt)
@@ -347,14 +333,14 @@ theorem execOutcomeStateTb_sound (p : Program) (progMeta : TbProgramMeta)
         cases hReachStep s' hR with
         | inl hEq =>
           rw [hEq] at hF
-          have hEq' := stepTbWith_det hSelf hF
+          have hEq' := TbChoice.eq_of_step hStep hF
           cases hEq'
         | inr hFromNext => exact ih.1 s' k hFromNext hF
       · intro s' out' hR hD
         cases hReachStep s' hR with
         | inl hEq =>
           rw [hEq] at hD
-          have hEq' := stepTbWith_det hSelf hD
+          have hEq' := TbChoice.eq_of_step hStep hD
           cases hEq'
         | inr hFromNext => exact ih.2 s' out' hFromNext hD
 
@@ -368,7 +354,7 @@ theorem wellFormed_and_post_of_execOutcomeStateTb (p : Program)
     WellFormedTbWith p progMeta q ∧
       (∀ out, BehaviorTbWith p progMeta q out → post out) := by
   have hSound := execOutcomeStateTb_sound p progMeta post fuel s0 hExec
-  refine ⟨⟨⟨s0, hInit, fun _ _ => ⟨0, rfl⟩⟩, ?_⟩, ?_⟩
+  refine ⟨⟨⟨s0, hInit, fun s _ => TbChoice.exists_valid p s⟩, ?_⟩, ?_⟩
   · intro k hFault
     unfold ReachesResultTbWith at hFault
     rw [hInit] at hFault
@@ -396,12 +382,16 @@ theorem not_diverges_of_execOutcomeStateTb (p : Program)
     | zero => exact fun _ _ h _ _ => h
     | succ fuel ih =>
       intro s trace h h0 hTrace
-      let ⟨c, hc, hStep⟩ := hTrace 0
-      have hc : c = 0 := hc
-      rw [hc, h0] at hStep
+      have hFirst := hTrace 0
+      rw [h0] at hFirst
       unfold execOutcomeStateTb at h
-      rw [hStep] at h
-      exact ih _ (fun n => trace (n + 1)) h rfl fun n => hTrace (n + 1)
+      cases hStep : evalStepTbWith p progMeta 0 s with
+      | fault _ => rw [hStep] at h; exact h
+      | done _ => exact nomatch TbChoice.eq_of_step hStep hFirst
+      | step sNext =>
+        rw [hStep] at h
+        have hNext := StepResult.step.inj (TbChoice.eq_of_step hStep hFirst)
+        exact ih _ (fun n => trace (n + 1)) h hNext fun n => hTrace (n + 1)
   intro ⟨s, hs, trace, h0, hTrace⟩
   rw [hInit] at hs
   cases hs

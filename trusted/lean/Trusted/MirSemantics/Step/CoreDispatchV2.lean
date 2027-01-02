@@ -2435,7 +2435,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .cellReplace _
   | .cellGetMut _
   | .cellIntoInner _
-  | .fmtWriteStr => .fault .unsupported
+  | .fmtWriteStr
+  | .ptrAlignOffset _ _ => .fault .unsupported
 
 /-- Validate the evaluated `&str` argument of `CoreCallOp.panicAbort`
 (`core::panicking::{panic, panic_nounwind}`) against `m`, requiring a single

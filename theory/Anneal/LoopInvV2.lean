@@ -891,7 +891,7 @@ theorem wlpLoopV2 {p : Program} {Inv Exit : State → Prop}
   exact fun fuel => hAll fuel fuel (Nat.le_refl fuel) s hInv
 
 private theorem wlpV2_of_reaches {p : Program} {post : TerminalOut → Prop}
-    {s₁ s₂ : State} (hNoFmt : programHasNoFmtWriteStr p = true)
+    {s₁ s₂ : State} (hNoChoice : programHasNoChoice p = true)
     (hReach : ReachesV2 p s₁ s₂)
     (h : WlpV2 p (fun _ => False) post s₁) :
     WlpV2 p (fun _ => False) post s₂ := by
@@ -899,7 +899,7 @@ private theorem wlpV2_of_reaches {p : Program} {post : TerminalOut → Prop}
   | refl => exact h
   | tail _ hStep ih =>
     let ⟨c, _, hEval⟩ := hStep
-    rw [evalStepV2Choice_eq_of_noFmt hNoFmt c] at hEval
+    rw [evalStepV2Choice_eq_of_noChoice hNoChoice c] at hEval
     intro fuel
     have h1 := ih (fuel + 1)
     cases h1 with
@@ -916,14 +916,14 @@ theorem behaviorV2_post_of_wlpV2 {p : Program} {q : Query}
     {post : TerminalOut → Prop} {s₀ : State}
     (hInit : initStateV2 p q = .ok s₀)
     (hWlp : WlpV2 p (fun _ => False) post s₀)
-    (hNoFmt : programHasNoFmtWriteStr p = true := by rfl) :
+    (hNoChoice : programHasNoChoice p = true := by rfl) :
     ∀ out, BehaviorV2 p q out → post out := by
   intro out hB
   unfold BehaviorV2 ReachesResultV2 at hB
   rw [hInit] at hB
   let ⟨s, hReach, c, _, hEval⟩ := hB
-  rw [evalStepV2Choice_eq_of_noFmt hNoFmt c] at hEval
-  have h1 := wlpV2_of_reaches hNoFmt hReach hWlp 1
+  rw [evalStepV2Choice_eq_of_noChoice hNoChoice c] at hEval
+  have h1 := wlpV2_of_reaches hNoChoice hReach hWlp 1
   cases h1 with
   | inl hF => exact False.elim hF
   | inr hr =>

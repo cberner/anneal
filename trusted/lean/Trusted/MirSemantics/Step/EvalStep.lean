@@ -461,13 +461,108 @@ noncomputable def evalStepTbWithState (p : Program) (progMeta : TbProgramMeta)
           else .fault .unsupported
   | [] => .fault .unsupported
 
-/-- Single small-step transition under Tree Borrows (`MirProfileV3Tb`). -/
+/-- Extract the parts of a returning call of `CoreCallOp.ptrAlignOffset`, the
+only operation with a choice of results (`isChoiceOpV2`) that the Tree Borrows
+machine has. -/
+noncomputable def alignOffsetTerm? :
+    TerminatorKind →
+      Option (Mutability × MirTy × List Operand × Place × BasicBlockId ×
+        UnwindAction)
+  | .coreCall (.ptrAlignOffset mutability pointee) args dst (some target)
+      unwind =>
+    some (mutability, pointee, args, dst, target, unwind)
+  | _ => none
+
+/-- Whether the next step of `s` calls `CoreCallOp.ptrAlignOffset`. -/
+noncomputable def alignOffsetStepTb (p : Program) (s : StateTb) : Bool :=
+  match s.frames with
+  | f :: _ =>
+    match activeFrameBody p f.frame with
+    | Option.none => false
+    | Option.some body =>
+      match getElem? body.basicBlocks f.frame.blockIdx with
+      | Option.none => false
+      | Option.some bb =>
+        Nat.beq f.frame.stmtIdx bb.statements.length &&
+          (alignOffsetTerm? bb.terminator).isSome
+  | [] => false
+
+/-- Execute a returning call of `CoreCallOp.ptrAlignOffset` at the choice `c`.
+It reads only the address of a raw pointer, which a call does not retag. So it
+has no effect on the borrow state, and its result has no tag. The operands and
+the destination have the same restrictions as in `evalTerminatorTb`. As for
+`CoreCallOp.memSizeOf`, this refuses a type of which only Profile v2 knows the
+size (`sizeOnlySequentialV2`), here the distance between two elements. -/
+noncomputable def evalAlignOffsetTb (p : Program) (s : StateTb) (c : Choice) :
+    StepResult StateTb TerminalOut :=
+  match s.frames with
+  | f :: rest =>
+    match activeFrameBody p f.frame with
+    | Option.none => .fault .unsupported
+    | Option.some body =>
+      match getElem? body.basicBlocks f.frame.blockIdx with
+      | Option.none => .fault .unsupported
+      | Option.some bb =>
+        if !Nat.beq f.frame.stmtIdx bb.statements.length then
+          .fault .unsupported
+        else
+          match alignOffsetTerm? bb.terminator with
+          | Option.none => .fault .unsupported
+          | Option.some (mutability, pointee, args, dst, target, unwind) =>
+            if !dst.projection.isEmpty || sizeOnlySequentialV2 pointee ||
+                !moveDefinitelyDisjoint args dst ||
+                callInPlaceArgsV2 f.frame.locals args ||
+                localIsIndirectV2 f.frame.locals dst.localId then
+              .fault .unsupported
+            else
+              match getElem? body.locals dst.localId with
+              | Option.none => .fault .unsupported
+              | Option.some dstTy =>
+                match evalArgOperandsTb body.locals f.frame.locals f.localTags s
+                    args with
+                | .error k => .fault k
+                | .ok (typedArgs, _, locals1, lTags1, st1) =>
+                  match getElem? locals1 dst.localId with
+                  | Option.none => .fault .unsupported
+                  | Option.some .dead => .fault .undefined
+                  | Option.some _ =>
+                    match execPtrAlignOffsetOutcome st1.mem mutability pointee
+                        typedArgs dstTy c with
+                    | .fault k => .fault k
+                    | .panicked =>
+                      match evalUnwindPanicTb p body
+                          { f with
+                            frame := { f.frame with locals := locals1 }
+                            localTags := lTags1 } rest st1 unwind with
+                      | .step st => .step st
+                      | .done (out, _) => .done out
+                      | .fault k => .fault k
+                    | .ok resVal mem2 =>
+                      match writePlaceTb body.locals locals1 lTags1
+                          { st1 with mem := mem2 } dst dstTy resVal .none with
+                      | .error k => .fault k
+                      | .ok (locals2, lTags2, st2) =>
+                        jumpToBlockTb
+                          { f with
+                            frame := { f.frame with locals := locals2 }
+                            localTags := lTags2 }
+                          rest st2 target
+  | [] => .fault .unsupported
+
+/-- Single small-step transition under Tree Borrows (`MirProfileV3Tb`). The
+choice `0` stands for the step of `evalStepTbWithState`, which refuses an
+operation with a choice of results. The choice `c + 1` is the choice `c` of such
+an operation (`evalAlignOffsetTb`), if `evalStepTbWithState` refuses the state.
+See `ValidChoiceTb`. -/
 noncomputable def evalStepTbWith (p : Program) (progMeta : TbProgramMeta)
     (c : Choice) (s : StateTb) : StepResult StateTb TerminalOut :=
   match evalStepTbWithState p progMeta c s with
   | .step st => .step st
   | .done (out, _) => .done out
-  | .fault k => .fault k
+  | .fault k =>
+    match k, c with
+    | .unsupported, c + 1 => evalAlignOffsetTb p s c
+    | k, _ => .fault k
 
 -- The machine does not watch a run by default. No definition of its steps has
 -- this instance in scope, so one that omits the parameter does not compile. The

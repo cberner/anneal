@@ -24,7 +24,7 @@ theorem path {fn : Nat} {check : StateTb → Prop} {s : StateTb}
   | reached hit => exact ⟨_, .refl _, hit⟩
   | step e _ ih =>
     let ⟨t, reach, hit⟩ := ih
-    exact ⟨t, reachesTbWith_prepend ⟨0, rfl, e⟩ reach, hit⟩
+    exact ⟨t, reachesTbWith_prepend (TbChoice.step_of_eval e) reach, hit⟩
   | done _ h => exact False.elim h
 
 theorem collectKeyChecked {x y : Nat}

@@ -816,7 +816,7 @@ cursor. The budget only bounds the fragments between calls. -/
 /-- Bound all paths by one setup, at most `n` yields and a final
 exhausted call. Each call adds one step to the segment budget. -/
 theorem bounded (site : Site p ty) {q : Query} {v : Val} {n budget : Nat}
-    (noFmt : programHasNoFmtWriteStr p = true)
+    (noChoice : programHasNoChoice p = true)
     (cursor : IntSliceCursor ty v n) (frame : site.Preserves q v budget) :
     ∀ s, initStateV2 p q = .ok s →
       Segment p (fun _ => False) ((n + 1) * (budget + 1) + budget) s := by
@@ -837,7 +837,7 @@ theorem bounded (site : Site p ty) {q : Query} {v : Val} {n budget : Nat}
       intro t step
       let ⟨ptr, l₁, m₁, args, read, stop, back⟩ := loop _ _ _ _ inv step
       let ⟨c, _, eval⟩ := step
-      rw [evalStepV2Choice_eq_of_noFmt noFmt] at eval
+      rw [evalStepV2Choice_eq_of_noChoice noChoice] at eval
       let ⟨out, m₂, l₂, m₃, run, write, finish⟩ := site.continuing args eval
       let ⟨place, val, ready⟩ := loaded run
       have same := read _ _ ready
@@ -875,24 +875,24 @@ theorem bounded (site : Site p ty) {q : Query} {v : Val} {n budget : Nat}
 /-- The bound excludes divergence under arbitrary choices, including
 on queries that fail initialization or later encounter faults. -/
 theorem noDivergence (site : Site p ty) {q : Query} {v : Val} {n budget : Nat}
-    (noFmt : programHasNoFmtWriteStr p = true)
+    (noChoice : programHasNoChoice p = true)
     (cursor : IntSliceCursor ty v n) (frame : site.Preserves q v budget) :
     ¬ DivergesV2 p q := by
   intro diverges
   let ⟨s, init, trace, start, steps⟩ := diverges
-  let ⟨_, no⟩ := (site.bounded noFmt cursor frame s init).onTrace trace steps start
+  let ⟨_, no⟩ := (site.bounded noChoice cursor frame s init).onTrace trace steps start
   exact no
 
 /-- For a well-formed query the same bound guarantees an actual terminal
 behavior. A postcondition can separately rule out panic and abort. -/
 theorem terminatesOfWellFormed (site : Site p ty) {q : Query} {v : Val} {n budget : Nat}
-    (noFmt : programHasNoFmtWriteStr p = true)
+    (noChoice : programHasNoChoice p = true)
     (cursor : IntSliceCursor ty v n) (frame : site.Preserves q v budget)
     (wf : WellFormedV2 p q) :
     ¬ DivergesV2 p q ∧ ∃ out, BehaviorV2 p q out := by
   let ⟨⟨s, init, valid⟩, noFault⟩ := wf
-  exact ⟨site.noDivergence noFmt cursor frame,
-    (site.bounded noFmt cursor frame s init).behavior valid noFault init (.refl _)⟩
+  exact ⟨site.noDivergence noChoice cursor frame,
+    (site.bounded noChoice cursor frame s init).behavior valid noFault init (.refl _)⟩
 
 end Site
 

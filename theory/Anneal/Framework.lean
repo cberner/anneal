@@ -1005,9 +1005,9 @@ theorem ordinary_stub_step {r : StepResult State TerminalOut}
   · intro hr
     refine ⟨0, ?_, (eq 0).trans hr.symm⟩
     unfold ValidChoiceV2
-    cases isFmtWriteStrStepV2 p s with
-    | false => rfl
-    | true => exact Or.inl rfl
+    cases choiceStepOpV2? p s with
+    | none => rfl
+    | some _ => exact Or.inl rfl
 
 theorem StubRunsV2.step (h : startStubCallV2 p s = none)
     (he : evalStepV2 p s = .step t) (ht : StubRunsV2 stubs p post t) :

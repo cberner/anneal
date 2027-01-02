@@ -2710,3 +2710,93 @@ description = "check_confined refuses an integer that could be an address beside
 anchor = "            && guesses_address(&addrs, body)"
 replacement = "            && false && guesses_address(&addrs, body)"
 unit_test_name = "ir::tests::addresses::no_other_integer_becomes_a_pointer_beside_an_address"
+
+[[guards]]
+guard_id = "extract_ir_align_offset_mutability"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body validation checks the mutability of the pointer of align_offset"
+anchor = """
+                            CoreCallOp::PtrAlignOffset { mutability, pointee },
+                            [Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }, align_ty],
+                        ) if arg_mut == mutability"""
+replacement = """
+                            CoreCallOp::PtrAlignOffset { pointee, .. },
+                            [Ty::RawPtr { pointee: arg_pt, .. }, align_ty],
+                        ) if true"""
+unit_test_name = "ir::tests::core_calls::align_offset_ir_validation_matrix"
+
+[[guards]]
+guard_id = "extract_ir_align_offset_pointee"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body validation checks the elements that align_offset counts"
+anchor = """
+                            && **arg_pt == *pointee
+                            && pointee.is_sized()
+                            && pointee.is_supported_v2_pointee()
+                            && *align_ty == usize_ty
+                            && dst_ty == usize_ty => {}"""
+replacement = """
+                            && arg_pt.is_sized()
+                            && pointee.is_sized()
+                            && pointee.is_supported_v2_pointee()
+                            && *align_ty == usize_ty
+                            && dst_ty == usize_ty => {}"""
+unit_test_name = "ir::tests::core_calls::align_offset_ir_validation_matrix"
+
+[[guards]]
+guard_id = "extract_ir_align_offset_sized"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body validation refuses align_offset of a pointer to an unsized type"
+anchor = """
+                            && **arg_pt == *pointee
+                            && pointee.is_sized()
+                            && pointee.is_supported_v2_pointee()
+                            && *align_ty == usize_ty
+                            && dst_ty == usize_ty => {}"""
+replacement = """
+                            && **arg_pt == *pointee
+                            && pointee.is_supported_v2_pointee()
+                            && *align_ty == usize_ty
+                            && dst_ty == usize_ty => {}"""
+unit_test_name = "ir::tests::core_calls::align_offset_ir_validation_matrix"
+
+[[guards]]
+guard_id = "extract_ir_align_offset_alignment"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body validation checks the type of the alignment of align_offset"
+anchor = """
+                            && **arg_pt == *pointee
+                            && pointee.is_sized()
+                            && pointee.is_supported_v2_pointee()
+                            && *align_ty == usize_ty
+                            && dst_ty == usize_ty => {}"""
+replacement = """
+                            && **arg_pt == *pointee
+                            && pointee.is_sized()
+                            && pointee.is_supported_v2_pointee()
+                            && matches!(align_ty, Ty::Int(_))
+                            && dst_ty == usize_ty => {}"""
+unit_test_name = "ir::tests::core_calls::align_offset_ir_validation_matrix"
+
+[[guards]]
+guard_id = "extract_ir_align_offset_result"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body validation checks the type of the result of align_offset"
+anchor = """
+                            && **arg_pt == *pointee
+                            && pointee.is_sized()
+                            && pointee.is_supported_v2_pointee()
+                            && *align_ty == usize_ty
+                            && dst_ty == usize_ty => {}"""
+replacement = """
+                            && **arg_pt == *pointee
+                            && pointee.is_sized()
+                            && pointee.is_supported_v2_pointee()
+                            && *align_ty == usize_ty
+                            && matches!(dst_ty, Ty::Int(_)) => {}"""
+unit_test_name = "ir::tests::core_calls::align_offset_ir_validation_matrix"

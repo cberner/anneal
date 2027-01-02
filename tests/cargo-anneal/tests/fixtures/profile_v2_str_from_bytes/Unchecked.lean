@@ -45,9 +45,9 @@ noncomputable def stop : Nat → State → State
 
 theorem valid_choice (s : State) : ValidChoiceV2 prog s 0 := by
   unfold ValidChoiceV2
-  cases isFmtWriteStrStepV2 prog s with
-  | true => exact Or.inl rfl
-  | false => rfl
+  cases choiceStepOpV2? prog s with
+  | some _ => exact Or.inl rfl
+  | none => rfl
 
 theorem reaches_stop {s₀ : State} : ∀ (n : Nat) {s : State},
     ReachesV2 prog s₀ s → ReachesV2 prog s₀ (stop n s)

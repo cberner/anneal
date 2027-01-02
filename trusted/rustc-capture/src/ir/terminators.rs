@@ -651,6 +651,12 @@ pub enum CoreCallOp {
         mutability: Mutability,
         pointee: Ty,
     },
+    /// `<*const T>::align_offset(self, align: usize) -> usize` (`.shared`) or
+    /// `<*mut T>::align_offset` (`.mut`).
+    PtrAlignOffset {
+        mutability: Mutability,
+        pointee: Ty,
+    },
     PtrReadUnaligned {
         mutability: Mutability,
         ty: Ty,
@@ -1795,6 +1801,7 @@ impl Terminator {
                     | CoreCallOp::PtrIsNull { pointee, .. }
                     | CoreCallOp::PtrNull { pointee, .. }
                     | CoreCallOp::PtrIsAligned { pointee, .. }
+                    | CoreCallOp::PtrAlignOffset { pointee, .. }
                     | CoreCallOp::NonNullNewUnchecked { pointee }
                     | CoreCallOp::MemAlignOfVal { pointee }
                     | CoreCallOp::BoxNew { pointee } => 1 + pointee.ast_nodes(),

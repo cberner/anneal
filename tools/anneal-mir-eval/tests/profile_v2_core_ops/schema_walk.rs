@@ -2145,6 +2145,9 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
         "PtrByteOffset" | "PtrWrappingByteOffset" => moves_to(signed(-2), 2),
         "PtrIsNull" => returned(pointee(U16), &[half(4)], Ty::Bool, Val::Bool(false)),
         "PtrIsAligned" => returned(pointee(U16), &[half(1)], Ty::Bool, Val::Bool(false)),
+        "PtrAlignOffset" => {
+            returned(pointee(U16), &[half(1), len(2)], USIZE, Val::usize_val(u64::MAX))
+        }
         "PtrNull" => {
             let null = Val::Ptr(PtrVal { alloc_id: None, ..at(0, 0) });
             returned(pointee(U16), &[], raw(SHARED, U16), null)

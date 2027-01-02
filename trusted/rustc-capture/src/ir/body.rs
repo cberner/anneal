@@ -4692,6 +4692,15 @@ impl Body {
                             && pointee.is_supported_v2_pointee()
                             && dst_ty == Ty::Bool => {}
                         (
+                            CoreCallOp::PtrAlignOffset { mutability, pointee },
+                            [Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }, align_ty],
+                        ) if arg_mut == mutability
+                            && **arg_pt == *pointee
+                            && pointee.is_sized()
+                            && pointee.is_supported_v2_pointee()
+                            && *align_ty == usize_ty
+                            && dst_ty == usize_ty => {}
+                        (
                             CoreCallOp::PtrReadUnaligned { mutability, ty },
                             [Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }],
                         ) if arg_mut == mutability
@@ -6613,6 +6622,7 @@ impl Body {
                         | CoreCallOp::PtrNull { .. }
                         | CoreCallOp::PtrSliceFromRawParts { .. }
                         | CoreCallOp::PtrIsAligned { .. }
+                        | CoreCallOp::PtrAlignOffset { .. }
                         | CoreCallOp::PtrReadUnaligned { .. }
                         | CoreCallOp::PtrWriteUnaligned { .. }
                         | CoreCallOp::NeonLd1 { .. }
@@ -7753,6 +7763,7 @@ impl Body {
                         | CoreCallOp::PtrNull { pointee: ty, .. }
                         | CoreCallOp::PtrSliceFromRawParts { elem: ty, .. }
                         | CoreCallOp::PtrIsAligned { pointee: ty, .. }
+                        | CoreCallOp::PtrAlignOffset { pointee: ty, .. }
                         | CoreCallOp::PtrReadUnaligned { ty, .. }
                         | CoreCallOp::PtrWriteUnaligned { ty }
                         | CoreCallOp::PtrCopyNonoverlapping { elem: ty, .. }

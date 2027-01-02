@@ -2339,7 +2339,8 @@ faults with `.undefined`. -/
 private theorem mirProfileV3Tb_of_run_ub [runs : RunWatch] (p : Program) (q : Query)
     (fuel : Nat)
     (hRun : runProgramTbWith p { bodyMeta := [] } q fuel = .fault .undefined)
-    (hRuns : programMayBreakRefsTb p = runs.watched := by rfl) :
+    (hRuns : programMayBreakRefsTb p = runs.watched := by rfl)
+    (hExact : programChoicesExactV2 p = true := by rfl) :
     MirProfileV3Tb.faultsUB p q ∧ ¬ MirProfileV3Tb.wellFormed p q := by
   unfold runProgramTbWith at hRun
   have hClaim := Claims.of_runs hRuns fun runs =>
@@ -2352,13 +2353,13 @@ private theorem mirProfileV3Tb_of_run_ub [runs : RunWatch] (p : Program) (q : Qu
     have hReach : ReachesResultTbWith p { bodyMeta := [] } q
         (.fault .undefined) := by
       unfold ReachesResultTbWith; rw [hInit]
-    exact ⟨hClaim.mpr hReach, fun hWf =>
+    exact ⟨⟨hExact, hClaim.mpr hReach⟩, fun hWf =>
       (mirProfileV3Tb_wellFormed hRuns hWf).2 .undefined hReach⟩
   | ok s0 =>
     rw [hInit] at hRun
     have h := runProgramTbWith_fault_implies_ub p { bodyMeta := [] } q fuel
       .undefined s0 (fun h => FaultKind.noConfusion h) hInit hRun
-    exact ⟨hClaim.mpr h.1,
+    exact ⟨⟨hExact, hClaim.mpr h.1⟩,
       fun hWf => h.2 (mirProfileV3Tb_wellFormed hRuns hWf)⟩
 
 /-- A reachable `.fault .unsupported` step refutes
@@ -2374,7 +2375,8 @@ private theorem mirProfileV3Tb_not_wellFormed_of_unsupported_step
           match evalStepTbWith p { bodyMeta := [] } 0 sn with
           | .fault .unsupported => true
           | _ => false) = true)
-    (hRuns : programMayBreakRefsTb p = runs.watched := by rfl) :
+    (hRuns : programMayBreakRefsTb p = runs.watched := by rfl)
+    (hExact : programChoicesExactV2 p = true := by rfl) :
     ¬ MirProfileV3Tb.wellFormed p q := by
   intro hWf
   have hWf' : WellFormedTbWith p { bodyMeta := [] } q :=
@@ -2397,8 +2399,8 @@ private theorem mirProfileV3Tb_not_wellFormed_of_unsupported_step
             (.fault k) := by
           unfold ReachesResultTbWith
           rw [hInit]
-          exact ⟨sn, runNStepsTb_reaches p { bodyMeta := [] } n s0 sn hN, 0,
-            rfl, hStep⟩
+          exact ⟨sn, runNStepsTb_reaches p { bodyMeta := [] } n s0 sn hN,
+            (TbChoice.step_iff (TbChoice.fixed_of_exact hExact sn)).mpr hStep⟩
         exact hWf'.2 k hReach
 
 @[expose] noncomputable def ucCellStructTy : MirTy :=

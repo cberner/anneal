@@ -744,6 +744,44 @@ fn profile_v2_admits_shared_two_level_reference_locals() {
     }
 }
 
+/// `align_offset` of a pointer to sized elements is a core call, except in the
+/// concurrent profile, where no step has a choice of results.
+#[test]
+fn captures_align_offset() {
+    let source = b"
+        pub fn bytes(p: *const u8) -> usize { p.align_offset(64) }
+        pub fn words(p: *mut u16, align: usize) -> usize { p.align_offset(align) }
+        ";
+    for profile in [&[][..], &["--experimental-tree-borrows"]] {
+        let fixture = Capture::new(source);
+        let out = fixture.command().arg("--scope=crate").args(profile).output().unwrap();
+        assert!(out.status.success(), "{profile:?}: {}\n{}", stdout(&out), stderr(&out));
+        let manifest = fixture.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        let ops: Vec<_> = bodies
+            .iter()
+            .flat_map(|body| body["blocks"].as_array().unwrap())
+            .map(|block| &block["terminator"]["op"])
+            .filter(|op| op["kind"] == "ptr_align_offset")
+            .map(|op| [&op["mutability"], &op["pointee"]["width"]].map(|v| v.as_str().unwrap()))
+            .collect();
+        assert_eq!(ops, [["shared", "i8"], ["mut", "i16"]], "{profile:?}");
+        let lean = fixture.lean_source();
+        for mutability in ["shared", "mut"] {
+            let op = format!(
+                "CoreCallOp.ptrAlignOffset Trusted.MirAst.Mutability.{mutability}"
+            );
+            assert!(lean.contains(&op), "{profile:?}: {lean}");
+        }
+        compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+    }
+
+    let args = ["--scope=crate", "--concurrent"];
+    let out = Capture::new(source).command().args(args).output().unwrap();
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(stdout(&out).contains("PtrAlignOffset"), "{}", stdout(&out));
+}
+
 #[test]
 fn profile_v2_captures_raw_ptr_and_slice_ptr_core_calls() {
     let raw_ptr_src = br#"#![no_std]

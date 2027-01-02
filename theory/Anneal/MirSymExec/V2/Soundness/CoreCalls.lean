@@ -266,6 +266,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .ptrNull _ _ => false
   | .ptrSliceFromRawParts _ _ => false
   | .ptrIsAligned _ _ => false
+  | .ptrAlignOffset _ _ => false
   | .ptrReadUnaligned _ _ => false
   | .ptrWriteUnaligned _ => false
   | .ptrCopyNonoverlapping _ _ => false
@@ -983,6 +984,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | scalarClone _
   | ptrIsNull _ _
   | ptrIsAligned _ _
+  | ptrAlignOffset _ _
   | ptrReadUnaligned _ _
   | ptrOffset _ _
   | ptrSub _ _
@@ -1257,6 +1259,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .ptrNull _ _ => false
   | .ptrSliceFromRawParts _ _ => false
   | .ptrIsAligned _ _ => false
+  | .ptrAlignOffset _ _ => false
   | .ptrReadUnaligned _ _ => false
   | .ptrWriteUnaligned _ => false
   | .ptrCopyNonoverlapping _ _ => false
@@ -2543,7 +2546,8 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | defaultVal _ | refIntPartialEq _ _ _ | refIntOrdCmp _ _
   | byteSliceCmp _ _ | orderingTest _ | orderingEq _ | arrayAsSlice | sliceAsRefBytes
   | unitPartialEq _ | scalarClone _
-  | ptrAdd _ _ | ptrIsNull _ _ | ptrIsAligned _ _ | ptrReadUnaligned _ _
+  | ptrAdd _ _ | ptrIsNull _ _ | ptrIsAligned _ _ | ptrAlignOffset _ _
+  | ptrReadUnaligned _ _
   | ptrOffset _ _ | ptrSub _ _ | ptrWrappingOffset _ _
   | ptrWrappingAdd _ _ | ptrWrappingSub _ _ | ptrByteOffset _ _
   | ptrByteAdd _ _ | ptrByteSub _ _ | ptrWrappingByteOffset _ _

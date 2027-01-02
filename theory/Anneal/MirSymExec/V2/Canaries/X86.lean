@@ -458,7 +458,7 @@ private theorem eval_ignores_target (p : Program) (t : CaptureTarget)
 private theorem step_ignores_target (p : Program) (t : CaptureTarget) :
     StepV2 { p with target := t } = StepV2 p := by
   funext s r
-  unfold StepV2 evalStepV2Choice evalFmtWriteStrStepV2 evalUnwindPanicV2
+  unfold StepV2 evalStepV2Choice evalChoiceStepV2 evalUnwindPanicV2
   simp only [eval_ignores_target, unwind_ignores_target]
   rfl
 

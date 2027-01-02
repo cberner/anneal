@@ -1766,6 +1766,10 @@ pub enum CoreCallOp {
         mutability: Mutability,
         pointee: Ty,
     },
+    PtrAlignOffset {
+        mutability: Mutability,
+        pointee: Ty,
+    },
     PtrReadUnaligned {
         mutability: Mutability,
         ty: Ty,

@@ -90,16 +90,15 @@ theorem begin (valid : ValidEntryArgsTb retainBody (request cm aid off q l))
     exact buffer
 
 private theorem complete {pr : Program} {s u : StateTb} {result : TerminalOut} (reach : Steps pr s u)
-    (run : ∃ n, SharedBorrow.Run pr tbProgramMeta result u n) :
+    (run : ∃ n, SharedBorrow.Run pr tbProgramMeta result u n)
+    (fixed : programChoicesExactV2 pr = true) :
     ∃ n, SharedBorrow.Run pr tbProgramMeta result s n := by
   induction reach with
   | refl => exact run
   | tail _ step ih =>
-    let ⟨n,r⟩ := run
-    let ⟨c,valid,eq⟩ := step
-    change c = 0 at valid
-    subst c
-    exact ih ⟨n+1,.step eq r⟩
+    let ⟨n, r⟩ := run
+    exact ih ⟨n + 1, .step
+      ((TbChoice.step_iff (TbChoice.fixed_of_exact fixed _)).mp step) r⟩
 
 noncomputable def leave (s : StateTb) (v : Val) (ls : List LocalSlot) :
     StepResult StateTb (TerminalOut × StateTb) :=
@@ -117,7 +116,8 @@ theorem terminal {pr : Program} {s u : StateTb} {input : Query}
     (caller : u.callerMem = input.callerMem)
     (restored : Anneal.MirSymExec.V2.ProgramExec.Restored u.callerMem u.mem)
     (retire : ∀ st : StateTb, tbRetireSlots st slots = .ok st)
-    (exit : evalStepTbWithState pr tbProgramMeta 0 u = leave u v slots) :
+    (exit : evalStepTbWithState pr tbProgramMeta 0 u = leave u v slots)
+    (fixed : programChoicesExactV2 pr = true := by rfl) :
     WellFormedTbWith pr tbProgramMeta input ∧ ¬ DivergesTbWith pr tbProgramMeta input ∧
       ∀ out, BehaviorTbWith pr tbProgramMeta input out ↔ out = .returned ⟨v,input.callerMem⟩ := by
   let ⟨z,done,keep,_⟩ := clean top retire
@@ -129,7 +129,7 @@ theorem terminal {pr : Program} {s u : StateTb} {input : Query}
     rw [done]
     dsimp only
     rw [keep.mem,keep.caller,restored.extract,caller]
-  let ⟨_,run⟩ := complete steps ⟨1,.done result⟩
+  let ⟨_,run⟩ := complete steps ⟨1,.done result⟩ fixed
   exact SharedBorrow.Run.exact_result start run
 
 end Removals

@@ -313,16 +313,15 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp.SharedBorrow Captured
 variable {p : Program} {s t u : StateTb}
 
 theorem Steps.follow (reach : Steps p s t) {o : TerminalOut}
-    (run : ∃ n, Run p {} o t n) :
+    (run : ∃ n, Run p {} o t n)
+    (fixed : programChoicesExactV2 p = true := by rfl) :
     ∃ n, Run p {} o s n := by
   induction reach with
   | refl => exact run
   | tail _ step ih =>
     let ⟨n, r⟩ := run
-    let ⟨c, valid, eq⟩ := step
-    change c = 0 at valid
-    subst c
-    exact ih ⟨n + 1, .step eq r⟩
+    exact ih ⟨n + 1, .step
+      ((TbChoice.step_iff (TbChoice.fixed_of_exact fixed _)).mp step) r⟩
 
 end Search
 

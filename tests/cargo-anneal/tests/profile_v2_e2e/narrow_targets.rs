@@ -69,9 +69,9 @@ private theorem choice {p : Program} {s : State} {r : StepResult State TerminalO
 
 private theorem zero (p : Program) (s : State) : ValidChoiceV2 p s 0 := by
   unfold ValidChoiceV2
-  cases isFmtWriteStrStepV2 p s with
-  | true => exact Or.inl rfl
-  | false => rfl
+  cases choiceStepOpV2? p s with
+  | some _ => exact Or.inl rfl
+  | none => rfl
 
 private theorem two_steps {p : Program} {q : Query} {s t : State} {out : TerminalOut}
     (hi : initStateV2 p q = .ok s) (h1 : evalStepV2 p s = .step t)

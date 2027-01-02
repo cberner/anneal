@@ -694,6 +694,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .ptrAdd _ ty
   | .ptrIsNull _ ty
   | .ptrIsAligned _ ty
+  | .ptrAlignOffset _ ty
   | .ptrReadUnaligned _ ty
   | .ptrWriteUnaligned ty
   | .ptrCopyNonoverlapping _ ty
@@ -1825,6 +1826,17 @@ without calls to `unsafe fn` callees. -/
 noncomputable def programHasUnsafeCallV2 (p : Program) : Bool :=
   bodiesCallUnsafeV2 p p.bodies
 
+/-- Whether the function has each result that the model gives to a call in `p`.
+`false` if `p` calls `CoreCallOp.ptrAlignOffset`, which in the model can also
+have results that no address of the pointer gives
+(`execPtrAlignOffsetOutcome`). Such a run can reach undefined behavior that the
+program does not have, so `faultsUB` of the execution models asks for this. -/
+noncomputable def programChoicesExactV2 (p : Program) : Bool :=
+  p.bodies.all fun b => b.basicBlocks.all fun bb =>
+    match bb.terminator with
+    | .coreCall (.ptrAlignOffset _ _) _ _ _ _ => false
+    | _ => true
+
 /-- Extract the immediate argument values from a freshly pushed callee frame's
 parameter slots (`locals[1 ..= argumentCount]`), returning `none` if any
 parameter slot is unexpectedly non-immediate or uninitialized. -/
@@ -2099,10 +2111,12 @@ noncomputable def MirBodyAdmittedTb (p : Program) (body : Body) : Bool :=
   if body.isExternal then StubBodyStaticAdmittedTb p body
   else BodyStaticAdmittedTb p body
 
-/-- Choice admissibility under `StateTb`. -/
-noncomputable def ValidChoiceTb (_p : Program) (_s : StateTb)
-    (c : Choice) : Prop :=
-  c = 0
+/-- Choice admissibility under `StateTb`. The step of a state is deterministic
+(`c = 0`) unless it calls `CoreCallOp.ptrAlignOffset`, for which every other
+choice is valid (`evalStepTbWith`). -/
+noncomputable def ValidChoiceTb (p : Program) (s : StateTb) (c : Choice) :
+    Prop :=
+  if alignOffsetStepTb p s = true then c ≠ 0 else c = 0
 
 variable [runs : RunWatch]
 

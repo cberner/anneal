@@ -630,6 +630,7 @@ pub enum FamilyCoreCallOp {
     PtrCast { mutability: ir::Mutability },
     PtrIsNull { mutability: ir::Mutability, pointee: FamilyTy },
     PtrIsAligned { mutability: ir::Mutability, pointee: FamilyTy },
+    PtrAlignOffset { mutability: ir::Mutability, pointee: FamilyTy },
     PtrReadUnaligned { mutability: ir::Mutability, ty: FamilyTy },
     PtrWriteUnaligned { ty: FamilyTy },
     PtrCopyNonoverlapping { src_mutability: ir::Mutability, elem: FamilyTy },
@@ -660,6 +661,10 @@ impl FamilyCoreCallOp {
                 pointee: pointee.instantiate(args)?,
             },
             Self::PtrIsAligned { mutability, pointee } => ir::CoreCallOp::PtrIsAligned {
+                mutability: *mutability,
+                pointee: pointee.instantiate(args)?,
+            },
+            Self::PtrAlignOffset { mutability, pointee } => ir::CoreCallOp::PtrAlignOffset {
                 mutability: *mutability,
                 pointee: pointee.instantiate(args)?,
             },

@@ -8,6 +8,7 @@
 
 module
 prelude
+public import Anneal.MirWp.TbChoice
 public import Anneal.MirWp.V2Memory.InitPlaces
 
 @[expose] public section
@@ -26,7 +27,7 @@ abbrev Steps (p : Program) := ReachesTbWith p ({ bodyMeta := [] } : TbProgramMet
 variable {p : Program} {s t u : StateTb}
 
 theorem Steps.one (step : evalStepTbWith p ({ bodyMeta := [] } : TbProgramMeta) 0 s = .step t) : Steps p s t :=
-  .tail (.refl _) ⟨0, rfl, step⟩
+  .tail (.refl _) (TbChoice.step_of_eval step)
 
 theorem Steps.thenDo (first : Steps p s t) (next : Steps p t u) : Steps p s u := by
   induction next with

@@ -73,9 +73,9 @@ theorem wellFormed_of_inv {p : Program} {q : Query} {I : State → Prop}
             injection he
   refine ⟨⟨s₀, hInit, fun s _ => ⟨0, ?_⟩⟩, fun k hk => ?_⟩
   · unfold ValidChoiceV2
-    cases isFmtWriteStrStepV2 p s with
-    | true => exact .inl rfl
-    | false => exact rfl
+    cases choiceStepOpV2? p s with
+    | some _ => exact .inl rfl
+    | none => exact rfl
   · unfold ReachesResultV2 at hk
     rw [hInit] at hk
     exact match hk with

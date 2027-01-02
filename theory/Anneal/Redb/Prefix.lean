@@ -8,6 +8,7 @@
 
 module
 prelude
+public import Anneal.MirWp.TbChoice
 public import Anneal.Redb.KeyOrder
 public import Trusted.MirSemantics.Boundary
 
@@ -256,7 +257,8 @@ theorem run {inv : Invariant} (calls : Calls a inv) {xs ys : Bytes}
         let ⟨last, wr, done⟩ := finish u clean
         rw [neq] at ret
         have final_ := stop a (some (a.pending i slot)) u i false (Nat.le_of_lt more) (.inl rfl)
-        exact ⟨first, last, begin_, .tail path ⟨0, rfl, resumed ret freed (final_.trans wr)⟩, done⟩
+        have step := Anneal.MirWp.TbChoice.step_of_eval (resumed ret freed (final_.trans wr))
+        exact ⟨first, last, begin_, .tail path step, done⟩
       cases cmp : byteCmp x y with
       | lt => exact mismatch (by rw [equalByte, cmp]) (by rw [common, cmp])
       | gt => exact mismatch (by rw [equalByte, cmp]) (by rw [common, cmp])
@@ -272,7 +274,8 @@ theorem run {inv : Invariant} (calls : Calls a inv) {xs ys : Bytes}
         let ⟨after, last, go, tail, ok⟩ :=
           ih lx ry (next yes) (some (a.pending i slot)) finish
         rw [yes] at ret
-        exact ⟨first, last, begin_, join (.tail path ⟨0, rfl, resumed ret freed go⟩) tail, ok⟩
+        have step := Anneal.MirWp.TbChoice.step_of_eval (resumed ret freed go)
+        exact ⟨first, last, begin_, join (.tail path step) tail, ok⟩
 
 /-- When the two keys are ordered, the traversal's count determines a
 separator satisfying both redb debug assertions and its space bound. -/

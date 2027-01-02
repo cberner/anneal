@@ -502,6 +502,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .scalarClone _
   | .ptrIsNull _ _
   | .ptrIsAligned _ _
+  | .ptrAlignOffset _ _
   | .ptrReadUnaligned _ _
   | .ptrNull _ _
   | .ptrSliceFromRawParts _ _
@@ -838,7 +839,8 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .defaultVal _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _
   | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice | .sliceAsRefBytes
   | .unitPartialEq _ | .scalarClone _
-  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrAlignOffset _ _
+  | .ptrReadUnaligned _ _
   | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrOffset _ _ | .ptrSub _ _ | .ptrWrappingOffset _ _
   | .ptrWrappingAdd _ _ | .ptrWrappingSub _ _

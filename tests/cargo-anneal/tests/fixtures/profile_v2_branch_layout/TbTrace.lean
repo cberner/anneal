@@ -52,21 +52,16 @@ private theorem Runs.exec (h : Runs p mi post s) :
 private theorem Runs.finite (h : Runs p mi post s) (trace : Nat → StateTb)
     (moves : ∀ n, StepTbWith p mi (trace n) (.step (trace (n + 1))))
     (i : Nat) (atStep : trace i = s) : False := by
-  have step (n : Nat) :
-      evalStepTbWith p mi 0 (trace n) = .step (trace (n + 1)) := by
-    let ⟨c, hc, heval⟩ := moves n
-    rw [show c = 0 from hc] at heval
-    exact heval
   induction h generalizing i with
   | reached h => exact False.elim h
   | step e _ ih =>
-    have next := step i
-    rw [atStep, e] at next
-    exact ih (i + 1) (StepResult.step.inj next).symm
+    have next := moves i
+    rw [atStep] at next
+    exact ih (i + 1) (StepResult.step.inj (TbChoice.eq_of_step e next))
   | done e _ =>
-    have next := step i
-    rw [atStep, e] at next
-    cases next
+    have next := moves i
+    rw [atStep] at next
+    exact nomatch TbChoice.eq_of_step e next
 
 theorem Runs.result (h : Runs p mi post s) :
     ∃ t o, ReachesTbWith p mi s t ∧ StepTbWith p mi t (.done o) ∧ post o := by
@@ -74,8 +69,8 @@ theorem Runs.result (h : Runs p mi post s) :
   | reached h => exact False.elim h
   | step e _ ih =>
     let ⟨t, o, reach, last, ok⟩ := ih
-    exact ⟨t, o, reachesTbWith_prepend ⟨0, rfl, e⟩ reach, last, ok⟩
-  | done e ho => exact ⟨_, _, .refl _, ⟨0, rfl, e⟩, ho⟩
+    exact ⟨t, o, reachesTbWith_prepend (TbChoice.step_of_eval e) reach, last, ok⟩
+  | done e ho => exact ⟨_, _, .refl _, TbChoice.step_of_eval e, ho⟩
 
 theorem outcome {q : Query} {out : TerminalOut}
     (start : initStateTbWith p mi q = .ok s)

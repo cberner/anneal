@@ -430,10 +430,7 @@ theorem case_direct_write_dead_fmt_ub :
     isUb (runCaseChoice 0 prog_direct_abort {q_dead_fmt_lit}) = true := by
   decide +kernel
 
-private theorem valid_choice_v2_never_3 (p : Program) (s : State) :
-    ¬ ValidChoiceV2 p s 3 := by
-  unfold ValidChoiceV2
-  cases isFmtWriteStrStepV2 p s <;> decide
+private theorem no_choice_3 : choiceAdmittedV2 .fmtWriteStr 3 = false := rfl
 "#
     ));
 

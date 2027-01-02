@@ -8,6 +8,7 @@
 
 module
 prelude
+public import Anneal.MirWp.TbChoice
 public import Init.NotationExtra
 public import Trusted.Framework.Instances
 
@@ -46,17 +47,11 @@ variable {a : List MirAssumedStub} {p : Program} {s t u : StateTb} {o : Terminal
 noncomputable abbrev ordinary (p : Program) (s : StateTb) :=
   evalStepTbWith p ({ bodyMeta := [] } : TbProgramMeta) 0 s
 
-private theorem single (h : ordinary p s = x) (r : Result) :
-    StepTbWith p ({ bodyMeta := [] } : TbProgramMeta) s r ↔ r = x := by
-  constructor
-  · intro step
-    let ⟨c,hc,h'⟩ := step
-    change c = 0 at hc
-    subst c
-    exact h'.symm.trans h
-  · intro eq
-    subst r
-    exact ⟨0,rfl,h⟩
+private theorem single (h : ordinary p s = x) (r : Result)
+    (supported : x ≠ .fault .unsupported := by exact fun h => nomatch h) :
+    StepTbWith p ({ bodyMeta := [] } : TbProgramMeta) s r ↔ r = x :=
+  ⟨fun step => TbChoice.eq_of_step h step supported,
+    fun eq => eq ▸ TbChoice.step_of_eval h supported⟩
 
 theorem Exact.step (h : ordinary p s = .step t) : Exact a p s (.step t) := by
   intro r
@@ -77,14 +72,13 @@ theorem Path.thenDo (h : Path a p s t) (g : Path a p t u) : Path a p s u := by
   | refl => exact h
   | tail _ step ih => exact .tail ih step
 
-theorem Path.lift (h : ReachesTbWith p ({ bodyMeta := [] } : TbProgramMeta) s t) : Path a p s t := by
+theorem Path.lift (h : ReachesTbWith p ({ bodyMeta := [] } : TbProgramMeta) s t)
+    (fixed : programChoicesExactV2 p = true := by rfl) : Path a p s t := by
   induction h with
   | refl => exact .refl _
   | tail _ e ih =>
-    let ⟨c,hc,r⟩ := e
-    change c = 0 at hc
-    subst c
-    exact .tail ih (.step r)
+    exact .tail ih (.step
+      ((TbChoice.step_iff (TbChoice.fixed_of_exact fixed _)).mp e))
 
 theorem Path.run (h : Path a p s t) (e : Run a p o t) : Run a p o s := by
   induction h with
@@ -200,6 +194,34 @@ theorem observation_exact (safe : b.isUnsafe = false)
   · intro eq
     exact Or.inr ⟨yes,answer q,q.callerMem,out,⟨rfl,rfl⟩,Or.inr ⟨rfl,eq⟩⟩
 
+/-- A state that calls a stub does not call `CoreCallOp.ptrAlignOffset`. -/
+private theorem fixed_of_query {x : Body × StepResult StateTb (TerminalOut × StateTb)}
+    (call : startQueryTb p s = some x) : alignOffsetStepTb p s = false := by
+  unfold startQueryTb at call
+  unfold alignOffsetStepTb
+  cases hf : s.frames with
+  | nil => rfl
+  | cons f rest =>
+    rw [hf] at call
+    dsimp only at call ⊢
+    cases hb : activeFrameBody p f.frame with
+    | none => rfl
+    | some body =>
+      rw [hb] at call
+      dsimp only at call ⊢
+      cases hbb : Trusted.MirSemantics.getElem? body.basicBlocks f.frame.blockIdx with
+      | none => rfl
+      | some bb =>
+        rw [hbb] at call
+        dsimp only at call ⊢
+        cases hat : Nat.beq f.frame.stmtIdx bb.statements.length with
+        | false => rfl
+        | true =>
+          rw [hat] at call
+          cases ht : bb.terminator with
+          | coreCall _ _ _ _ _ => rw [ht] at call; cases call
+          | _ => rfl
+
 theorem Exact.query {vs : List Val} {z : StateTb}
     (old : ordinary p s = .fault .unsupported)
     (call : startQueryTb p s = some (b,.step t))
@@ -215,6 +237,9 @@ theorem Exact.query {vs : List Val} {z : StateTb}
   unfold StepWithQueriesTb
   unfold ordinary at old
   rw [old]
+  dsimp only
+  rw [fixed_of_query call]
+  change resolveQueryTb a p s r ↔ _
   dsimp only [resolveQueryTb]
   rw [call]
   dsimp only

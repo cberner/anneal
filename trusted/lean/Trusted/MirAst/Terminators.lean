@@ -599,6 +599,11 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
 - `.ptrIsAligned mutability pointee` models `<*const T>::is_aligned` and
   `<*mut T>::is_aligned` (`library/core/src/ptr/const_ptr.rs:1332`,
   `library/core/src/ptr/mut_ptr.rs:1598`; see `execCoreCallOp`).
+- `.ptrAlignOffset mutability pointee` models `<*const T>::align_offset` and
+  `<*mut T>::align_offset` (`library/core/src/ptr/const_ptr.rs:1289-1310`,
+  `library/core/src/ptr/mut_ptr.rs:1557-1578`, same pin) as a choice among the
+  results that the model permits (`ValidChoiceV2`), because the model does not
+  know the address of an allocation. See `execPtrAlignOffsetOutcome`.
 - `.ptrReadUnaligned mutability ty` models `core::ptr::read_unaligned`,
   `<*const T>::read_unaligned`, and `<*mut T>::read_unaligned`
   (`library/core/src/ptr/mod.rs:1812`, `const_ptr.rs:1207`, `mut_ptr.rs:1299`;
@@ -777,6 +782,7 @@ inductive CoreCallOp where
   | ptrNull (mutability : Mutability) (pointee : MirTy)
   | ptrSliceFromRawParts (mutability : Mutability) (elem : MirTy)
   | ptrIsAligned (mutability : Mutability) (pointee : MirTy)
+  | ptrAlignOffset (mutability : Mutability) (pointee : MirTy)
   | ptrReadUnaligned (mutability : Mutability) (ty : MirTy)
   | ptrWriteUnaligned (ty : MirTy)
   | ptrCopyNonoverlapping (srcMutability : Mutability) (elem : MirTy)

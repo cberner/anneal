@@ -1001,9 +1001,9 @@ theorem ptrCastThin_constToMut_no_ret (cm : CallerMemory) (srcPt dstPt : MirTy)
       (.fault .unsupported) := by
     unfold ReachesResultV2
     rw [hInit]
-    have hNoFmt : programHasNoFmtWriteStr (stdlibProg b) = true := rfl
+    have hNoChoice : programHasNoChoice (stdlibProg b) = true := rfl
     exact ⟨_, .refl _, ⟨0, validChoiceV2_zero _ _,
-      by rw [evalStepV2Choice_eq_of_noFmt hNoFmt, hFault]⟩⟩
+      by rw [evalStepV2Choice_eq_of_noChoice hNoChoice, hFault]⟩⟩
   exact hWf.2 .unsupported hReaches
 
 private theorem supportedRawSlice_of_sizedNoRef {m : Mutability} {elem : MirTy}

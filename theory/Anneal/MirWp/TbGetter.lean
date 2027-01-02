@@ -8,6 +8,7 @@
 
 module
 prelude
+public import Anneal.MirWp.TbChoice
 public import Anneal.MirWp.TbShared
 public import Anneal.MirWp.V2Memory.Refs
 public import Trusted.MirSemantics
@@ -317,21 +318,12 @@ inductive Run (p : Program) (tm : TbProgramMeta) (out : TerminalOut) :
 
 variable {s t : StateTb} {out : TerminalOut} {n : Nat}
 
-private theorem only {res : StepResult StateTb TerminalOut} (step : StepTbWith p tm s res) :
-    evalStepTbWith p tm 0 s = res := by
-  let ⟨c, valid, h⟩ := step
-  change c = 0 at valid
-  subst c
-  exact h
-
 private theorem Run.advance (run : Run p tm out s n) (h : StepTbWith p tm s (.step t)) :
     ∃ k, k < n ∧ Run p tm out t k := by
-  have eq := only h
   cases run with
-  | done e => rw [e] at eq; cases eq
+  | done e => exact nomatch TbChoice.eq_of_step e h
   | step e tail =>
-    rw [e] at eq
-    cases eq
+    cases TbChoice.eq_of_step e h
     exact ⟨_, Nat.lt_succ_self _, tail⟩
 
 private theorem Run.reachable (h : ReachesTbWith p tm s t) (run : Run p tm out s n) :
@@ -351,39 +343,38 @@ private theorem Run.arrives (run : Run p tm out s n) :
     | refl => exact h
     | tail _ e ih => exact .tail ih e
   induction run with
-  | done h => exact ⟨_, .refl _, 0, rfl, h⟩
+  | done h => exact ⟨_, .refl _, TbChoice.step_of_eval h⟩
   | step h _ ih =>
     let ⟨_, tail, last⟩ := ih
-    exact ⟨_, trans (.tail (.refl _) ⟨0, rfl, h⟩) tail, last⟩
+    exact ⟨_, trans (.tail (.refl _) (TbChoice.step_of_eval h)) tail, last⟩
 
 private theorem Run.finite (run : Run p tm out s n) (trace : Nat → StateTb)
     (starts : trace 0 = s)
     (steps : ∀ j, StepTbWith p tm (trace j) (.step (trace (j + 1)))) : False := by
   induction run generalizing trace with
   | done h =>
-    have eq := only (steps 0)
-    rw [starts, h] at eq
-    cases eq
+    have first := steps 0
+    rw [starts] at first
+    exact nomatch TbChoice.eq_of_step h first
   | step h _ ih =>
-    have eq := only (steps 0)
-    rw [starts, h] at eq
-    injection eq with next
-    exact ih (fun j => trace (j + 1)) next.symm (fun j => steps (j + 1))
+    have first := steps 0
+    rw [starts] at first
+    injection TbChoice.eq_of_step h first with next
+    exact ih (fun j => trace (j + 1)) next (fun j => steps (j + 1))
 
 theorem Run.exact_result {q : Query} (init : initStateTbWith p tm q = .ok s)
     (run : Run p tm out s n) :
     WellFormedTbWith p tm q ∧ ¬ DivergesTbWith p tm q ∧
       ∀ o, BehaviorTbWith p tm q o ↔ o = out := by
-  refine ⟨⟨⟨s, init, fun _ _ => ⟨0, rfl⟩⟩, ?_⟩, ?_, ?_⟩
+  refine ⟨⟨⟨s, init, fun t _ => TbChoice.exists_valid p t⟩, ?_⟩, ?_, ?_⟩
   · intro k fault
     unfold ReachesResultTbWith at fault
     rw [init] at fault
     let ⟨_, reaches, bad⟩ := fault
     let ⟨_, here⟩ := run.reachable reaches
-    have eq := only bad
     cases here with
-    | done e => rw [e] at eq; cases eq
-    | step e _ => rw [e] at eq; cases eq
+    | done e => exact nomatch TbChoice.eq_of_step e bad
+    | step e _ => exact nomatch TbChoice.eq_of_step e bad
   · intro div
     let ⟨_, atStart, trace, eq, steps⟩ := div
     rw [init] at atStart
@@ -396,10 +387,9 @@ theorem Run.exact_result {q : Query} (init : initStateTbWith p tm q = .ok s)
     · intro result
       let ⟨_, reaches, last⟩ := result
       let ⟨_, here⟩ := run.reachable reaches
-      have eq := only last
       cases here with
-      | done e => rw [e] at eq; injection eq with e'; exact e'.symm
-      | step e _ => rw [e] at eq; cases eq
+      | done e => injection TbChoice.eq_of_step e last
+      | step e _ => exact nomatch TbChoice.eq_of_step e last
     · intro eq
       subst o
       exact run.arrives

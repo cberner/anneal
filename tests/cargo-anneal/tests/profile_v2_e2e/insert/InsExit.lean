@@ -31,11 +31,9 @@ theorem Result.before {s u : StateTb} {cm : CallerMemory} {b : Bool}
   induction reach with
   | refl => exact h
   | tail _ step ih =>
-    let ⟨n,r⟩ := h
-    let ⟨c,valid,eq⟩ := step
-    change c = 0 at valid
-    subst c
-    exact ih ⟨n+1,.step eq r⟩
+    let ⟨n, r⟩ := h
+    exact ih ⟨n + 1, .step
+      ((TbChoice.step_iff (TbChoice.fixed_of_exact rfl _)).mp step) r⟩
 
 /-- Early failures leave both argument slots immediate. A completed
 space computation leaves both in memory and retires them in order. -/

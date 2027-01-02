@@ -133,30 +133,30 @@ theorem stepV2_eq_of_evalStepV2_done {p : Program} {s : State} {out : TerminalOu
     rw [hEval]; intro hF; cases hF
   rw [stepV2_eq_of_evalStepV2_ne_unsupported hNe hStep, hEval]
 
-/-- When `programHasNoFmtWriteStr p = true`, Profile v2 `StepV2` is
+/-- When `programHasNoChoice p = true`, Profile v2 `StepV2` is
 deterministic and equivalent to `evalStepV2 p s = res`. -/
-theorem stepV2_iff_evalStepV2_of_noFmt {p : Program} {s : State}
+theorem stepV2_iff_evalStepV2_of_noChoice {p : Program} {s : State}
     {res : StepResult State TerminalOut}
-    (hNoFmt : programHasNoFmtWriteStr p = true) :
+    (hNoChoice : programHasNoChoice p = true) :
     StepV2 p s res ↔ evalStepV2 p s = res := by
   constructor
   · intro hStep
     let ⟨c, _, hEval⟩ := hStep
-    rw [evalStepV2Choice_eq_of_noFmt hNoFmt c s] at hEval
+    rw [evalStepV2Choice_eq_of_noChoice hNoChoice c s] at hEval
     exact hEval
   · intro hEval
     refine ⟨0, validChoiceV2_zero p s, ?_⟩
-    rw [evalStepV2Choice_eq_of_noFmt hNoFmt 0 s]
+    rw [evalStepV2Choice_eq_of_noChoice hNoChoice 0 s]
     exact hEval
 
-/-- When `programHasNoFmtWriteStr p = true`, Profile v2 `StepV2` yields a unique
+/-- When `programHasNoChoice p = true`, Profile v2 `StepV2` yields a unique
 `StepResult`. -/
-theorem stepV2_deterministic_of_noFmt {p : Program} {s : State}
+theorem stepV2_deterministic_of_noChoice {p : Program} {s : State}
     {r₁ r₂ : StepResult State TerminalOut}
-    (hNoFmt : programHasNoFmtWriteStr p = true)
+    (hNoChoice : programHasNoChoice p = true)
     (h₁ : StepV2 p s r₁) (h₂ : StepV2 p s r₂) : r₁ = r₂ := by
-  have he₁ := (stepV2_iff_evalStepV2_of_noFmt hNoFmt).mp h₁
-  have he₂ := (stepV2_iff_evalStepV2_of_noFmt hNoFmt).mp h₂
+  have he₁ := (stepV2_iff_evalStepV2_of_noChoice hNoChoice).mp h₁
+  have he₂ := (stepV2_iff_evalStepV2_of_noChoice hNoChoice).mp h₂
   rw [← he₁, he₂]
 
 /-! ## 2. Profile v1 `ReachesDoneWithin` & `ExecWithinSteps` -/
@@ -393,14 +393,14 @@ theorem reachesDoneWithinV2_succ_iff (p : Program) (post : TerminalOut → Prop)
       (∃ s' : State, evalStepV2 p s = .step s' ∧ ReachesDoneWithinV2 p post b s') :=
   Iff.rfl
 
-/-- Direct base introduction from `StepV2 p s (.done out)` on `fmtWriteStr`-free
+/-- Direct base introduction from `StepV2 p s (.done out)` on choice-free
 programs. -/
 theorem reachesDoneWithinV2_of_done {p : Program} {post : TerminalOut → Prop}
     {s : State} {out : TerminalOut}
-    (hNoFmt : programHasNoFmtWriteStr p = true)
+    (hNoChoice : programHasNoChoice p = true)
     (hDone : StepV2 p s (.done out)) (hPost : post out) :
     ReachesDoneWithinV2 p post 1 s :=
-  Or.inl ⟨out, (stepV2_iff_evalStepV2_of_noFmt hNoFmt).mp hDone, hPost⟩
+  Or.inl ⟨out, (stepV2_iff_evalStepV2_of_noChoice hNoChoice).mp hDone, hPost⟩
 
 /-- Direct base introduction from `evalStepV2 p s = .done out`. -/
 theorem reachesDoneWithinV2_of_eval_done {p : Program}
@@ -409,14 +409,14 @@ theorem reachesDoneWithinV2_of_eval_done {p : Program}
     ReachesDoneWithinV2 p post 1 s :=
   Or.inl ⟨out, hDone, hPost⟩
 
-/-- Direct step introduction from `StepV2 p s (.step s')` on `fmtWriteStr`-free
+/-- Direct step introduction from `StepV2 p s (.step s')` on choice-free
 programs. -/
 theorem reachesDoneWithinV2_of_step {p : Program} {post : TerminalOut → Prop}
     {b : Nat} {s s' : State}
-    (hNoFmt : programHasNoFmtWriteStr p = true)
+    (hNoChoice : programHasNoChoice p = true)
     (hStep : StepV2 p s (.step s')) (hRest : ReachesDoneWithinV2 p post b s') :
     ReachesDoneWithinV2 p post (b + 1) s :=
-  Or.inr ⟨s', (stepV2_iff_evalStepV2_of_noFmt hNoFmt).mp hStep, hRest⟩
+  Or.inr ⟨s', (stepV2_iff_evalStepV2_of_noChoice hNoChoice).mp hStep, hRest⟩
 
 /-- Direct step introduction from `evalStepV2 p s = .step s'`. -/
 theorem reachesDoneWithinV2_of_eval_step {p : Program}

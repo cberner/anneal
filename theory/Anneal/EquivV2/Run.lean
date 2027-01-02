@@ -118,20 +118,20 @@ theorem StepsTo.ends : ∀ {n : Nat} {s s' : State} {o : TerminalOut},
   | _ + 1, _, _, _, ⟨u, hu, hr⟩, ho => ⟨u, hu, hr.ends ho⟩
 
 /-- A transition of the relation is the one step of the evaluator. -/
-theorem step_eq (hF : programHasNoFmtWriteStr p = true)
+theorem step_eq (hF : programHasNoChoice p = true)
     {s : State} {r : StepResult State TerminalOut}
     (h : StepV2 p s r) : evalStepV2 p s = r := by
   exact match h with
   | ⟨c, _, he⟩ => by
-    rw [evalStepV2Choice_eq_of_noFmt hF] at he
+    rw [evalStepV2Choice_eq_of_noChoice hF] at he
     exact he
 
-theorem step_of_eq (hF : programHasNoFmtWriteStr p = true)
+theorem step_of_eq (hF : programHasNoChoice p = true)
     {s : State} {r : StepResult State TerminalOut}
     (h : evalStepV2 p s = r) : StepV2 p s r :=
-  ⟨0, validChoiceV2_zero p s, (evalStepV2Choice_eq_of_noFmt hF 0 s).trans h⟩
+  ⟨0, validChoiceV2_zero p s, (evalStepV2Choice_eq_of_noChoice hF 0 s).trans h⟩
 
-theorem stepsTo_of_reaches (hF : programHasNoFmtWriteStr p = true)
+theorem stepsTo_of_reaches (hF : programHasNoChoice p = true)
     {s s' : State} (h : ReachesV2 p s s') :
     ∃ n, StepsTo p n s s' := by
   induction h with
@@ -140,7 +140,7 @@ theorem stepsTo_of_reaches (hF : programHasNoFmtWriteStr p = true)
     exact match ih with
     | ⟨n, hn⟩ => ⟨n + 1, hn.snoc (step_eq hF hs)⟩
 
-theorem reaches_of_ends (hF : programHasNoFmtWriteStr p = true) :
+theorem reaches_of_ends (hF : programHasNoChoice p = true) :
     ∀ {n : Nat} {s₀ s : State} {o : TerminalOut},
     ReachesV2 p s₀ s → Ends p n s o →
       ∃ s', ReachesV2 p s₀ s' ∧ evalStepV2 p s' = .done o
@@ -149,7 +149,7 @@ theorem reaches_of_ends (hF : programHasNoFmtWriteStr p = true) :
     reaches_of_ends hF (.tail h (step_of_eq hF ht)) hr
 
 /-- An outcome of an execution is the end of its run. -/
-theorem ends_of_behavior (hF : programHasNoFmtWriteStr p = true)
+theorem ends_of_behavior (hF : programHasNoChoice p = true)
     {q : Query} {s₀ : State} {o : TerminalOut}
     (hi : initStateV2 p q = .ok s₀) (h : BehaviorV2 p q o) :
     ∃ n, Ends p n s₀ o := by
@@ -161,7 +161,7 @@ theorem ends_of_behavior (hF : programHasNoFmtWriteStr p = true)
     | ⟨n, hn⟩ => ⟨n, hn.ends (step_eq hF hs)⟩
 
 /-- A well-formed execution never faults. -/
-theorem safeFrom_of_wellFormed (hF : programHasNoFmtWriteStr p = true)
+theorem safeFrom_of_wellFormed (hF : programHasNoChoice p = true)
     {q : Query} {s₀ : State}
     (hi : initStateV2 p q = .ok s₀) (h : WellFormedV2 p q) :
     SafeFrom p s₀ := by
@@ -196,7 +196,7 @@ theorem no_trace {o : TerminalOut} {trace : Nat → State}
       exact no_trace hs hr
 
 /-- A well-formed execution whose run returns `out` always does so. -/
-theorem alwaysReturns_of_ends (hF : programHasNoFmtWriteStr p = true)
+theorem alwaysReturns_of_ends (hF : programHasNoChoice p = true)
     {q : Query} {s₀ : State} {n : Nat} {out : Out}
     (hi : initStateV2 p q = .ok s₀) (hWf : WellFormedV2 p q)
     (h : Ends p n s₀ (.returned out)) : AlwaysReturnsV2 p q out := by

@@ -260,8 +260,8 @@ that both are safe, or that the programs come from the same build. -/
   (!usesX86Detection old && !usesX86Detection new) &&
     match findBody f old.bodies 0, findBody g new.bodies 0 with
     | some (i, a), some (j, b) =>
-      sameCalls a b && (programHasNoFmtWriteStr old &&
-        (programHasNoFmtWriteStr new &&
+      sameCalls a b && (programHasNoChoice old &&
+        (programHasNoChoice new &&
           (comparable old && (comparable new && autoSame old new i j))))
     | _, _ => false
 
@@ -361,9 +361,9 @@ theorem replaces_of_safe {old new : Program} {f g : String}
         hSafe₁.2.2 q hq (fun _ => trivial)
       have hWf₂ : WellFormedV2 (entryProgForBody new j) q :=
         hSafe₂.2.2 q (validArgs_same hI hq) (fun _ => trivial)
-      have hF₁ : programHasNoFmtWriteStr (entryProgForBody old i) = true :=
+      have hF₁ : programHasNoChoice (entryProgForBody old i) = true :=
         bool_and_left h2
-      have hF₂ : programHasNoFmtWriteStr (entryProgForBody new j) = true :=
+      have hF₂ : programHasNoChoice (entryProgForBody new j) = true :=
         bool_and_left h3
       exact match autoSame_valid hSame, hWf₁.1, hWf₂.1 with
       | ⟨C, hHas, hValid⟩, ⟨s₁, hs₁, _⟩, ⟨s₂, hs₂, _⟩ => by

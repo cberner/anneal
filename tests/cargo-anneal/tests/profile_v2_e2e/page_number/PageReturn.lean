@@ -52,16 +52,15 @@ noncomputable def leave (s : StateTb) (v : Val) (ls : List LocalSlot) :
 variable {p : Program} {s t u : StateTb}
 
 private theorem follow (reach : Steps p s t) {o : TerminalOut}
-    (run : ∃ n, SharedBorrow.Run p tbProgramMeta o t n) :
+    (run : ∃ n, SharedBorrow.Run p tbProgramMeta o t n)
+    (fixed : programChoicesExactV2 p = true := by rfl) :
     ∃ n, SharedBorrow.Run p tbProgramMeta o s n := by
   induction reach with
   | refl => exact run
   | tail _ step ih =>
     let ⟨n, r⟩ := run
-    let ⟨c, valid, eq⟩ := step
-    change c = 0 at valid
-    subst c
-    exact ih ⟨n + 1, .step eq r⟩
+    exact ih ⟨n + 1, .step
+      ((TbChoice.step_iff (TbChoice.fixed_of_exact fixed _)).mp step) r⟩
 
 theorem returns {cm : CallerMemory} (valid : validCallerMemory cm = true)
     {xs : Bytes} (size : xs.length = 8) :

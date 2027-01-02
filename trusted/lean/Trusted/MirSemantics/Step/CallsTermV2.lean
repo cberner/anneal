@@ -83,11 +83,11 @@ the operands are evaluated:
     whose active variant is already restricted to heap-free owned data). A copy
     would give each buffer two owners.
 - For raw-pointer core calls (`.ptrIsNull`, `.ptrNull`,
-  `.ptrSliceFromRawParts`, `.ptrIsAligned`, `.ptrReadUnaligned`,
-  `.ptrWriteUnaligned`, `.neonLd1`, `.neonSt1`, `.x86 op` if `op` accesses
-  memory, `.ptrCopyNonoverlapping`, `.ptrCopyFromNonoverlapping`, `.ptrRead`,
-  `.ptrWrite`, `.ptrCopy`, `.ptrCopyFrom`, `.ptrSwap`, `.nonNullNewUnchecked`,
-  `.ptrCast`),
+  `.ptrSliceFromRawParts`, `.ptrIsAligned`, `.ptrAlignOffset`,
+  `.ptrReadUnaligned`, `.ptrWriteUnaligned`, `.neonLd1`, `.neonSt1`, `.x86 op`
+  if `op` accesses memory, `.ptrCopyNonoverlapping`,
+  `.ptrCopyFromNonoverlapping`, `.ptrRead`, `.ptrWrite`, `.ptrCopy`,
+  `.ptrCopyFrom`, `.ptrSwap`, `.nonNullNewUnchecked`, `.ptrCast`),
   Option calls with explicit fallback, expect or borrow, and the
   reference-taking `MaybeUninit` calls (`.maybeUninitAsPtr`,
   `.maybeUninitAsMutPtr`, `.maybeUninitAssumeInitRead`,
@@ -177,7 +177,7 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
     | [.move _] | [.constant _] => true
     | _ => !tyHasHeapHandleV2 ty
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
-  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsAligned _ _ | .ptrAlignOffset _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .neonLd1 _ | .neonSt1 _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
@@ -3411,52 +3411,54 @@ noncomputable def evalStepV2 (p : Program) (s : State) :
             .fault .unsupported
   | [] => .fault .unsupported
 
-/-- Extract the payload of a returning `CoreCallOp.fmtWriteStr` terminator. -/
-noncomputable def fmtWriteStrTerm? :
-    TerminatorKind → Option (List Operand × Place × BasicBlockId × UnwindAction)
-  | .coreCall .fmtWriteStr args dst (some target) unwind =>
-    some (args, dst, target, unwind)
+/-- Extract the parts of a returning call of an operation with a choice of
+results (`isChoiceOpV2`). -/
+noncomputable def choiceTerm? :
+    TerminatorKind →
+      Option (CoreCallOp × List Operand × Place × BasicBlockId × UnwindAction)
+  | .coreCall op args dst (some target) unwind =>
+    if isChoiceOpV2 op then some (op, args, dst, target, unwind) else none
   | _ => none
 
-/-- Whether state `s` is positioned at a returning `CoreCallOp.fmtWriteStr`
-terminator, where Profile v2 branches demonically across `c ∈ {0, 1, 2}`
-(`ValidChoiceV2`). -/
-noncomputable def isFmtWriteStrStepV2 (p : Program) (s : State) : Bool :=
+/-- The operation with a choice of results that the next step of `s` calls, if
+it calls one. -/
+noncomputable def choiceStepOpV2? (p : Program) (s : State) :
+    Option CoreCallOp :=
   match s.frames with
   | frame :: _ =>
     match activeFrameBody p frame with
-    | none => false
+    | none => none
     | some body =>
       match getElem? body.basicBlocks frame.blockIdx with
-      | none => false
+      | none => none
       | some bb =>
         if Nat.beq frame.stmtIdx bb.statements.length then
-          (fmtWriteStrTerm? bb.terminator).isSome
+          match choiceTerm? bb.terminator with
+          | some (op, _) => some op
+          | none => none
         else
-          false
-  | [] => false
+          none
+  | [] => none
 
 /-- Admissible demonic choice predicate for Profile v2 small-step transitions
 (`StepV2` / `WellFormedV2`): deterministic (`c = 0`) at every state except a
-returning `CoreCallOp.fmtWriteStr` terminator, where `c ∈ {0, 1, 2}` models
-`Ok(())`, `Err(core::fmt::Error)`, and an underlying `<dyn fmt::Write>` panic
-respectively. Always inhabited by `c = 0`. -/
+returning call of an operation with a choice of results, where
+`choiceAdmittedV2` says which there are. Always inhabited by `c = 0`. -/
 noncomputable def ValidChoiceV2 (p : Program) (s : State) (c : Choice) : Prop :=
-  if isFmtWriteStrStepV2 p s = true then
-    c = 0 ∨ c = 1 ∨ c = 2
-  else
-    c = 0
+  match choiceStepOpV2? p s with
+  | some op => c = 0 ∨ choiceAdmittedV2 op c = true
+  | none => c = 0
 
-/-- Execute a returning `CoreCallOp.fmtWriteStr` terminator at demonic choice
-`c : Choice`, validating `&mut Formatter`, `&str` (including UTF-8), and the
-`Result<(), core::fmt::Error>` destination before branching on `c`. -/
-noncomputable def evalFmtWriteStrStepV2 (p : Program) (body : Body)
+/-- Execute a returning call of an operation with a choice of results at demonic
+choice `c : Choice`. Validate the operands and the destination as for every
+other operation, before `execChoiceOpOutcome` branches on `c`. -/
+noncomputable def evalChoiceStepV2 (p : Program) (body : Body)
     (frame : FrameState) (callers : List FrameState) (mem : MemoryState)
-    (callerMem : CallerMemory) (args : List Operand) (dst : Place)
-    (target : BasicBlockId) (unwind : UnwindAction) (c : Choice) :
+    (callerMem : CallerMemory) (op : CoreCallOp) (args : List Operand)
+    (dst : Place) (target : BasicBlockId) (unwind : UnwindAction) (c : Choice) :
     StepResult State TerminalOut :=
   if !dst.projection.isEmpty ||
-      !coreCallOperandsAdmittedV2 frame.locals .fmtWriteStr args dst then
+      !coreCallOperandsAdmittedV2 frame.locals op args dst then
     .fault .unsupported
   else
     match getElem? body.locals dst.localId with
@@ -3469,7 +3471,7 @@ noncomputable def evalFmtWriteStrStepV2 (p : Program) (body : Body)
         | none => .fault .unsupported
         | some .dead => .fault .undefined
         | some _ =>
-          match execFmtWriteStrOutcome mem1 typedArgs dstTy c with
+          match execChoiceOpOutcome mem1 op typedArgs dstTy c with
           | .fault k => .fault k
           | .panicked =>
             evalUnwindPanicV2 p body { frame with locals := locals1 } callers
@@ -3481,10 +3483,10 @@ noncomputable def evalFmtWriteStrStepV2 (p : Program) (body : Body)
               attachCallers callers
                 (jumpToBlock { frame with locals := locals2 } mem3 callerMem target)
 
-/-- Choice-indexed Profile v2 small-step evaluator: dispatches returning
-`CoreCallOp.fmtWriteStr` terminators through `evalFmtWriteStrStepV2` at choice
-`c` (when deterministic `evalStepV2` fails closed with `.fault .unsupported`)
-and agrees with deterministic `evalStepV2` on every other state. -/
+/-- Choice-indexed Profile v2 small-step evaluator: dispatches returning calls
+of operations with a choice of results through `evalChoiceStepV2` at choice `c`
+(when deterministic `evalStepV2` fails closed with `.fault .unsupported`) and
+agrees with deterministic `evalStepV2` on every other state. -/
 noncomputable def evalStepV2Choice (p : Program) (c : Choice) (s : State) :
     StepResult State TerminalOut :=
   match evalStepV2 p s with
@@ -3496,10 +3498,10 @@ noncomputable def evalStepV2Choice (p : Program) (c : Choice) (s : State) :
         match getElem? body.basicBlocks frame.blockIdx with
         | some bb =>
           if Nat.beq frame.stmtIdx bb.statements.length then
-            match fmtWriteStrTerm? bb.terminator with
-            | some (args, dst, target, unwind) =>
-              evalFmtWriteStrStepV2 p body frame callers s.mem s.callerMem
-                args dst target unwind c
+            match choiceTerm? bb.terminator with
+            | some (op, args, dst, target, unwind) =>
+              evalChoiceStepV2 p body frame callers s.mem s.callerMem
+                op args dst target unwind c
             | none => .fault .unsupported
           else
             .fault .unsupported

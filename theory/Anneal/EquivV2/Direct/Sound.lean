@@ -371,11 +371,11 @@ end
   (!usesX86Detection old && !usesX86Detection new) &&
     match findBody f old.bodies 0, findBody g new.bodies 0 with
     | some (i, a), some (j, b) =>
-      (sameCalls a b && (programHasNoFmtWriteStr old &&
-        (programHasNoFmtWriteStr new &&
+      (sameCalls a b && (programHasNoChoice old &&
+        (programHasNoChoice new &&
           (comparable old && comparable new)))) &&
-        ((okDirect old i T₁ && programHasNoFmtWriteStr (genProg old T₁)) &&
-          (okDirect new j T₂ && programHasNoFmtWriteStr (genProg new T₂)))
+        ((okDirect old i T₁ && programHasNoChoice (genProg old T₁)) &&
+          (okDirect new j T₂ && programHasNoChoice (genProg new T₂)))
     | some _, none | none, _ => false
 
 /-- `g` in `new` can replace `f` in `old`, if the programs made from `T₁` and
@@ -435,9 +435,9 @@ theorem replaces_direct {old new : Program} {f g : String} {T₁ T₂ : List Par
         hSafe₁.2.2 q hq (fun _ => trivial)
       have hWf₂ : WellFormedV2 (entryProgForBody new j) q :=
         hSafe₂.2.2 q hqb (fun _ => trivial)
-      have hF₁ : programHasNoFmtWriteStr (entryProgForBody old i) = true :=
+      have hF₁ : programHasNoChoice (entryProgForBody old i) = true :=
         bool_and_left h3
-      have hF₂ : programHasNoFmtWriteStr (entryProgForBody new j) = true :=
+      have hF₂ : programHasNoChoice (entryProgForBody new j) = true :=
         bool_and_left h4
       have hF₁' := bool_and_right (bool_and_left h2)
       have hF₂' := bool_and_right (bool_and_right h2)

@@ -3012,6 +3012,50 @@ fn fmt_write_str_ir_validation_matrix() {
 }
 
 #[test]
+fn align_offset_ir_validation_matrix() {
+    let usize_ty = || Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let isize_ty = || Ty::Int(IntTy { width: IntWidth::Isize, signed: true });
+    let u8_ty = || Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let u16_ty = || Ty::Int(IntTy { width: IntWidth::I16, signed: false });
+    let ptr = |mutability, pointee| Ty::RawPtr { mutability, pointee: Box::new(pointee) };
+    let bytes = || Ty::Slice { elem: Box::new(u8_ty()) };
+    let call = |pointee: Ty, args: Vec<Ty>, dst: Ty| {
+        let operands: Vec<_> =
+            (1..=args.len() as u32).map(|local| Operand::Move { local }).collect();
+        let op = CoreCallOp::PtrAlignOffset { mutability: Mutability::Shared, pointee };
+        let terminator = Terminator::CoreCall {
+            op,
+            args: operands,
+            dst: Place { local: 0, projection: vec![] },
+            target: Some(1),
+            unwind: UnwindAction::Continue,
+        };
+        Body::try_new(
+            args.len(),
+            false,
+            std::iter::once(dst).chain(args).collect(),
+            vec![
+                Block { statements: vec![], terminator, cleanup: false },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+            ],
+            "test::align_offset".into(),
+        )
+    };
+
+    call(u8_ty(), vec![ptr(Mutability::Shared, u8_ty()), usize_ty()], usize_ty()).unwrap();
+    for (label, pointee, args, dst) in [
+        ("mutability", u8_ty(), vec![ptr(Mutability::Mut, u8_ty()), usize_ty()], usize_ty()),
+        ("pointee", u8_ty(), vec![ptr(Mutability::Shared, u16_ty()), usize_ty()], usize_ty()),
+        ("unsized", bytes(), vec![ptr(Mutability::Shared, bytes()), usize_ty()], usize_ty()),
+        ("alignment", u8_ty(), vec![ptr(Mutability::Shared, u8_ty()), isize_ty()], usize_ty()),
+        ("result", u8_ty(), vec![ptr(Mutability::Shared, u8_ty()), usize_ty()], isize_ty()),
+        ("arity", u8_ty(), vec![ptr(Mutability::Shared, u8_ty())], usize_ty()),
+    ] {
+        assert!(call(pointee, args, dst).is_err(), "{label}");
+    }
+}
+
+#[test]
 fn simd_core_call_ops_validate_signatures() {
     let u32_elem = SimdElemTy::Int(IntTy { width: IntWidth::I32, signed: false });
     let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });

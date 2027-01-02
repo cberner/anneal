@@ -2942,7 +2942,7 @@ reachability, rules out all other faults, normal termination, divergence, and
 theorem fault_and_exclusive_of_execFaultV2 {p : Program} {q : Query}
     {fuel : Nat} {expected : FaultKind}
     (h_exec : execFaultProgV2 p fuel q expected)
-    (h_noFmt : Anneal.MirWp.programHasNoFmtWriteStr p = true := by rfl) :
+    (h_noChoice : Anneal.MirWp.programHasNoChoice p = true := by rfl) :
     ReachesResultV2 p q (.fault expected) ∧
     (∀ k : FaultKind, k ≠ expected → ¬ ReachesResultV2 p q (.fault k)) ∧
     (∀ out : TerminalOut, ¬ BehaviorV2 p q out) ∧
@@ -2976,7 +2976,7 @@ theorem fault_and_exclusive_of_execFaultV2 {p : Program} {q : Query}
     rw [h_init] at h_exec
     have h_reach_f : ReachesResultV2 p q (.fault expected) := by
       let ⟨s_end, res, h_r, h_st, h_res⟩ :=
-        Anneal.MirWp.exists_terminal_of_execOutcomeStateV2_of_noFmt h_noFmt h_exec
+        Anneal.MirWp.exists_terminal_of_execOutcomeStateV2_of_noChoice h_noChoice h_exec
       cases res with
       | step _ => exact False.elim h_res
       | done _ => exact False.elim h_res
@@ -2993,11 +2993,11 @@ theorem fault_and_exclusive_of_execFaultV2 {p : Program} {q : Query}
       rw [h_init] at h_r
       let ⟨s, h_reach, c, _, h_ev⟩ := h_r
       let ⟨fuel', h_e'⟩ :=
-        Anneal.MirWp.execOutcomeStateV2_of_reaches_of_noFmt h_noFmt h_exec h_reach
+        Anneal.MirWp.execOutcomeStateV2_of_reaches_of_noChoice h_noChoice h_exec h_reach
       cases fuel' with
       | zero => exact False.elim h_e'
       | succ f' =>
-        rw [Anneal.MirWp.evalStepV2Choice_eq_of_noFmt h_noFmt c s] at h_ev
+        rw [Anneal.MirWp.evalStepV2Choice_eq_of_noChoice h_noChoice c s] at h_ev
         change (match evalStepV2 p s with
           | .step st' =>
             Anneal.MirWp.execOutcomeStateV2 p (fun _ => False)
@@ -3012,11 +3012,11 @@ theorem fault_and_exclusive_of_execFaultV2 {p : Program} {q : Query}
       rw [h_init] at h_b
       let ⟨s, h_reach, c, _, h_ev⟩ := h_b
       let ⟨fuel', h_e'⟩ :=
-        Anneal.MirWp.execOutcomeStateV2_of_reaches_of_noFmt h_noFmt h_exec h_reach
+        Anneal.MirWp.execOutcomeStateV2_of_reaches_of_noChoice h_noChoice h_exec h_reach
       cases fuel' with
       | zero => exact False.elim h_e'
       | succ f' =>
-        rw [Anneal.MirWp.evalStepV2Choice_eq_of_noFmt h_noFmt c s] at h_ev
+        rw [Anneal.MirWp.evalStepV2Choice_eq_of_noChoice h_noChoice c s] at h_ev
         change (match evalStepV2 p s with
           | .step st' =>
             Anneal.MirWp.execOutcomeStateV2 p (fun _ => False)
@@ -3032,7 +3032,7 @@ theorem fault_and_exclusive_of_execFaultV2 {p : Program} {q : Query}
       injection h_ok with h_eq
       subst h_eq
       rw [← h_t0] at h_exec
-      exact Anneal.MirWp.not_infinite_trace_of_execOutcomeStateV2_of_noFmt h_noFmt
+      exact Anneal.MirWp.not_infinite_trace_of_execOutcomeStateV2_of_noChoice h_noChoice
         trace h_exec h_st
     exact ⟨h_reach_f, h_excl_f, h_no_beh, h_ndiv,
       fun h_wf => h_wf.2 expected h_reach_f⟩

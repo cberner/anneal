@@ -13,6 +13,7 @@ public import Init.NotationExtra
 public import Init.Data.BitVec.BasicAux
 public import Init.Data.Int.Basic
 public import Init.Data.Nat.Div.Basic
+public import Init.Data.Nat.Gcd
 public import Init.Data.Nat.Bitwise.Basic
 public import Init.Control.Except
 public import Trusted.MirAst
@@ -3877,6 +3878,120 @@ noncomputable def execFmtWriteStrOutcome (m : MemoryState)
       .panicked
     else
       .fault .unsupported
+
+/-- Whether `<*const T>::align_offset` can return `c` instead of `usize::MAX`
+for a pointer `p` to elements of `stride` bytes and the power of two `align`
+(`library/core/src/ptr/mod.rs:2246-2441`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "// This branch solves for the following linear congruence equation:
+> //
+> // ` p + so = 0 mod a `
+> //
+> // `p` here is the pointer value, `s` - stride of `T`, `o` offset in `T`s, and
+> // `a` - the requested alignment."
+
+The result is the least solution, so it is below `a / gcd(a, s)`:
+
+> "// Furthermore, the result produced by this solution is not "minimal", so it
+> // is necessary to take the result `o mod lcm(s, a)`. This `lcm(s, a)` is the
+> // same as `a'`."
+
+Elements without a size have only the solution `0`, for an address that is a
+multiple of `align`.
+
+A pointer without provenance has the address `p.offsetBytes`, which decides the
+equation. The address of an allocation is known only modulo its alignment, so
+for a pointer with provenance this accepts each `c` that solves the equation
+modulo the smaller of the two powers of two. An allocation that the memory does
+not have, such as that of a function, has alignment `1`. -/
+noncomputable def ptrAlignOffsetFits (m : MemoryState) (p : PtrVal)
+    (stride align : Nat) (c : Choice) : Bool :=
+  let known :=
+    match p.allocId with
+    | none => align
+    | some aid =>
+      match findAllocation aid m.allocations with
+      | none => 1
+      | some a => Nat.min align (Nat.pow 2 a.alignLog2)
+  Nat.blt c (align / Nat.gcd align stride) &&
+    Nat.beq ((p.offsetBytes.toNat + c * stride) % known) 0
+
+/-- Execute `CoreCallOp.ptrAlignOffset` (`<*const T>::align_offset` and
+`<*mut T>::align_offset`, `library/core/src/ptr/const_ptr.rs:1255-1310`,
+`library/core/src/ptr/mut_ptr.rs:1557-1578`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) at the choice `c : Choice`. Every
+choice is valid (`choiceAdmittedV2`):
+
+> "Computes the offset that needs to be applied to the pointer in order to make
+> it aligned to `align`.
+>
+> If it is not possible to align the pointer, the implementation returns
+> `usize::MAX`.
+>
+> The offset is expressed in number of `T` elements, and not bytes."
+
+> "The function panics if `align` is not a power-of-two."
+
+A choice that fits (`ptrAlignOffsetFits`) is the result. Any other choice means
+that the call returns `usize::MAX`, which the model always permits. So the
+results include each one that the function has at some address of the
+allocation, but also some that no address gives: two calls with the same pointer
+can have different results, and the model does not remember the alignment that a
+result implies. This is sound for a claim about every run. No run of a program
+with this operation shows that a function has undefined behavior
+(`programChoicesExactV2`).
+
+The call reads only the address. So the pointer can be null or dangling, and the
+memory does not change. -/
+noncomputable def execPtrAlignOffsetOutcome (m : MemoryState)
+    (reqMut : Mutability) (pointee : MirTy) (args : List (MirTy × Val))
+    (dstTy : MirTy) (c : Choice) : CoreCallOutcome :=
+  match args with
+  | [(.rawPtr argMut argPt, .ptr p), (.int .isize false, .scalar align)] =>
+    if !Mutability.beq reqMut argMut || !MirTy.beq pointee argPt ||
+        !MirTy.beq dstTy (.int .isize false) || isUnsizedTy pointee ||
+        !isSupportedV2PointeeTy pointee || !IntWidth.beq p.width .isize ||
+        !IntWidth.beq align.width .isize || align.signed || !align.wf then
+      .fault .unsupported
+    else
+      match layoutOfTyV2 pointee with
+      | none => .fault .unsupported
+      | some lay =>
+        let a := align.bits.toNat
+        if !Nat.beq (countOnesFrom a (IntWidth.bitWidth .isize)) 1 then
+          .panicked
+        else if ptrAlignOffsetFits m p lay.size a c then
+          .ok (.scalar ⟨.isize, false, BitVec.ofNat 128 c⟩) m
+        else
+          .ok (.scalar ⟨.isize, false,
+            BitVec.ofNat 128 (Nat.pow 2 (IntWidth.bitWidth .isize) - 1)⟩) m
+  | _ => .fault .unsupported
+
+/-- Execute an operation with a choice of results (`isChoiceOpV2`) at the
+choice `c`. -/
+noncomputable def execChoiceOpOutcome (m : MemoryState) (op : CoreCallOp)
+    (args : List (MirTy × Val)) (dstTy : MirTy) (c : Choice) :
+    CoreCallOutcome :=
+  match op with
+  | .fmtWriteStr => execFmtWriteStrOutcome m args dstTy c
+  | .ptrAlignOffset reqMut pointee =>
+    execPtrAlignOffsetOutcome m reqMut pointee args dstTy c
+  | _ => .fault .unsupported
+
+/-- The choices at a call of `op`: `0`, `1` and `2` for
+`CoreCallOp.fmtWriteStr`, which stand for `Ok(())`, `Err(core::fmt::Error)` and
+a panic, and each number for `CoreCallOp.ptrAlignOffset`. Any other operation
+has the one result of the deterministic step. -/
+noncomputable def choiceAdmittedV2 : CoreCallOp → Choice → Bool
+  | .fmtWriteStr, c => Nat.ble c 2
+  | .ptrAlignOffset _ _, _ => true
+  | _, c => Nat.beq c 0
+
+/-- Whether `op` has a choice of results. -/
+noncomputable def isChoiceOpV2 : CoreCallOp → Bool
+  | .fmtWriteStr | .ptrAlignOffset _ _ => true
+  | _ => false
 
 end Trusted.MirSemantics
 

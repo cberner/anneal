@@ -1,0 +1,389 @@
+# Copyright 2027 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Guards of `CoreCallOp.ptrAlignOffset`, whose result the model chooses
+# (`execPtrAlignOffsetOutcome`), and of the steps that make this choice.
+
+[[guards]]
+guard_id = "align_offset_least"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Only the least solution is a result of align_offset"
+anchor = """
+  Nat.blt c (align / Nat.gcd align stride) &&"""
+replacement = """
+  true &&"""
+fixture_module = "AlignOffsetRefutations"
+theorem_name = "refute_align_offset_fits"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "align_offset_solves"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "A result of align_offset leads to an aligned address"
+anchor = """
+    Nat.beq ((p.offsetBytes.toNat + c * stride) % known) 0"""
+replacement = """
+    true"""
+fixture_module = "AlignOffsetRefutations"
+theorem_name = "refute_align_offset_fits"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "align_offset_known"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "The address of an allocation is known only modulo its alignment"
+anchor = """
+      | some a => Nat.min align (Nat.pow 2 a.alignLog2)"""
+replacement = """
+      | some _ => align"""
+fixture_module = "AlignOffsetRefutations"
+theorem_name = "refute_align_offset_fits"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "align_offset_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Nothing is known of the address of an allocation that the memory does not have"
+anchor = """
+    | some aid =>
+      match findAllocation aid m.allocations with
+      | none => 1
+      | some a => Nat.min align"""
+replacement = """
+    | some aid =>
+      match findAllocation aid m.allocations with
+      | none => align
+      | some a => Nat.min align"""
+fixture_module = "AlignOffsetRefutations"
+theorem_name = "refute_align_offset_fits"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "align_offset_mutability"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "align_offset takes the pointer that its operation names"
+anchor = """
+    if !Mutability.beq reqMut argMut || !MirTy.beq pointee argPt ||
+        !MirTy.beq dstTy (.int .isize false) || isUnsizedTy pointee ||"""
+replacement = """
+    if !MirTy.beq pointee argPt ||
+        !MirTy.beq dstTy (.int .isize false) || isUnsizedTy pointee ||"""
+fixture_module = "AlignOffsetRefutations"
+theorem_name = "refute_align_offset_outcome"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "align_offset_pointee"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "align_offset counts the elements that its operation names"
+anchor = """
+    if !Mutability.beq reqMut argMut || !MirTy.beq pointee argPt ||
+        !MirTy.beq dstTy (.int .isize false) || isUnsizedTy pointee ||"""
+replacement = """
+    if !Mutability.beq reqMut argMut ||
+        !MirTy.beq dstTy (.int .isize false) || isUnsizedTy pointee ||"""
+fixture_module = "AlignOffsetRefutations"
+theorem_name = "refute_align_offset_outcome"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "align_offset_result_type"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "align_offset returns a usize"
+anchor = """
+        !MirTy.beq dstTy (.int .isize false) || isUnsizedTy pointee ||
+        !isSupportedV2PointeeTy pointee || !IntWidth.beq p.width .isize ||"""
+replacement = """
+        isUnsizedTy pointee ||
+        !isSupportedV2PointeeTy pointee || !IntWidth.beq p.width .isize ||"""
+fixture_module = "AlignOffsetRefutations"
+theorem_name = "refute_align_offset_outcome"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "align_offset_sized"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "align_offset needs elements with a size"
+anchor = """
+        !MirTy.beq dstTy (.int .isize false) || isUnsizedTy pointee ||
+        !isSupportedV2PointeeTy pointee || !IntWidth.beq p.width .isize ||"""
+replacement = """
+        !MirTy.beq dstTy (.int .isize false) ||
+        !isSupportedV2PointeeTy pointee || !IntWidth.beq p.width .isize ||"""
+fixture_module = "AlignOffsetRefutations"
+theorem_name = "refute_align_offset_outcome"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "align_offset_power_of_two"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "align_offset panics unless the alignment is a power of two"
+anchor = """
+        if !Nat.beq (countOnesFrom a (IntWidth.bitWidth .isize)) 1 then
+          .panicked
+        else if ptrAlignOffsetFits"""
+replacement = """
+        if false then
+          .panicked
+        else if ptrAlignOffsetFits"""
+fixture_module = "AlignOffsetRefutations"
+theorem_name = "refute_align_offset_outcome"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "align_offset_failure"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "align_offset returns usize::MAX for a choice that does not fit"
+anchor = """
+            BitVec.ofNat 128 (Nat.pow 2 (IntWidth.bitWidth .isize) - 1)⟩) m
+  | _ => .fault .unsupported
+
+/-- Execute an operation with a choice"""
+replacement = """
+            BitVec.ofNat 128 0⟩) m
+  | _ => .fault .unsupported
+
+/-- Execute an operation with a choice"""
+fixture_module = "AlignOffsetRefutations"
+theorem_name = "refute_align_offset_outcome"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "choice_align_offset_every"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Each number is a choice of align_offset"
+anchor = """
+  | .ptrAlignOffset _ _, _ => true"""
+replacement = """
+  | .ptrAlignOffset _ _, c => Nat.beq c 0"""
+fixture_module = "AlignOffsetRefutations"
+theorem_name = "refute_align_offset_choice"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "choice_op_align_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "align_offset has a choice of results"
+anchor = """
+  | .fmtWriteStr | .ptrAlignOffset _ _ => true"""
+replacement = """
+  | .fmtWriteStr => true"""
+fixture_module = "AlignOffsetRefutations"
+theorem_name = "refute_align_offset_choice"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_choice_operands"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "A choice refuses operands that another call refuses"
+anchor = """
+  if !dst.projection.isEmpty ||
+      !coreCallOperandsAdmittedV2 frame.locals op args dst then"""
+replacement = """
+  if !dst.projection.isEmpty then"""
+fixture_module = "StepAlignOffsetRefutations"
+theorem_name = "refute_step_v2_choice"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_choice_dead"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "A choice writes its result to a live local"
+anchor = """
+        | some .dead => .fault .undefined
+        | some _ =>
+          match execChoiceOpOutcome mem1 op typedArgs dstTy c with"""
+replacement = """
+        | some _ =>
+          match execChoiceOpOutcome mem1 op typedArgs dstTy c with"""
+fixture_module = "StepAlignOffsetRefutations"
+theorem_name = "refute_step_v2_choice"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_choice_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Profile v2 has each choice that the operation has"
+anchor = """
+  | some op => c = 0 ∨ choiceAdmittedV2 op c = true"""
+replacement = """
+  | some _ => c = 0"""
+fixture_module = "StepAlignOffsetRefutations"
+theorem_name = "refute_step_v2_choice_valid"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_choice_at_end"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "There is a choice only at the end of a block"
+anchor = """
+        if Nat.beq frame.stmtIdx bb.statements.length then
+          match choiceTerm? bb.terminator with
+          | some (op, _) => some op
+          | none => none
+        else
+          none"""
+replacement = """
+        if true then
+          match choiceTerm? bb.terminator with
+          | some (op, _) => some op
+          | none => none
+        else
+          none"""
+fixture_module = "StepAlignOffsetRefutations"
+theorem_name = "refute_step_v2_choice_valid"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "align_offset_tb_choice"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/EvalStep.lean"
+target_module = "Trusted/MirSemantics/Step/EvalStep"
+description = "Under Tree Borrows, the choice c + 1 is the choice c of the call"
+anchor = """
+    | .unsupported, c + 1 => evalAlignOffsetTb p s c"""
+replacement = """
+    | .unsupported, _ + 1 => evalAlignOffsetTb p s 0"""
+fixture_module = "StepAlignOffsetRefutations"
+theorem_name = "refute_align_offset_tb"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "align_offset_tb_aliased"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/EvalStep.lean"
+target_module = "Trusted/MirSemantics/Step/EvalStep"
+description = "Under Tree Borrows, align_offset refuses an operand that moves its result"
+anchor = """
+            if !dst.projection.isEmpty || sizeOnlySequentialV2 pointee ||
+                !moveDefinitelyDisjoint args dst ||
+                callInPlaceArgsV2 f.frame.locals args ||
+                localIsIndirectV2 f.frame.locals dst.localId then"""
+replacement = """
+            if !dst.projection.isEmpty || sizeOnlySequentialV2 pointee ||
+                callInPlaceArgsV2 f.frame.locals args ||
+                localIsIndirectV2 f.frame.locals dst.localId then"""
+fixture_module = "StepAlignOffsetRefutations"
+theorem_name = "refute_align_offset_tb"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "align_offset_tb_indirect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/EvalStep.lean"
+target_module = "Trusted/MirSemantics/Step/EvalStep"
+description = "Under Tree Borrows, align_offset refuses a result in memory"
+anchor = """
+            if !dst.projection.isEmpty || sizeOnlySequentialV2 pointee ||
+                !moveDefinitelyDisjoint args dst ||
+                callInPlaceArgsV2 f.frame.locals args ||
+                localIsIndirectV2 f.frame.locals dst.localId then"""
+replacement = """
+            if !dst.projection.isEmpty || sizeOnlySequentialV2 pointee ||
+                !moveDefinitelyDisjoint args dst ||
+                callInPlaceArgsV2 f.frame.locals args then"""
+fixture_module = "StepAlignOffsetRefutations"
+theorem_name = "refute_align_offset_tb"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "align_offset_tb_size"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/EvalStep.lean"
+target_module = "Trusted/MirSemantics/Step/EvalStep"
+description = "Under Tree Borrows, align_offset refuses elements of which only Profile v2 knows the size"
+anchor = """
+            if !dst.projection.isEmpty || sizeOnlySequentialV2 pointee ||
+                !moveDefinitelyDisjoint args dst ||"""
+replacement = """
+            if !dst.projection.isEmpty ||
+                !moveDefinitelyDisjoint args dst ||"""
+fixture_module = "StepAlignOffsetRefutations"
+theorem_name = "refute_align_offset_tb"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "align_offset_tb_dead"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/EvalStep.lean"
+target_module = "Trusted/MirSemantics/Step/EvalStep"
+description = "Under Tree Borrows, align_offset writes its result to a live local"
+anchor = """
+                  | Option.some .dead => .fault .undefined
+                  | Option.some _ =>
+                    match execPtrAlignOffsetOutcome"""
+replacement = """
+                  | Option.some _ =>
+                    match execPtrAlignOffsetOutcome"""
+fixture_module = "StepAlignOffsetRefutations"
+theorem_name = "refute_align_offset_tb"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "align_offset_tb_at_end"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/EvalStep.lean"
+target_module = "Trusted/MirSemantics/Step/EvalStep"
+description = "Under Tree Borrows, there is a choice only at the end of a block"
+anchor = """
+        Nat.beq f.frame.stmtIdx bb.statements.length &&
+          (alignOffsetTerm? bb.terminator).isSome"""
+replacement = """
+        (alignOffsetTerm? bb.terminator).isSome"""
+fixture_module = "StepAlignOffsetRefutations"
+theorem_name = "refute_align_offset_tb_valid"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "align_offset_tb_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "Tree Borrows has each choice of align_offset"
+anchor = """
+  if alignOffsetStepTb p s = true then c ≠ 0 else c = 0"""
+replacement = """
+  if alignOffsetStepTb p s = true then c = 1 else c = 0"""
+fixture_module = "StepAlignOffsetRefutations"
+theorem_name = "refute_align_offset_tb_valid"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "align_offset_inexact"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "A program that calls align_offset has no claim of undefined behavior"
+anchor = """
+    | .coreCall (.ptrAlignOffset _ _) _ _ _ _ => false
+    | _ => true"""
+replacement = """
+    | _ => true"""
+fixture_module = "StepAlignOffsetRefutations"
+theorem_name = "refute_align_offset_inexact"
+needs_wf_helper = false

@@ -768,13 +768,14 @@ fn try_key_call<'tcx>(
 ///   `<[T]>::get_unchecked_mut::<usize>` over the same elements;
 /// - `<*const T>::{add, offset, sub, wrapping_offset, wrapping_add,
 ///   wrapping_sub, byte_offset, byte_add, byte_sub, wrapping_byte_offset,
-///   wrapping_byte_add, wrapping_byte_sub, cast, is_null, is_aligned, read,
-///   read_unaligned, copy_to, copy_to_nonoverlapping}`, `<*mut T>::{add,
-///   offset, sub, wrapping_offset, wrapping_add, wrapping_sub, byte_offset,
-///   byte_add, byte_sub, wrapping_byte_offset, wrapping_byte_add,
-///   wrapping_byte_sub, cast, is_null, is_aligned, read, read_unaligned,
-///   write, write_unaligned, copy_to, copy_to_nonoverlapping, copy_from,
-///   copy_from_nonoverlapping, swap}`, `core::ptr::{null, null_mut}`,
+///   wrapping_byte_add, wrapping_byte_sub, cast, is_null, is_aligned,
+///   align_offset, read, read_unaligned, copy_to, copy_to_nonoverlapping}`,
+///   `<*mut T>::{add, offset, sub, wrapping_offset, wrapping_add,
+///   wrapping_sub, byte_offset, byte_add, byte_sub, wrapping_byte_offset,
+///   wrapping_byte_add, wrapping_byte_sub, cast, is_null, is_aligned,
+///   align_offset, read, read_unaligned, write, write_unaligned, copy_to,
+///   copy_to_nonoverlapping, copy_from, copy_from_nonoverlapping, swap}`,
+///   `core::ptr::{null, null_mut}`,
 ///   `core::ptr::{slice_from_raw_parts, slice_from_raw_parts_mut}`,
 ///   `core::ptr::{read, read_unaligned, write, write_unaligned}`, and
 ///   `core::ptr::{copy, copy_nonoverlapping, swap}` (element-stride arithmetic
@@ -1974,7 +1975,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             Ok(ir::CoreCallOp::PtrSliceFromRawParts { mutability, elem })
         }
         "core::ptr::const_ptr::<impl *const T>::is_aligned"
-        | "core::ptr::mut_ptr::<impl *mut T>::is_aligned" => {
+        | "core::ptr::mut_ptr::<impl *mut T>::is_aligned"
+        | "core::ptr::const_ptr::<impl *const T>::align_offset"
+        | "core::ptr::mut_ptr::<impl *mut T>::align_offset" => {
             let mutability = if path.contains("mut_ptr") {
                 ir::Mutability::Mut
             } else {
@@ -1984,10 +1987,11 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 .first()
                 .and_then(|a| a.as_type())
                 .ok_or_else(|| format!("missing pointee type in {path}"))?;
-            Ok(ir::CoreCallOp::PtrIsAligned {
-                mutability,
-                pointee: verify_pointee_v2_layout(tcx, typing_env, pt, &path)?,
-            })
+            let pointee = verify_pointee_v2_layout(tcx, typing_env, pt, &path)?;
+            if path.ends_with("::align_offset") {
+                return Ok(ir::CoreCallOp::PtrAlignOffset { mutability, pointee });
+            }
+            Ok(ir::CoreCallOp::PtrIsAligned { mutability, pointee })
         }
         "core::ptr::read_unaligned"
         | "core::ptr::const_ptr::<impl *const T>::read_unaligned"

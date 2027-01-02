@@ -126,7 +126,6 @@ const KNOWN: &[Known] = &[
     known(70, "octets::", "refuses `*const T` to `*mut T` casts"),
     known(70, "octets::", "`alloc::vec::Vec::<T, A>::as_ptr`"),
     known(70, "symbol_slab::AlignedBytes::zeroed", "`alloc::vec::Vec::<T, A>::as_ptr`"),
-    unnamed(70, "symbol_slab::AlignedBytes::zeroed", "<impl *const T>::align_offset`"),
     known(70, "symbol_slab::SymbolSlab::get_pair_mut", MIXED_POINTERS),
     // This one is not a `#[target_feature]` function.
     unnamed(72, "octets::add_assign_fallback", MIXED_POINTERS),

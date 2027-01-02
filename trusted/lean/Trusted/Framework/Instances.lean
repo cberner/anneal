@@ -332,7 +332,9 @@ def mirProfileV2ClaimShapeGaps : ClaimShape → List DisclosedGap
 `ValidEntryArgsV2`, `ValidMirReturnValV2`, `WellFormedV2`, `BehaviorV2`,
 `DivergesV2`, and `ReachesResultV2 ... (.fault .undefined)` under
 `OracleGrade.unbridged "mir_profile_v2"` (requiring `mirProfileV2ModelGaps`
-unconditionally) until Pass-2 Profile v2 `lean-miri` correspondence lands. -/
+unconditionally) until Pass-2 Profile v2 `lean-miri` correspondence lands. A
+run to undefined behavior counts only if each run of the program in the model is
+one in Rust (`programChoicesExactV2`). -/
 @[reducible] noncomputable def MirProfileV2 :
     ExecutionModel Program Body MirSignature Query Val CallerMemory :=
   mkMirExecutionModel
@@ -350,7 +352,8 @@ unconditionally) until Pass-2 Profile v2 `lean-miri` correspondence lands. -/
     WellFormedV2
     BehaviorV2
     DivergesV2
-    (fun p q => ReachesResultV2 p q (.fault .undefined))
+    (fun p q => programChoicesExactV2 p = true ∧
+      ReachesResultV2 p q (.fault .undefined))
     programHasUnsafeCallV2
     CallSiteSafetyV2
 
@@ -601,7 +604,7 @@ of its caller (`EndlessRunsKeptTb`). -/
       BehaviorTbWith (runs := runs) p { bodyMeta := [] } q out)
     (fun p q => ofRunsTb p fun runs =>
       DivergesTbWith (runs := runs) p { bodyMeta := [] } q)
-    (fun p q => ofRunsTb p fun runs =>
+    (fun p q => programChoicesExactV2 p = true ∧ ofRunsTb p fun runs =>
       ReachesResultTbWith (runs := runs) p { bodyMeta := [] } q (.fault .undefined))
     programHasUnsafeCallV2
     (fun p safetyFn q => ofRunsTb p fun runs =>
@@ -820,7 +823,8 @@ allocation snapshot, with no changes to exposed provenance. -/
     produces := MirProduces fun p q out =>
       ReachesStubResultV2 stubs p q (.done out)
     diverges := DivergesWithStubsV2 stubs
-    faultsUB := fun p q => ReachesStubResultV2 stubs p q (.fault .undefined)
+    faultsUB := fun p q => programChoicesExactV2 p = true ∧
+      ReachesStubResultV2 stubs p q (.fault .undefined)
     callSafetyAt := fun p =>
       callSiteSafetyForV2 (ReachesWithStubsV2 stubs p)
         (StepWithStubsV2 stubs p) p }
@@ -929,13 +933,15 @@ noncomputable def resolveQueryTb (stubs : List MirAssumedStub)
         runQueryTb p b a ⟨args, ⟨next.mem.allocations⟩⟩ next f caller rest r
     | _, _ => r = .fault .unsupported
 
-/-- A query may only fill an unsupported edge. With the single current
-Tree Borrows choice, a successful step or undefined behavior always
-keeps its ordinary semantics, even in an envelope with contracts. -/
+/-- A query may only fill an unsupported edge. A successful step, undefined
+behavior and an operation with a choice of results (`alignOffsetStepTb`) always
+keep their ordinary semantics, even in an envelope with contracts. -/
 noncomputable def StepWithQueriesTb (stubs : List MirAssumedStub)
     (p : Program) (s : StateTb) (r : StepResult StateTb TerminalOut) : Prop :=
   match evalStepTbWith p { bodyMeta := [] } 0 s with
-  | .fault .unsupported => resolveQueryTb stubs p s r
+  | .fault .unsupported =>
+    if alignOffsetStepTb p s = true then StepTbWith p { bodyMeta := [] } s r
+    else resolveQueryTb stubs p s r
   | _ => StepTbWith p { bodyMeta := [] } s r
 
 /-- Prefixes include continuations following every possible answer. -/
@@ -986,7 +992,7 @@ are those of `ofRunsTb`. -/
       ReachesQueryResultTb (runs := runs) stubs p q (.done out)
     diverges := fun p q => ofRunsTb p fun runs =>
       DivergesWithQueriesTb (runs := runs) stubs p q
-    faultsUB := fun p q => ofRunsTb p fun runs =>
+    faultsUB := fun p q => programChoicesExactV2 p = true ∧ ofRunsTb p fun runs =>
       ReachesQueryResultTb (runs := runs) stubs p q (.fault .undefined)
     callSafetyAt := fun p safetyFn q => ofRunsTb p fun runs =>
       callSiteSafetyForTb (runs := runs) (ReachesWithQueriesTb (runs := runs) stubs p)

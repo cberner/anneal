@@ -488,6 +488,8 @@ fn stage2_fuzz_campaign_admitted_subset_and_ub_probes_pass_live() {
 // sorted alphabetically so concurrent probe PRs touch disjoint lines while
 // staying in the `differential_oracle` binary matched by
 // `.config/nextest.toml`.
+#[path = "differential_oracle/align_offset_probes.rs"]
+mod align_offset_probes;
 #[path = "differential_oracle/cell_map_split_probes.rs"]
 mod cell_map_split_probes;
 #[path = "differential_oracle/changed_variant_probes.rs"]

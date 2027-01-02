@@ -979,9 +979,9 @@ private theorem divUsize_abort_of_zero {ps : PanicStrategy} {q : Query}
     exact ⟨0, validChoiceV2_zero _ _, by
       rw [evalStepV2Choice_eq_of_ne_unsupported 0 (by rw [hSt0]; intro h; cases h), hSt0]⟩
   · refine ⟨0, validChoiceV2_zero _ _, ?_⟩
-    have hNoFmt : programHasNoFmtWriteStr (divUsizeProgV2 ps) = true := by
+    have hNoChoice : programHasNoChoice (divUsizeProgV2 ps) = true := by
       cases ps <;> rfl
-    rw [evalStepV2Choice_eq_of_noFmt hNoFmt]
+    rw [evalStepV2Choice_eq_of_noChoice hNoChoice]
     unfold evalStepV2 evalTerminatorV2 evalPrimitiveOperandV2
       evalOperandToSlotV2 readPlaceV2
     -- State the one type check needed: unfolding `unsupportedLocalReadV2` would

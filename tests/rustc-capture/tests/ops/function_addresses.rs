@@ -26,7 +26,6 @@ pub struct Speaker<'a>(&'a dyn Speak);
 pub fn addr(p: *const u8) -> usize { p.addr() }
 pub fn with_addr(p: *const u8, n: usize) -> *const u8 { p.with_addr(n) }
 pub fn map_addr(p: *const u8) -> *const u8 { p.map_addr(|n| n + 1) }
-pub fn align_offset(p: *const u8) -> usize { p.align_offset(2) }
 pub fn offset_from(p: *const u8, q: *const u8) -> isize { unsafe { p.offset_from(q) } }
 pub fn less(p: *const u8, q: *const u8) -> bool { p < q }
 pub fn without_provenance(n: usize) -> *const u8 { ptr::without_provenance(n) }
@@ -54,7 +53,6 @@ fn moves_fn_address_tb_ignores_only_refused_operations() {
         ("addr", "core::ptr::const_ptr::<impl *const T>::addr`"),
         ("with_addr", "core::ptr::const_ptr::<impl *const T>::with_addr`"),
         ("map_addr", "closure value escapes into a call of FnDef("),
-        ("align_offset", "core::ptr::const_ptr::<impl *const T>::align_offset`"),
         ("offset_from", "core::ptr::const_ptr::<impl *const T>::offset_from`"),
         ("less", "invalid comparison operand or destination types for Lt: (RawPtr "),
         ("without_provenance", "core::ptr::without_provenance`"),

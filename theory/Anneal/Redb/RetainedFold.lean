@@ -8,6 +8,7 @@
 
 module
 prelude
+public import Anneal.MirWp.TbChoice
 public import Anneal.Redb.RetainedArithmetic
 public import Trusted.MirSemantics.Boundary
 
@@ -216,7 +217,8 @@ theorem run {inv : Invariant} {measure : Nat → Option Nat} (calls : Calls a in
       rw [more]
       rfl
     have initial := dispatch a prev s i acc less ptr t u itemTag envTag off item env
-    exact ⟨first, last, initial.trans invoked, join (.tail body ⟨0, rfl, resumed⟩) runTail, result⟩
+    have step := Anneal.MirWp.TbChoice.step_of_eval resumed
+    exact ⟨first, last, initial.trans invoked, join (.tail body step) runTail, result⟩
 
 /-- The measured fold traverses exactly all supplied indices. Both checked
 subtractions in the caller have their expected operands and results. -/

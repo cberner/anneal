@@ -412,21 +412,25 @@ private theorem reaches_queries [runs : RunWatch] {p : Program} {s t : StateTb}
     ReachesWithQueriesTb [] p s t := by
   induction h with
   | refl => exact .refl _
-  | tail _ e ih =>
+  | @tail t _ _ e ih =>
     refine .tail ih ?_
-    let ⟨c, hc, hstep⟩ := e
-    change c = 0 at hc
-    subst c
     unfold StepWithQueriesTb
-    rw [hstep]
-    exact ⟨0, rfl, hstep⟩
+    cases h : evalStepTbWith p { bodyMeta := [] } 0 t with
+    | step _ | done _ => exact e
+    | fault k => cases k with
+      | undefined => exact e
+      | unsupported =>
+        cases hfixed : alignOffsetStepTb p t with
+        | true => exact e
+        | false => exact nomatch h.symm.trans ((TbChoice.step_iff hfixed).mp e)
 
 private theorem reaches {p : Program} {s : Nat → StateTb} :
     ∀ {n : Nat}, Steps p s n →
       ReachesTbWith (runs := watchedRuns) p { bodyMeta := [] } (s 0) (s n)
   | 0, _ => .refl (runs := watchedRuns) _
   | _ + 1, ⟨h, hstep⟩ =>
-    .tail (runs := watchedRuns) (reaches h) ⟨0, rfl, hstep⟩
+    .tail (runs := watchedRuns) (reaches h)
+      (TbChoice.step_of_eval (runs := watchedRuns) hstep)
 
 private theorem refused {body : Body} {q : Query} {aborts : Bool}
     (s : Nat → StateTb) (n : Nat) {out : TerminalOut}
@@ -442,7 +446,9 @@ private theorem refused {body : Body} {q : Query} {aborts : Bool}
     (hend : evalStepTbWith (runs := watchedRuns) (program body aborts)
       { bodyMeta := [] } 0 (s n) = .fault .unsupported)
     (hquery : startQueryTb (runs := watchedRuns) (program body aborts) (s n) =
-      none) :
+      none)
+    (hfixed : alignOffsetStepTb (program body aborts) (s n) = false := by
+      rfl) :
     RefusedAtEnd body q aborts := by
   have hreach := reaches hsteps
   refine ⟨hprogram, hbody, hentry, ⟨_, _, _, hinit, hreach, hdone⟩, ?_, ?_⟩
@@ -455,7 +461,7 @@ private theorem refused {body : Body} {q : Query} {aborts : Bool}
     refine hwf.2 .unsupported ?_
     unfold ReachesResultTbWith
     rw [hinit]
-    exact ⟨_, hreach, 0, rfl, hend⟩
+    exact ⟨_, hreach, (TbChoice.step_iff (runs := watchedRuns) hfixed).mpr hend⟩
   · intro hwf
     have hwf := ((Claims.of_well_formed (runs := watchedRuns) hbreaks
       (fun runs => WellFormedWithQueriesTb (runs := runs) []
@@ -469,6 +475,8 @@ private theorem refused {body : Body} {q : Query} {aborts : Bool}
     unfold StepWithQueriesTb
     rw [hend]
     dsimp only
+    rw [hfixed]
+    change resolveQueryTb (runs := watchedRuns) [] _ _ _
     unfold resolveQueryTb
     rw [hquery]
 
@@ -485,8 +493,8 @@ theorem canary_run_end_claims [runs : RunWatch] {p : Program}
           EndlessRunsKeptTb (StepTbWith p { bodyMeta := [] }) p
             { bodyMeta := [] } q)) ∧
       MirProfileV3Tb.diverges p q = DivergesTbWith p { bodyMeta := [] } q ∧
-      MirProfileV3Tb.faultsUB p q =
-        ReachesResultTbWith p { bodyMeta := [] } q (.fault .undefined) ∧
+      MirProfileV3Tb.faultsUB p q = (programChoicesExactV2 p = true ∧
+        ReachesResultTbWith p { bodyMeta := [] } q (.fault .undefined)) ∧
       (∀ result, MirProfileV3Tb.produces p q result ↔
         ∃ out, BehaviorTbWith p { bodyMeta := [] } q out ∧
           mapMirTerminalOut out = result) ∧
@@ -499,7 +507,8 @@ theorem canary_run_end_claims [runs : RunWatch] {p : Program}
       (MirProfileV3WithStubs stubs).diverges p q =
         DivergesWithQueriesTb stubs p q ∧
       (MirProfileV3WithStubs stubs).faultsUB p q =
-        ReachesQueryResultTb stubs p q (.fault .undefined) ∧
+        (programChoicesExactV2 p = true ∧
+          ReachesQueryResultTb stubs p q (.fault .undefined)) ∧
       (∀ result, (MirProfileV3WithStubs stubs).produces p q result ↔
         ∃ out, ReachesQueryResultTb stubs p q (.done out) ∧
           mapMirTerminalOut out = result) ∧
@@ -512,8 +521,9 @@ theorem canary_run_end_claims [runs : RunWatch] {p : Program}
         (fun runs => WellFormedTbWith (runs := runs) p { bodyMeta := [] } q)
         fun runs => StepTbWith (runs := runs) p { bodyMeta := [] },
       of fun runs => DivergesTbWith (runs := runs) p { bodyMeta := [] } q,
-      of fun runs => ReachesResultTbWith (runs := runs) p { bodyMeta := [] } q
-        (.fault .undefined),
+      congrArg (programChoicesExactV2 p = true ∧ ·) <| of fun runs =>
+        ReachesResultTbWith (runs := runs) p { bodyMeta := [] } q
+          (.fault .undefined),
       fun _ => ⟨fun ⟨out, h, e⟩ => ⟨out, (of _).mp h, e⟩,
         fun ⟨out, h, e⟩ => ⟨out, (of _).mpr h, e⟩⟩,
       fun safety => of fun runs => CallSiteSafetyTbWith (runs := runs) p
@@ -522,8 +532,8 @@ theorem canary_run_end_claims [runs : RunWatch] {p : Program}
       (fun runs => WellFormedWithQueriesTb (runs := runs) stubs p q)
       fun runs => StepWithQueriesTb (runs := runs) stubs p,
     of fun runs => DivergesWithQueriesTb (runs := runs) stubs p q,
-    of fun runs => ReachesQueryResultTb (runs := runs) stubs p q
-      (.fault .undefined),
+    congrArg (programChoicesExactV2 p = true ∧ ·) <| of fun runs =>
+      ReachesQueryResultTb (runs := runs) stubs p q (.fault .undefined),
     fun _ => ⟨fun ⟨out, h, e⟩ => ⟨out, (of _).mp h, e⟩,
       fun ⟨out, h, e⟩ => ⟨out, (of _).mpr h, e⟩⟩,
     fun safety => of fun runs => callSiteSafetyForTb (runs := runs)
@@ -627,7 +637,8 @@ def makesUnchecked : CoreCallOp → Bool
   | .atomicGetMut _ | .atomicIntoInner _ | .resultIsOk _ _ | .resultIsErr _ _
   | .resultUnwrap _ _ | .sliceLen | .sliceGetUncheckedRangeTo
   | .sliceGetUncheckedRangeFrom | .sliceGetUncheckedRange
-  | .sliceGetUncheckedIndex | .strAsBytes | .fmtWriteStr | .neonDetect
+  | .sliceGetUncheckedIndex | .strAsBytes | .fmtWriteStr
+  | .ptrAlignOffset _ _ | .neonDetect
   | .usizeUncheckedSub | .sliceIter | .sliceIntoIter | .sliceEnumerate
   | .sliceZip | .sliceChunksExact | .sliceNext | .rangeInclusiveNew | .rangeRev
   | .rangeIntoIter | .rangeNext | .cowAsBytes | .cowClone | .vecIntoIter
@@ -1529,7 +1540,8 @@ theorem canary_run_end_write_beside_loop :
     | 0 | 1 | 2 | 3 => rfl
     | _ + 4 => rfl
   have hsteps : ∀ n, StepTbWith (runs := watchedRuns) p { bodyMeta := [] }
-      (loopState n) (.step (loopState (n + 1))) := fun n => ⟨0, rfl, hstep n⟩
+      (loopState n) (.step (loopState (n + 1))) := fun n =>
+    TbChoice.step_of_eval (runs := watchedRuns) (hstep n)
   have hused : ¬ tbUsesKept p.vtables (loopState 4) = true := by
     rw [show tbUsesKept p.vtables (loopState 4) = false from rfl]
     exact fun h => nomatch h
@@ -1594,14 +1606,10 @@ theorem canary_run_end_write_own_loop :
     | _ + 3 => rfl
   have hsteps : ∀ n, StepTbWith (runs := watchedRuns) p { bodyMeta := [] }
       (ownLoopState n) (.step (ownLoopState (n + 1))) :=
-    fun n => ⟨0, rfl, hstep n⟩
+    fun n => TbChoice.step_of_eval (runs := watchedRuns) (hstep n)
   have honly : ∀ {n r}, StepTbWith (runs := watchedRuns) p { bodyMeta := [] }
-      (ownLoopState n) r → r = .step (ownLoopState (n + 1)) := by
-    intro n r h
-    let ⟨c, hc, h⟩ := h
-    change c = 0 at hc
-    subst c
-    exact h.symm.trans (hstep n)
+      (ownLoopState n) r → r = .step (ownLoopState (n + 1)) :=
+    fun {n _} h => TbChoice.eq_of_step (runs := watchedRuns) (hstep n) h
   have hquery : ∀ n r, StepWithQueriesTb (runs := watchedRuns) [] p
       (ownLoopState n) r = StepTbWith (runs := watchedRuns) p { bodyMeta := [] }
         (ownLoopState n) r := by
@@ -1630,7 +1638,8 @@ theorem canary_run_end_write_own_loop :
       (fun runs => WellFormedTbWith (runs := runs) p { bodyMeta := [] }
         boolCaller)
       fun runs => StepTbWith (runs := runs) p { bodyMeta := [] }).mpr
-        ⟨⟨⟨ownLoopState 0, hinit, fun _ _ => ⟨0, rfl⟩⟩, fun k h => ?_⟩,
+        ⟨⟨⟨ownLoopState 0, hinit, fun s _ => TbChoice.exists_valid p s⟩,
+            fun k h => ?_⟩,
           fun _ trace hstart htrace n => ?_⟩
     · unfold ReachesResultTbWith at h
       rw [hinit] at h

@@ -1384,7 +1384,7 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "coreCallOperandsAdmittedV2 refuses aliased move/dst locals on raw-pointer core calls"
 anchor = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
-  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsAligned _ _ | .ptrAlignOffset _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .neonLd1 _ | .neonSt1 _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
@@ -1395,7 +1395,7 @@ anchor = """
       !localIsIndirectV2 locals dst.localId"""
 replacement = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
-  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsAligned _ _ | .ptrAlignOffset _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .neonLd1 _ | .neonSt1 _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
@@ -1416,7 +1416,7 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "coreCallOperandsAdmittedV2 refuses in-place moved indirect arguments on raw-pointer core calls"
 anchor = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
-  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsAligned _ _ | .ptrAlignOffset _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .neonLd1 _ | .neonSt1 _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
@@ -1427,7 +1427,7 @@ anchor = """
       !localIsIndirectV2 locals dst.localId"""
 replacement = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
-  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsAligned _ _ | .ptrAlignOffset _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .neonLd1 _ | .neonSt1 _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
@@ -1448,7 +1448,7 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "coreCallOperandsAdmittedV2 refuses indirect destinations on raw-pointer core calls"
 anchor = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
-  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsAligned _ _ | .ptrAlignOffset _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .neonLd1 _ | .neonSt1 _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
@@ -1459,7 +1459,7 @@ anchor = """
       !localIsIndirectV2 locals dst.localId"""
 replacement = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
-  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsAligned _ _ | .ptrAlignOffset _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .neonLd1 _ | .neonSt1 _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
@@ -1530,7 +1530,7 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "coreCallOperandsAdmittedV2 includes .ptrCast in the raw-pointer move-disjointness and non-indirect-argument/destination gate"
 anchor = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
-  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsAligned _ _ | .ptrAlignOffset _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .neonLd1 _ | .neonSt1 _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
@@ -1538,7 +1538,7 @@ anchor = """
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _ =>"""
 replacement = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
-  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrIsAligned _ _ | .ptrAlignOffset _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .neonLd1 _ | .neonSt1 _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _
@@ -1556,10 +1556,10 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "coreCallOperandsAdmittedV2 includes .ptrSliceFromRawParts in the raw-pointer move-disjointness and non-indirect-argument/destination gate"
 anchor = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
-  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _"""
+  | .ptrIsAligned _ _ | .ptrAlignOffset _ _ | .ptrReadUnaligned _ _"""
 replacement = """
   | .ptrIsNull _ _ | .ptrNull _ _
-  | .ptrIsAligned _ _ | .ptrReadUnaligned _ _"""
+  | .ptrIsAligned _ _ | .ptrAlignOffset _ _ | .ptrReadUnaligned _ _"""
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_ptr_slice_from_raw_parts_operand_guards"
 sanity_module = "PositiveSanity"

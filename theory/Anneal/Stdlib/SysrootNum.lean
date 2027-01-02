@@ -1178,17 +1178,17 @@ private theorem snReachesV2_to_head {p : Program} {a b : State}
 
 private theorem snStepV2_det {p : Program} {s : State}
     {r1 r2 : StepResult State TerminalOut}
-    (hNoFmt : programHasNoFmtWriteStr p = true)
+    (hNoChoice : programHasNoChoice p = true)
     (h1 : StepV2 p s r1) (h2 : StepV2 p s r2) : r1 = r2 := by
   let ⟨c1, _, hE1⟩ := h1
   let ⟨c2, _, hE2⟩ := h2
-  rw [evalStepV2Choice_eq_of_noFmt hNoFmt c1 s] at hE1
-  rw [evalStepV2Choice_eq_of_noFmt hNoFmt c2 s] at hE2
+  rw [evalStepV2Choice_eq_of_noChoice hNoChoice c1 s] at hE1
+  rw [evalStepV2Choice_eq_of_noChoice hNoChoice c2 s] at hE2
   rw [← hE1, hE2]
 
 private theorem snReachesV2Head_det_done {p : Program} {s0 s1 : State}
     {o1 o2 : TerminalOut}
-    (hNoFmt : programHasNoFmtWriteStr p = true)
+    (hNoChoice : programHasNoChoice p = true)
     (hR1 : SnReachesV2Head p s0 s1) :
     ∀ {s2 : State},
       StepV2 p s1 (.done o1) →
@@ -1200,19 +1200,19 @@ private theorem snReachesV2Head_det_done {p : Program} {s0 s1 : State}
     intro s2 hD1 hR2 hD2
     cases hR2 with
     | refl =>
-      have hEq := snStepV2_det hNoFmt hD1 hD2
+      have hEq := snStepV2_det hNoChoice hD1 hD2
       injection hEq
     | head hSt _ =>
-      have hEq := snStepV2_det hNoFmt hD1 hSt
+      have hEq := snStepV2_det hNoChoice hD1 hSt
       cases hEq
   | head hSt1 _ ih =>
     intro s2 hD1 hR2 hD2
     cases hR2 with
     | refl =>
-      have hEq := snStepV2_det hNoFmt hSt1 hD2
+      have hEq := snStepV2_det hNoChoice hSt1 hD2
       cases hEq
     | head hSt2 hRest2 =>
-      have hEq := snStepV2_det hNoFmt hSt1 hSt2
+      have hEq := snStepV2_det hNoChoice hSt1 hSt2
       injection hEq with hMid
       subst hMid
       exact ih hD1 hRest2 hD2
@@ -1220,7 +1220,7 @@ private theorem snReachesV2Head_det_done {p : Program} {s0 s1 : State}
 private theorem pureStdlibResultV2_ret_unique {b : Body} {q : Query}
     {v1 v2 : Val}
     (h1 : PureStdlibResultV2 b q v1) (h2 : PureStdlibResultV2 b q v2)
-    (hNoFmt : programHasNoFmtWriteStr (stdlibProg b) = true := by rfl) :
+    (hNoChoice : programHasNoChoice (stdlibProg b) = true := by rfl) :
     v1 = v2 := by
   let ⟨hWf1, hBeh1, _⟩ := h1
   let ⟨_, hBeh2, _⟩ := h2
@@ -1231,7 +1231,7 @@ private theorem pureStdlibResultV2_ret_unique {b : Body} {q : Query}
   let ⟨s2, hR2, hD2⟩ := hBeh2
   have hOut : TerminalOut.returned ⟨v1, q.callerMem⟩ =
       TerminalOut.returned ⟨v2, q.callerMem⟩ :=
-    snReachesV2Head_det_done hNoFmt (snReachesV2_to_head hR1) hD1
+    snReachesV2Head_det_done hNoChoice (snReachesV2_to_head hR1) hD1
       (snReachesV2_to_head hR2) hD2
   injection hOut with hRet
   injection hRet
@@ -1241,9 +1241,9 @@ distinct candidate return value `v2 ≠ v1` is provably refutable via Profile v2
 step determinism. -/
 theorem not_pureStdlibResultV2_of_ne {b : Body} {q : Query} {v1 v2 : Val}
     (hOk : PureStdlibResultV2 b q v1) (hNe : v1 ≠ v2)
-    (hNoFmt : programHasNoFmtWriteStr (stdlibProg b) = true := by rfl) :
+    (hNoChoice : programHasNoChoice (stdlibProg b) = true := by rfl) :
     ¬ PureStdlibResultV2 b q v2 :=
-  fun hBad => hNe (pureStdlibResultV2_ret_unique hOk hBad hNoFmt)
+  fun hBad => hNe (pureStdlibResultV2_ret_unique hOk hBad hNoChoice)
 
 private theorem sn_evalOperandToSlotV2_copy_int {bodyLocals : List MirTy}
     {locals : List LocalSlot} {mem : MemoryState}

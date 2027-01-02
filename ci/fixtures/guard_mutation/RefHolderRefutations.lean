@@ -486,71 +486,92 @@ theorem refute_ref_holder_stored :
     rhValid .shared (.ref .shared rhHolder) 6 = .ok () :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- Guards `ref_holders_refs_fault`, `ref_holders_refs_fault_flat`,
-`ref_holders_refs_fault_option`, `ref_holders_ref_fault`,
+/-- Guards `ref_holders_refs_fault` and `ref_holders_ref_fault`,
 `ref_holders_ref_fault_flat`, and `ref_holders_ref_fault_unchecked`: a step
-whose values are not valid is undefined behavior unless one of them may lead to
-a holder. For a reference to one, its own check decides: slot 11 is dead, and
-slot 5 dangles. The model has no check for a reference to a raw pointer. For any
-other reference it is undefined behavior whatever else the memory holds, so a
-proof need only know that no reference leads to zero bytes that Rust accepts. An
-`&&T` with a flat `T` is one of them. FIXME(#180): Miri accepts one whose stored
-reference dangles. -/
+whose values are not valid is undefined behavior unless one of them leads to a
+place that holds references. For a reference to such a place, its own check
+decides: slot 11 is dead, and slot 5 dangles. The model has no check for a
+reference to a raw pointer. For any other reference it is undefined behavior
+whatever else the memory holds, so a proof need only know that no reference
+leads to zero bytes that Rust accepts. -/
 theorem refute_refs_fault :
     let ptr (aid : AllocId) : Val := .ptr ⟨some aid, 0, .isize⟩
     let fault (ty : MirTy) (aid : AllocId) : FaultKind :=
       refFaultV2 rhMem ty (ptr aid)
-    refsFaultV2 [.ref .shared .bool, .ref .shared (.ref .shared .bool),
-      rhHolder, .ref .shared (rhKeyEnum true)] = .undefined ∧
-    refsFaultV2 [.struct_ ⟨9, 8, 3, [0]⟩ [.option (.ref .shared .bool)]] =
-      .undefined ∧
-    refsFaultV2 [.bool, .ref .shared rhHolder] = .unsupported ∧
+    refsFaultV2 [.ref .shared .bool, .vec .bool, rhHolder] = .undefined ∧
+    refsFaultV2 [.bool, .ref .shared (.ref .shared .bool)] = .unsupported ∧
+    refsFaultV2 [.ref .shared (rhKeyEnum true)] = .unsupported ∧
     fault (.ref .shared rhHolder) 11 = .undefined ∧
     fault (.ref .shared rhHolder) 5 = .unsupported ∧
     fault (.ref .shared (.rawPtr .shared .bool)) 5 = .unsupported ∧
     (∀ m v, hasStaleEmptyRefV2 [] m m.allocations
         [.ref .shared (.int .isize false)] [v] = false →
-      refFaultV2 m (.ref .shared (.int .isize false)) v = .undefined) ∧
-    (∀ m v, hasStaleEmptyRefV2 [] m m.allocations
-        [.ref .shared (.ref .shared .bool)] [v] = false →
-      refFaultV2 m (.ref .shared (.ref .shared .bool)) v = .undefined) :=
+      refFaultV2 m (.ref .shared (.int .isize false)) v = .undefined) :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl,
-    fun _ _ h => by unfold refFaultV2; rw [h]; rfl,
     fun _ _ h => by unfold refFaultV2; rw [h]; rfl⟩
 
-/-- Guards `ref_holders_payload_fault`, `ref_holders_payload_fault_valid`,
-`ref_holders_payload_fault_own`, and `ref_holders_payload_fault_type`: slot 3
-holds a reference to slot 1. In a pair of an `&&bool` to slot 3 and a
-`&mut bool` to slot 1, only the stored reference overlaps, so there is no
-verdict. It is undefined behavior if the `&mut` leads to slot 3 itself, if the
-first reference is an `&bool` to slot 1, or if the pair is not valid. For a type
-without stored references the fault is that of a value that is not valid,
-whatever the value is, so a proof need not know what overlaps. -/
-theorem refute_payload_fault :
-    let ptr (aid : AllocId) : Val := .ptr ⟨some aid, 0, .isize⟩
-    let fault (first : MirTy) (slot other : AllocId) (valid : Bool) : FaultKind :=
-      payloadFaultV2 [] rhMem (.tuple [first, .ref .mut .bool])
-        (.tuple [ptr slot, ptr other]) valid
-    fault (.ref .shared (.ref .shared .bool)) 3 1 true = .unsupported ∧
-    fault (.ref .shared (.ref .shared .bool)) 3 3 true = .undefined ∧
-    fault (.ref .shared .bool) 1 1 true = .undefined ∧
-    fault (.ref .shared (.ref .shared .bool)) 3 1 false = .undefined ∧
-    (∀ m v valid, payloadFaultV2 [] m (.nonZero .i8 false) v valid =
-      refFaultV2 m (.nonZero .i8 false) v) :=
-  ⟨rfl, rfl, rfl, rfl, fun _ _ _ => rfl⟩
-
-/-- Guards `ref_holders_args_fault` and `ref_holders_args_fault_key`: a function
-may be passed a reference to a place with a dangling reference, so the call is
-unsupported when an argument could be one, except for a single `&&[u8]`. -/
-theorem refute_args_fault :
-    let key := MirTy.ref .shared (.slice (.int .i8 false))
-    let fault (tys : List MirTy) : FaultKind := argsFaultV2 [] rhMem tys []
-    fault [.ref .shared (.ref .shared .bool)] = .unsupported ∧
-    fault [.bool, .ref .shared rhHolder] = .unsupported ∧
-    fault [.ref .shared key] = .undefined ∧
-    fault [.ref .shared key, .bool] = .unsupported ∧
-    fault [.ref .mut (.vec .bool), rhHolder] = .undefined :=
+/-- Guards `ref_holders_leads_ref`, `ref_holders_leads_buffer`,
+`ref_holders_leads_element`, and `ref_holders_leads_fields`: a value leads to a
+place that holds references through a reference or through the buffer of a `Box`
+or `Vec`, also in an `Option` or in a field. A reference in the value itself
+does not count. -/
+theorem refute_leads_to_refs :
+    let held := MirTy.ref .shared .bool
+    [.ref .shared held, .ref .mut rhHolder, .ref .shared (rhKeyEnum false),
+      .ref .shared (.vec held)].all tyLeadsToRefsV2 = true ∧
+    [.box held, .vec (rhKeyEnum true)].all tyLeadsToRefsV2 = true ∧
+    [.option (.ref .shared held), .array (.ref .shared held) 2,
+      .unsafeCell (.box held)].all tyLeadsToRefsV2 = true ∧
+    [.tuple [.bool, .ref .shared held], .struct_ ⟨9, 8, 3, [0]⟩ [.vec held],
+      rhEither (.ref .shared held)].all tyLeadsToRefsV2 = true ∧
+    [held, rhHolder, .option held, rhKeyEnum false, .ref .shared (.vec .bool),
+      .ref .shared (.rawPtr .shared .bool)].any tyLeadsToRefsV2 = false :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A `Bound<&[u8]>` in allocation `aid` whose key is the first byte of
+allocation `to`. -/
+private noncomputable def rhKeySlot (aid to : AllocId) : Allocation := {
+  rhBool aid with
+  alignLog2 := 3
+  bytes := List.replicate 8 (.init 0 none) ++
+    List.replicate 8 (.init 0 (some to)) ++
+    .init 1 none :: List.replicate 7 (.init 0 none)
+}
+
+/-- Allocation 2 is a `Bound<&[u8]>` of a byte in 1. That of allocation 3
+dangles, and allocation 4 has none of the bytes of one. -/
+private noncomputable def rhKeyMem : MemoryState := {
+  allocations := [rhBool 1, rhKeySlot 2 1, rhKeySlot 3 9,
+    { rhKeySlot 4 1 with bytes := List.replicate 24 .uninit }]
+  nextAllocId := 10
+}
+
+/-- Guards `stored_ref_key_fault`, `stored_ref_key_place`, and
+`stored_ref_key_slot`: the model has no verdict about a reference to a `Bound`
+whose key dangles or that is not initialized. A reference to no place is
+undefined behavior. -/
+theorem refute_stored_key_fault :
+    let check (p : PtrVal) := refValidInMem rhKeyMem .shared rhKeyBound (.ptr p)
+    check ⟨some 2, 0, .isize⟩ = .ok () ∧
+    check ⟨some 3, 0, .isize⟩ = .error .unsupported ∧
+    check ⟨some 4, 0, .isize⟩ = .error .unsupported ∧
+    check ⟨some 2, 8, .isize⟩ = .error .undefined ∧
+    check ⟨none, 8, .isize⟩ = .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `struct View<'a>(&'a [u8], usize)`. -/
+private noncomputable def rhView : MirTy :=
+  .struct_ ⟨21, 24, 3, [8, 0]⟩
+    [.ref .shared (.slice (.int .i8 false)), .int .isize false]
+
+/-- Guard `stored_ref_view_slice`: nor about a reference to a struct with a
+counter and a slice that dangles. -/
+theorem refute_stored_view_fault :
+    let check (aid : AllocId) :=
+      refValidInMem rhKeyMem .shared rhView (.ptr ⟨some aid, 0, .isize⟩)
+    check 2 = .ok () ∧ check 3 = .error .unsupported ∧
+      check 9 = .error .undefined :=
+  ⟨rfl, rfl, rfl⟩
 
 /-- Guards `ref_holders_data_mut_thin`, `ref_holders_data_mut_slice`,
 `ref_holders_data_mut_str`, and `ref_holders_data_mut_holder`: a stored `&mut`
@@ -618,7 +639,7 @@ theorem refute_ref_to_iterators :
     rhIterValid .mut (.struct_ ⟨14, 8, 3, [0]⟩ [.ref .mut rhRange]) 5 = .ok () ∧
     rhIterValid .mut (.ref .mut (rhIter .bool)) 6 = .ok () ∧
     rhIterValid .mut (.ref .mut (rhIter .bool)) 7 = .error .unsupported ∧
-    rhIterValid .shared (.ref .shared rhTake) 5 = .error .undefined :=
+    rhIterValid .shared (.ref .shared rhTake) 5 = .error .unsupported :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- `fn f(_: tys[0], ..) {}`, called with pointers to `aids`. -/

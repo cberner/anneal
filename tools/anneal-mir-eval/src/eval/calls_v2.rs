@@ -31,7 +31,7 @@ use crate::{
         Ty, UnwindAction,
     },
     memory::{
-        Held, MemPlace, MemoryState, TargetEndian, args_fault, layout_of_ty, load_indirect,
+        Held, MemPlace, MemoryState, TargetEndian, layout_of_ty, load_indirect,
         refs_valid_in_mem_list, values_disjoint, values_fault,
     },
     value::{
@@ -307,7 +307,7 @@ impl MachineState {
         if !types_match || !check_args_match(&vals, params, true) {
             return Err(unsupported("call arguments disagree with callee parameter types"));
         }
-        check_held_together(&self.mem, config.endian, params, &vals, args_fault)?;
+        check_held_together(&self.mem, config.endian, params, &vals, values_fault)?;
         self.frames.push(FrameState {
             def_id: callee,
             block_idx: 0,
@@ -574,7 +574,7 @@ impl MachineState {
             return Err(unsupported("trait method called on another receiver"));
         };
         let (tys, vals): (Vec<Ty>, Vec<Val>) = args.iter().cloned().unzip();
-        check_held_together(&self.mem, config.endian, &tys, &vals, args_fault)?;
+        check_held_together(&self.mem, config.endian, &tys, &vals, values_fault)?;
         let method = self
             .mem
             .vtable(vtable)

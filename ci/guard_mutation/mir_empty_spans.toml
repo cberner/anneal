@@ -303,23 +303,6 @@ theorem_name = "refute_empty_span_values"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "empty_spans_args"
-target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
-target_module = "Trusted/MirSemantics/Bytes"
-description = "argsFaultV2 has no verdict about arguments with a reference to zero bytes that Rust accepts"
-anchor = '''
-  if hasStaleEmptyRefV2 vtables m m.allocations tys vs then .unsupported
-  else
-    match tys with'''
-replacement = '''
-  if false then .unsupported
-  else
-    match tys with'''
-fixture_module = "EmptySpanRefutations"
-theorem_name = "refute_empty_span_values"
-needs_wf_helper = false
-
-[[guards]]
 guard_id = "empty_spans_ref_fault"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
@@ -346,12 +329,12 @@ theorem_name = "refute_empty_span_values"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "empty_spans_payload"
+guard_id = "empty_spans_ref_fault_dyn"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
-description = "payloadFaultV2 knows the size of a trait object"
-anchor = "    refFaultV2 m ty v vtables"
-replacement = "    refFaultV2 m ty v"
+description = "refFaultV2 knows the size of a trait object"
+anchor = "  if hasStaleEmptyRefV2 vtables m m.allocations [ty] [v] then .unsupported else"
+replacement = "  if hasStaleEmptyRefV2 [] m m.allocations [ty] [v] then .unsupported else"
 fixture_module = "EmptySpanRefutations"
 theorem_name = "refute_empty_span_values"
 needs_wf_helper = false

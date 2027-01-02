@@ -22,9 +22,8 @@ use crate::{
     eval::TerminalOut,
     ir::{Mutability, StructTy, Ty},
     value::{
-        AllocByte, FaultDetail, FaultKind, PtrVal, Val, has_ptr_or_ref_leaf_v2,
-        has_ref_to_holder_v2, is_borrowed_key, is_iterator_ty_v2, is_ref_place_ty_v2,
-        is_slice_iterator_state, needs_ref_holder_v2, stores_refs_v2,
+        AllocByte, FaultDetail, FaultKind, PtrVal, Val, has_ptr_or_ref_leaf_v2, is_iterator_ty_v2,
+        is_ref_place_ty_v2, is_slice_iterator_state, leads_to_refs_v2, stores_refs_v2,
     },
 };
 
@@ -101,12 +100,6 @@ impl RefCheck<'_> {
     }
 }
 
-/// Whether the check of a value of type `ty` follows the references stored
-/// behind a reference (`tyFollowsStoredRefsV2`).
-pub(super) fn follows_stored_refs(ty: &Ty) -> bool {
-    has_ref_to_holder_v2(ty) && needs_ref_holder_v2(ty)
-}
-
 /// `err` as undefined behavior, unless it is a limit of the evaluator.
 pub(super) fn undefined(err: FaultDetail) -> FaultDetail {
     if err.kind == FaultKind::Undefined || is_evaluator_limit(&err) {
@@ -154,22 +147,7 @@ impl<'a> Held<'a> {
 /// `err`, which says why `held` is not valid or overlaps, with the kind of
 /// fault that a step has then (`valuesFaultV2`).
 pub(crate) fn values_fault(held: Held<'_>, err: FaultDetail) -> FaultDetail {
-    if held.tys.iter().any(follows_stored_refs) || held.has_stale_empty_ref(held.mem) {
-        FaultDetail::unsupported(err.reason)
-    } else {
-        undefined(err)
-    }
-}
-
-/// `err`, which says why the arguments `held` are not valid or overlap, with the
-/// kind of fault that the call has then (`argsFaultV2`).
-pub(crate) fn args_fault(held: Held<'_>, err: FaultDetail) -> FaultDetail {
-    let is_single_key = matches!(held.tys, [Ty::Ref { mutability: Mutability::Shared, pointee }]
-        if matches!(pointee.as_ref(), Ty::Ref { pointee: bytes, .. }
-            if is_borrowed_key(pointee) && matches!(bytes.as_ref(), Ty::Slice { .. })));
-    if !is_single_key && held.tys.iter().any(has_ref_to_holder_v2)
-        || held.has_stale_empty_ref(held.mem)
-    {
+    if held.tys.iter().any(leads_to_refs_v2) || held.has_stale_empty_ref(held.mem) {
         FaultDetail::unsupported(err.reason)
     } else {
         undefined(err)

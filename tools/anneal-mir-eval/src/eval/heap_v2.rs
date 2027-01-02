@@ -521,12 +521,20 @@ pub(super) fn exec_heap_op_v2(
             if crate::value::is_borrowing_vec(vec.vec_ty) {
                 let tys = [arg.0.clone(), vec.elem.clone()];
                 let vals = [arg.1.clone(), val.clone()];
-                crate::memory::refs_valid_in_mem(mem, endian, vec.elem, val)?;
-                if !crate::memory::entry_ownership_ok(mem, endian, &tys, &vals)
-                    || !crate::memory::values_disjoint(mem, endian, &tys, &vals)
-                {
-                    return Err(FaultDetail::undefined("overlapping Vec::push loans"));
-                }
+                let loans_ok = || {
+                    crate::memory::entry_ownership_ok(mem, endian, &tys, &vals)
+                        && crate::memory::values_disjoint(mem, endian, &tys, &vals)
+                };
+                crate::memory::refs_valid_in_mem(mem, endian, vec.elem, val)
+                    .and_then(|()| match loans_ok() {
+                        true => Ok(()),
+                        false => Err(FaultDetail::undefined("overlapping Vec::push loans")),
+                    })
+                    .map_err(|err| {
+                        let held =
+                            crate::memory::Held { mem, endian, tys: &tys, vals: &vals };
+                        crate::memory::values_fault(held, err)
+                    })?;
             }
             let bytes = encode_val(endian, vec.elem, val, true)?;
             vec.append(mem, moved, endian, 1, &bytes)

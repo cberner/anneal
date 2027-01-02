@@ -821,7 +821,8 @@ theorem refute_page_bound_key_roots :
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Check the key as well as the Bound. For a slice, a separate exclusive
-loan may use bytes after the key. A shared Vec reaches its spare capacity. -/
+loan may use bytes after the key. A shared Vec reaches its spare capacity.
+A key that leaves its allocation is behind a reference, so it has no verdict. -/
 theorem refute_page_bound_key_spans :
     let slot := Val.ptr (pagePtr 1)
     let arg := keyBound slice 24
@@ -836,7 +837,7 @@ theorem refute_page_bound_key_spans :
     spanDisjointWith (true, 2, 1, 1) vs = false ∧
     spanDisjointWith (true, 3, 0, 1) vs = false ∧
     refValidInMem (keyMemory arg borrowed) .shared arg slot = .ok () ∧
-    refValidInMem (keyMemory arg bad) .shared arg slot = .error .undefined ∧
+    refValidInMem (keyMemory arg bad) .shared arg slot = .error .unsupported ∧
     refValidInMem (keyMemory vecArg vecKey) .shared vecArg slot = .ok () :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
@@ -992,7 +993,9 @@ private noncomputable def loanMemory (elem : MirTy) (v : Val) (n : UInt64) :
 
 /-- The existing pair may share both inputs with the new element.
 Neither the mutable header nor an expired allocation can be borrowed
-by the incoming value. A Cow can transfer an independent owner. -/
+by the incoming value. A Cow can transfer an independent owner. The Vec holds
+references, so the model has no verdict when one of the loans is stale
+(`refsFaultV2`). -/
 theorem refute_m2_push_loans :
     let good := loans (pagePtr 2)
     let m := loanMemory loanPair good 1
@@ -1000,14 +1003,14 @@ theorem refute_m2_push_loans :
     let transfer := fun n => evalVecPushOutcome
       (loanMemory pageCow borrowed n) pageCow (pagePtr 3) owned
     (match call good with | .ok .unit _ => true | _ => false) = true ∧
-    call (loans (pagePtr 8)) = .fault .undefined ∧
-    call (loans (pagePtr 3)) = .fault .undefined ∧
+    call (loans (pagePtr 8)) = .fault .unsupported ∧
+    call (loans (pagePtr 3)) = .fault .unsupported ∧
     (match transfer 0 with | .ok .unit _ => true | _ => false) = true ∧
-    transfer 1 = .fault .undefined :=
+    transfer 1 = .fault .unsupported :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Bounded indexing uses the stride of a pair. Validate both loans
-of the source even for an empty result. -/
+of the source even for an empty result. A stale one has no verdict. -/
 theorem refute_m2_pair_range :
     let mem := fun i => loanMemory loanPair (loans (pagePtr i)) 1
     let arg := (MirTy.ref .shared (.vec loanPair), Val.ptr (pagePtr 3))
@@ -1016,7 +1019,7 @@ theorem refute_m2_pair_range :
     get 2 0 1 = some (.ok (.slicePtr (pagePtr 1) 1) (mem 2)) ∧
     get 2 1 1 = some (.ok (.slicePtr ⟨some 1, 32, .isize⟩ 0) (mem 2)) ∧
     get 2 1 0 = some .panicked ∧ get 2 0 2 = some .panicked ∧
-    get 8 0 0 = some (.fault .undefined) :=
+    get 8 0 0 = some (.fault .unsupported) :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 theorem refute_m2_constructor_reserve :

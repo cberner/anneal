@@ -600,12 +600,15 @@ private theorem body1_ok (q : Query)
     change (if false = true then Except.error FaultKind.undefined else
       match decodeValV2 profileV2TargetEndian (.ref .shared (.int .i32 false))
           ((List.drop 0 alloc1.bytes).take 8) with
-      | Except.ok (some (Val.ptr innerP)) => sharedIntRefValidInMem m1 .i32 false innerP
+      | Except.ok (some (Val.ptr innerP)) =>
+        storedRefValidV2 (sharedIntRefValidInMem m1 .i32 false innerP)
       | Except.ok (some _) => Except.error FaultKind.unsupported
       | Except.ok none => Except.error FaultKind.undefined
       | Except.error k => Except.error k) = Except.ok ()
     rw [hTakeBs1, hDecBs1]
-    exact sharedIntRefValid_of_find hId1 hFind1_m1 hLive1 hBnd1 hAl1 hDec1
+    change storedRefValidV2 _ = _
+    rw [sharedIntRefValid_of_find hId1 hFind1_m1 hLive1 hBnd1 hAl1 hDec1]
+    rfl
   have hOuterRef1_m2 :
       refValidInMem m2 .shared (.ref .shared (.int .i32 false))
         (.ptr ⟨some nid, 0, .isize⟩) = .ok () := by
@@ -615,12 +618,15 @@ private theorem body1_ok (q : Query)
     change (if false = true then Except.error FaultKind.undefined else
       match decodeValV2 profileV2TargetEndian (.ref .shared (.int .i32 false))
           ((List.drop 0 alloc1.bytes).take 8) with
-      | Except.ok (some (Val.ptr innerP)) => sharedIntRefValidInMem m2 .i32 false innerP
+      | Except.ok (some (Val.ptr innerP)) =>
+        storedRefValidV2 (sharedIntRefValidInMem m2 .i32 false innerP)
       | Except.ok (some _) => Except.error FaultKind.unsupported
       | Except.ok none => Except.error FaultKind.undefined
       | Except.error k => Except.error k) = Except.ok ()
     rw [hTakeBs1, hDecBs1]
-    exact sharedIntRefValid_of_find hId1 hFind1_m2 hLive1 hBnd1 hAl1 hDec1
+    change storedRefValidV2 _ = _
+    rw [sharedIntRefValid_of_find hId1 hFind1_m2 hLive1 hBnd1 hAl1 hDec1]
+    rfl
   have hOuterRef2_m2 :
       refValidInMem m2 .shared (.ref .shared (.int .i32 false))
         (.ptr ⟨some (nid + 1), 0, .isize⟩) = .ok () := by
@@ -630,12 +636,15 @@ private theorem body1_ok (q : Query)
     change (if false = true then Except.error FaultKind.undefined else
       match decodeValV2 profileV2TargetEndian (.ref .shared (.int .i32 false))
           ((List.drop 0 alloc2.bytes).take 8) with
-      | Except.ok (some (Val.ptr innerP)) => sharedIntRefValidInMem m2 .i32 false innerP
+      | Except.ok (some (Val.ptr innerP)) =>
+        storedRefValidV2 (sharedIntRefValidInMem m2 .i32 false innerP)
       | Except.ok (some _) => Except.error FaultKind.unsupported
       | Except.ok none => Except.error FaultKind.undefined
       | Except.error k => Except.error k) = Except.ok ()
     rw [hTakeBs2, hDecBs2]
-    exact sharedIntRefValid_of_find hId2 hFind2_m2 hLive2 hBnd2 hAl2 hDec2
+    change storedRefValidV2 _ = _
+    rw [sharedIntRefValid_of_find hId2 hFind2_m2 hLive2 hBnd2 hAl2 hDec2]
+    rfl
   have hLoadRef1 : loadRefIntV2 m2 .i32 false ⟨some nid, 0, .isize⟩ =
       .ok (.scalar sv1) := by
     unfold loadRefIntV2; dsimp only

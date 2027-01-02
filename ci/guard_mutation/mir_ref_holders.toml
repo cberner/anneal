@@ -754,11 +754,10 @@ sanity_module = "StepRvaluesSanity"
 guard_id = "ref_holders_use_fault_dyn"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "a use of a trait object without a vtable of the program is undefined behavior"
+description = "a use of a trait object without a size has no verdict where the memory is freed"
 anchor = "            .error (refFaultV2 mem1 srcTy v vtables)"
 replacement = '''
-            .error (payloadFaultV2 [] mem1 srcTy v
-              (refsValidInMem mem1 srcTy v))'''
+            .error (refFaultV2 mem1 srcTy v)'''
 fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_use_retag_refs_fault"
 needs_wf_helper = false
@@ -771,7 +770,7 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "a call that passes on a reference to a holder is unsupported if only a stored reference is invalid"
 anchor = '''
                           valueAccessSpansListWithVTables p.vtables mem1 paramTys argVals) then
-                    .fault (argsFaultV2 p.vtables mem1 paramTys argVals)'''
+                    .fault (valuesFaultV2 p.vtables mem1 paramTys argVals)'''
 replacement = '''
                           valueAccessSpansListWithVTables p.vtables mem1 paramTys argVals) then
                     .fault .undefined'''
@@ -797,52 +796,16 @@ needs_wf_helper = false
 sanity_module = "CoreContractsSanity"
 
 [[guards]]
-guard_id = "ref_holders_unwrap_shape"
+guard_id = "ref_holders_unwrap_dyn_size"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
-description = "Option::unwrap says of a payload without the shape of its type that it is not valid"
-anchor = "            (refsValidInMem m inner v && checkValV2 v inner))"
-replacement = "            (refsValidInMem m inner v))"
-fixture_module = "CoreContractsRefutations"
-theorem_name = "refute_unwrap_fault"
-needs_wf_helper = false
-sanity_module = "CoreContractsSanity"
-
-[[guards]]
-guard_id = "ref_holders_unwrap_dyn_shape"
-target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
-target_module = "Trusted/MirSemantics/CoreContracts"
-description = "Option::unwrap says the same of a payload with a trait object"
+description = "Option::unwrap knows the size of a trait object in the payload"
 anchor = '''
-                (refsValidInMemWithVTables vtables m inner v &&
-                  checkValV2 v inner))'''
-replacement = "                (refsValidInMemWithVTables vtables m inner v))"
-fixture_module = "CoreContractsRefutations"
-theorem_name = "refute_unwrap_fault"
-needs_wf_helper = false
-sanity_module = "CoreContractsSanity"
-
-[[guards]]
-guard_id = "ref_holders_unwrap_dyn_valid"
-target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
-target_module = "Trusted/MirSemantics/CoreContracts"
-description = "Option::unwrap finds a trait object without a vtable of the program not valid"
-anchor = '''
-                (refsValidInMemWithVTables vtables m inner v &&
-                  checkValV2 v inner))'''
-replacement = "                (refsValidInMem m inner v && checkValV2 v inner))"
-fixture_module = "CoreContractsRefutations"
-theorem_name = "refute_unwrap_fault"
-needs_wf_helper = false
-sanity_module = "CoreContractsSanity"
-
-[[guards]]
-guard_id = "ref_holders_unwrap_dyn_spans"
-target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
-target_module = "Trusted/MirSemantics/CoreContracts"
-description = "Option::unwrap counts the memory of a trait object in the payload as its own"
-anchor = "              .fault (payloadFaultV2 vtables m inner v"
-replacement = "              .fault (payloadFaultV2 [] m inner v"
+                !checkValV2 v inner then
+              .fault (refFaultV2 m inner v vtables)'''
+replacement = '''
+                !checkValV2 v inner then
+              .fault (refFaultV2 m inner v)'''
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_unwrap_fault"
 needs_wf_helper = false
@@ -853,7 +816,7 @@ guard_id = "ref_holders_branch_fault"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
 description = "? of a reference to a holder is unsupported if only a stored reference is invalid"
-anchor = "          .error (tryPayloadFaultV2 m ok v)"
+anchor = "          .error (refFaultV2 m ok v)"
 replacement = "          .error .undefined"
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_payload_refs_fault"
@@ -867,7 +830,7 @@ target_module = "Trusted/MirSemantics/CoreContracts"
 description = "the residual of a reference to a holder is unsupported if only a stored reference is invalid"
 anchor = '''
         else if !tryPayloadValidV2 m err e then
-          .error (tryPayloadFaultV2 m err e)'''
+          .error (refFaultV2 m err e)'''
 replacement = '''
         else if !tryPayloadValidV2 m err e then
           .error .undefined'''
@@ -1338,11 +1301,7 @@ guard_id = "ref_holders_stored_refs"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refHolderValidV2 checks the references stored in the place"
-anchor = '''
-    | .ok (aid, v) =>
-      match refDataValidV2 m [aid] pointee v with
-      | .error _ => .error .unsupported
-      | .ok () => .ok ()'''
+anchor = "    | .ok (aid, v) => storedRefValidV2 (refDataValidV2 m [aid] pointee v)"
 replacement = "    | .ok _ => .ok ()"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_ref_holder_stored"
@@ -1352,13 +1311,13 @@ needs_wf_helper = false
 guard_id = "ref_holders_stored_fault"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
-description = "refHolderValidV2 has no verdict about a place in which only a stored reference is invalid"
+description = "a reference to a valid place has no verdict if only a stored reference is invalid"
 anchor = '''
-      match refDataValidV2 m [aid] pointee v with
-      | .error _ => .error .unsupported'''
+  match stored with
+  | .error _ => .error .unsupported'''
 replacement = '''
-      match refDataValidV2 m [aid] pointee v with
-      | .error k => .error k'''
+  match stored with
+  | .error k => .error k'''
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_ref_holder_stored"
 needs_wf_helper = false
@@ -1399,55 +1358,11 @@ needs_wf_helper = false
 guard_id = "ref_holders_refs_fault"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
-description = "refsFaultV2 is unsupported for a reference to a holder"
-anchor = "  if tys.any tyFollowsStoredRefsV2 then .unsupported else .undefined"
+description = "refsFaultV2 is unsupported for a type that leads to stored references"
+anchor = "  if tys.any tyLeadsToRefsV2 then .unsupported else .undefined"
 replacement = "  if false then .unsupported else .undefined"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_refs_fault"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "ref_holders_refs_fault_flat"
-target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
-target_module = "Trusted/MirSemantics/Bytes"
-description = "refsFaultV2 is undefined behavior for an &&T with a flat T. FIXME(#180): not if only the stored reference dangles"
-anchor = "  tyHasRefToHolderV2 ty && tyNeedsRefHolderV2 ty"
-replacement = "  tyHasRefToHolderV2 ty"
-fixture_module = "RefHolderRefutations"
-theorem_name = "refute_refs_fault"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "ref_holders_refs_fault_option"
-target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
-target_module = "Trusted/MirSemantics/Bytes"
-description = "refsFaultV2 is undefined behavior for a struct with an Option<&T>"
-anchor = "  tyHasRefToHolderV2 ty && tyNeedsRefHolderV2 ty"
-replacement = "  tyNeedsRefHolderV2 ty"
-fixture_module = "RefHolderRefutations"
-theorem_name = "refute_refs_fault"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "ref_holders_args_fault"
-target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
-target_module = "Trusted/MirSemantics/Bytes"
-description = "a call has no verdict about an argument with a dangling stored reference"
-anchor = "  | _ => if tys.any tyHasRefToHolderV2 then .unsupported else .undefined"
-replacement = "  | _ => refsFaultV2 tys"
-fixture_module = "RefHolderRefutations"
-theorem_name = "refute_args_fault"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "ref_holders_args_fault_key"
-target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
-target_module = "Trusted/MirSemantics/Bytes"
-description = "a call with a single &&[u8] has the fault of a borrow"
-anchor = "  | [.ref .shared (.ref .shared (.slice (.int .i8 false)))] => .undefined"
-replacement = "  | [.ref .shared (.ref .shared (.slice (.int .i8 false)))] => .unsupported"
-fixture_module = "RefHolderRefutations"
-theorem_name = "refute_args_fault"
 needs_wf_helper = false
 
 [[guards]]
@@ -1471,8 +1386,8 @@ needs_wf_helper = false
 guard_id = "ref_holders_ref_fault_flat"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
-description = "refFaultV2 does not look at the memory behind a flat reference. FIXME(#180): so an &&T whose stored reference dangles is undefined"
-anchor = "    if isSupportedV2LocalTy ty && !tyFollowsStoredRefsV2 ty then"
+description = "refFaultV2 does not look at the memory behind a flat reference"
+anchor = "    if isSupportedV2LocalTy ty && !tyLeadsToRefsV2 ty then"
 replacement = "    if false then"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_refs_fault"
@@ -1483,58 +1398,10 @@ guard_id = "ref_holders_ref_fault_unchecked"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refFaultV2 has no verdict about a reference without a check"
-anchor = "    if isSupportedV2LocalTy ty && !tyFollowsStoredRefsV2 ty then"
-replacement = "    if !tyFollowsStoredRefsV2 ty then"
+anchor = "    if isSupportedV2LocalTy ty && !tyLeadsToRefsV2 ty then"
+replacement = "    if !tyLeadsToRefsV2 ty then"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_refs_fault"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "ref_holders_payload_fault"
-target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
-target_module = "Trusted/MirSemantics/Bytes"
-description = "payloadFaultV2 has no verdict about an overlap with the memory of a stored reference"
-anchor = '''
-  if tyHasRefToHolderV2 ty && valid && spansPairwiseDisjoint
-      (valueAccessSpansWithVTables vtables m (storedRefsAsRawV2 false ty) v) then'''
-replacement = "  if false then"
-fixture_module = "RefHolderRefutations"
-theorem_name = "refute_payload_fault"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "ref_holders_payload_fault_valid"
-target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
-target_module = "Trusted/MirSemantics/Bytes"
-description = "payloadFaultV2 has the fault of a value that is not valid, whatever overlaps"
-anchor = "  if tyHasRefToHolderV2 ty && valid && spansPairwiseDisjoint"
-replacement = "  if tyHasRefToHolderV2 ty && spansPairwiseDisjoint"
-fixture_module = "RefHolderRefutations"
-theorem_name = "refute_payload_fault"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "ref_holders_payload_fault_own"
-target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
-target_module = "Trusted/MirSemantics/Bytes"
-description = "payloadFaultV2 is undefined behavior for an overlap within the value itself"
-anchor = '''
-  if tyHasRefToHolderV2 ty && valid && spansPairwiseDisjoint
-      (valueAccessSpansWithVTables vtables m (storedRefsAsRawV2 false ty) v) then'''
-replacement = "  if tyHasRefToHolderV2 ty && valid then"
-fixture_module = "RefHolderRefutations"
-theorem_name = "refute_payload_fault"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "ref_holders_payload_fault_type"
-target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
-target_module = "Trusted/MirSemantics/Bytes"
-description = "payloadFaultV2 depends on the type alone if that has no stored references"
-anchor = "  if tyHasRefToHolderV2 ty && valid && spansPairwiseDisjoint"
-replacement = "  if valid && spansPairwiseDisjoint"
-fixture_module = "RefHolderRefutations"
-theorem_name = "refute_payload_fault"
 needs_wf_helper = false
 
 [[guards]]
@@ -1674,16 +1541,8 @@ guard_id = "ref_holders_outer_alias"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refHolderValidV2 passes the place on, so that no Box behind it owns it"
-anchor = '''
-    | .ok (aid, v) =>
-      match refDataValidV2 m [aid] pointee v with
-      | .error _ => .error .unsupported
-      | .ok () => .ok ()'''
-replacement = '''
-    | .ok (_, v) =>
-      match refDataValidV2 m [] pointee v with
-      | .error _ => .error .unsupported
-      | .ok () => .ok ()'''
+anchor = "    | .ok (aid, v) => storedRefValidV2 (refDataValidV2 m [aid] pointee v)"
+replacement = "    | .ok (_, v) => storedRefValidV2 (refDataValidV2 m [] pointee v)"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_ref_holder_outer_alias"
 needs_wf_helper = false
@@ -2451,4 +2310,137 @@ anchor = "        (openIteratorRefsListV2 fs))"
 replacement = "        fs)"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_iterator_arguments"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_leads_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "tyLeadsToRefsV2 follows a reference"
+anchor = "    | .ref _ t | .box t | .vec t => tyHasRefLeafV2 t"
+replacement = "    | .box t | .vec t => tyHasRefLeafV2 t"
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_leads_to_refs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_leads_buffer"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "tyLeadsToRefsV2 follows the buffer of a Box or Vec"
+anchor = "    | .ref _ t | .box t | .vec t => tyHasRefLeafV2 t"
+replacement = "    | .ref _ t => tyHasRefLeafV2 t"
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_leads_to_refs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_leads_element"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "tyLeadsToRefsV2 looks inside an Option, an array, and a cell"
+anchor = "    | .array t _ | .option t | .unsafeCell t | .recAdt _ t => tyLeadsToRefsV2 t"
+replacement = "    | .recAdt _ t => tyLeadsToRefsV2 t"
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_leads_to_refs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_leads_fields"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "tyLeadsToRefsV2 looks inside fields and variants"
+anchor = '''
+    | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>
+      tyListLeadsToRefsV2 fs'''
+replacement = "    | .union_ _ fs => tyListLeadsToRefsV2 fs"
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_leads_to_refs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "stored_ref_key_fault"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "a reference to a key enum has no verdict if only the key dangles"
+anchor = "        | .error _ => .error (keyEnumFaultV2 m pointee p)"
+replacement = "        | .error k => .error k"
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_stored_key_fault"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "stored_ref_key_slot"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "nor if the key enum is not initialized"
+anchor = '''
+    | .error k => k
+    | .ok _ => .unsupported'''
+replacement = '''
+    | .error k => k
+    | .ok none => .undefined
+    | .ok _ => .unsupported'''
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_stored_key_fault"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "stored_ref_key_place"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "a reference to no place for a key enum is undefined behavior"
+anchor = '''
+    | .error k => k
+    | .ok _ => .unsupported'''
+replacement = '''
+    | .error _ => .unsupported
+    | .ok _ => .unsupported'''
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_stored_key_fault"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "stored_ref_view_slice"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "a reference to a view has no verdict if only its slice dangles"
+anchor = '''
+                          1 0 q n with
+                      | .error _ => .error .unsupported'''
+replacement = '''
+                          1 0 q n with
+                      | .error k => .error k'''
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_stored_view_fault"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "stored_ref_loans"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "a reference to a buffer of keys has no verdict if only a key dangles"
+anchor = '''
+                  else match keyBufferLoansV2 m pointee decVal with
+                    | .error _ => .error .unsupported'''
+replacement = '''
+                  else match keyBufferLoansV2 m pointee decVal with
+                    | .error k => .error k'''
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_pair_key"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "stored_ref_slice_loans"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "a slice of pairs has no verdict if only a stored slice is invalid"
+anchor = '''
+          match vs.foldr (addElementLoansV2 m elem) (.ok []) with
+          | .error _ => .error .unsupported'''
+replacement = '''
+          match vs.foldr (addElementLoansV2 m elem) (.ok []) with
+          | .error k => .error k'''
+fixture_module = "BytesRefutations"
+theorem_name = "refute_stored_ref_slice_loans"
 needs_wf_helper = false

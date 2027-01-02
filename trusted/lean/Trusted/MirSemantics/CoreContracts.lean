@@ -1294,12 +1294,6 @@ must be pairwise disjoint. -/
 noncomputable def tryPayloadValidV2 (m : MemoryState) (ty : MirTy) (v : Val) : Bool :=
   refsValidInMem m ty v && spansPairwiseDisjoint (valueAccessSpans m ty v)
 
-/-- The fault of a step that finds a payload for which `tryPayloadValidV2` is
-`false`. -/
-noncomputable def tryPayloadFaultV2 (m : MemoryState) (ty : MirTy) (v : Val) :
-    FaultKind :=
-  payloadFaultV2 [] m ty v (refsValidInMem m ty v)
-
 /-- Validate a pointer participating in a zero-byte `copy_nonoverlapping`.
 Upstream `core::ptr::copy_nonoverlapping` requires only proper alignment when
 `count * size_of::<T>() = 0` and permits null pointers
@@ -2335,10 +2329,10 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       else if !checkValV2 v src then .error .undefined
       else match v with
         | .adtVal 0 (.tuple [x]) =>
-          if !tryPayloadValidV2 m leaf x then .error (tryPayloadFaultV2 m leaf x)
+          if !tryPayloadValidV2 m leaf x then .error (refFaultV2 m leaf x)
           else .ok (.adtVal 0 (.tuple [.adtVal 1 (.tuple [x])]), m)
         | .adtVal 1 (.tuple [x]) =>
-          if !tryPayloadValidV2 m err x then .error (tryPayloadFaultV2 m err x)
+          if !tryPayloadValidV2 m err x then .error (refFaultV2 m err x)
           else .ok (v, m)
         | _ => .error .undefined
     | _, _ => .error .unsupported
@@ -2813,12 +2807,12 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       match i, p with
       | 0, .tuple [v] =>
         if !tryPayloadValidV2 m ok v then
-          .error (tryPayloadFaultV2 m ok v)
+          .error (refFaultV2 m ok v)
         else
           .ok (.adtVal 0 (.tuple [v]), m)
       | 1, .tuple [e] =>
         if !tryPayloadValidV2 m err e then
-          .error (tryPayloadFaultV2 m err e)
+          .error (refFaultV2 m err e)
         else
           .ok (.adtVal 1 (.tuple [.adtVal 1 (.tuple [e])]), m)
       | _, _ => .error .undefined
@@ -2834,7 +2828,7 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       match o with
       | some v =>
         if !tryPayloadValidV2 m inner v then
-          .error (tryPayloadFaultV2 m inner v)
+          .error (refFaultV2 m inner v)
         else
           .ok (.adtVal 0 (.tuple [v]), m)
       | none => .ok (.adtVal 1 (.tuple [.adtVal 0 (.tuple [])]), m)
@@ -2848,7 +2842,7 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       match i, p with
       | 1, .tuple [v] =>
         if !tryPayloadValidV2 m inner v then
-          .error (tryPayloadFaultV2 m inner v)
+          .error (refFaultV2 m inner v)
         else
           .ok (.adtVal 0 (.tuple [v]), m)
       | 0, .tuple [] => .ok (.adtVal 1 (.tuple [.adtVal 0 (.tuple [])]), m)
@@ -2865,7 +2859,7 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
         if !adtResultShapeV2 ok err vs then
           .error .unsupported
         else if !tryPayloadValidV2 m err e then
-          .error (tryPayloadFaultV2 m err e)
+          .error (refFaultV2 m err e)
         else
           .ok (.adtVal 1 (.tuple [e]), m)
       | _ => .error .unsupported
@@ -3628,8 +3622,7 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
       match i, p with
       | 1, .tuple [v] =>
         if !tryPayloadValidV2 m inner v || !checkValV2 v inner then
-          .fault (payloadFaultV2 [] m inner v
-            (refsValidInMem m inner v && checkValV2 v inner))
+          .fault (refFaultV2 m inner v)
         else
           .ok v m
       | 0, .tuple [] => .panicked
@@ -3791,9 +3784,7 @@ noncomputable def execCoreContractOpWithVTablesOutcome
                 !spansPairwiseDisjoint
                   (valueAccessSpansWithVTables vtables m inner v) ||
                 !checkValV2 v inner then
-              .fault (payloadFaultV2 vtables m inner v
-                (refsValidInMemWithVTables vtables m inner v &&
-                  checkValV2 v inner))
+              .fault (refFaultV2 m inner v vtables)
             else
               .ok v m
           | 0, .tuple [] => .panicked

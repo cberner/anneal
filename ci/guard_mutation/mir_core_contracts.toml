@@ -248,13 +248,13 @@ description = "payload-enum `Option::branch` maps `Some(v)` to `Continue(v)`"
 anchor = '''
       | 1, .tuple [v] =>
         if !tryPayloadValidV2 m inner v then
-          .error (tryPayloadFaultV2 m inner v)
+          .error (refFaultV2 m inner v)
         else
           .ok (.adtVal 0 (.tuple [v]), m)'''
 replacement = '''
       | 1, .tuple [v] =>
         if !tryPayloadValidV2 m inner v then
-          .error (tryPayloadFaultV2 m inner v)
+          .error (refFaultV2 m inner v)
         else
           .ok (.adtVal 1 (.tuple [v]), m)'''
 fixture_module = "CoreContractsRefutations"
@@ -2052,11 +2052,11 @@ description = "optionUnwrap on .adtEnum validates reference and owned-span paylo
 anchor = """
       | 1, .tuple [v] =>
         if !tryPayloadValidV2 m inner v || !checkValV2 v inner then
-          .fault (payloadFaultV2 [] m inner v"""
+          .fault (refFaultV2 m inner v)"""
 replacement = """
       | 1, .tuple [v] =>
         if false || !checkValV2 v inner then
-          .fault (payloadFaultV2 [] m inner v"""
+          .fault (refFaultV2 m inner v)"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_adt_option_complete"
 sanity_module = "CoreContractsSanity"
@@ -2070,11 +2070,11 @@ description = "optionUnwrap on .adtEnum validates payload value invariants via c
 anchor = """
       | 1, .tuple [v] =>
         if !tryPayloadValidV2 m inner v || !checkValV2 v inner then
-          .fault (payloadFaultV2 [] m inner v"""
+          .fault (refFaultV2 m inner v)"""
 replacement = """
       | 1, .tuple [v] =>
         if !tryPayloadValidV2 m inner v || false then
-          .fault (payloadFaultV2 [] m inner v"""
+          .fault (refFaultV2 m inner v)"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_adt_option_complete"
 sanity_module = "CoreContractsSanity"
@@ -2954,8 +2954,8 @@ guard_id = "ordered_cursor_owned_error"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
 description = "An owned error must have valid backing storage."
-anchor = "          if !tryPayloadValidV2 m err x then .error (tryPayloadFaultV2 m err x)"
-replacement = "          if false then .error (tryPayloadFaultV2 m err x)"
+anchor = "          if !tryPayloadValidV2 m err x then .error (refFaultV2 m err x)"
+replacement = "          if false then .error (refFaultV2 m err x)"
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_cursor_owned_error"
 sanity_module = "CoreContractsSanity"

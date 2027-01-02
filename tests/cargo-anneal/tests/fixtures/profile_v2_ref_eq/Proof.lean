@@ -1917,7 +1917,9 @@ private theorem outerRefValid_of {m : MemoryState} {p : PtrVal} {aid : AllocId}
   rw [hFind]; dsimp only
   rw [ite_bool_false]; rotate_left; exact hOk
   rw [hSlice, decodeValV2_ptrBytes_refDigest pIn hW]
-  exact hIn
+  dsimp only [Mutability.beq]
+  rw [hIn]
+  rfl
 
 /-- Load the `&Digest` back out of its slot. -/
 private theorem loadOuter_of {m : MemoryState} {aid : AllocId} {off : Nat}

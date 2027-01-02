@@ -1054,7 +1054,7 @@ noncomputable def evalCallWithV2 (admitCallee : Program → Body → Bool)
                           valueAccessSpansList mem1 paramTys argVals
                          else
                           valueAccessSpansListWithVTables p.vtables mem1 paramTys argVals) then
-                    .fault (argsFaultV2 p.vtables mem1 paramTys argVals)
+                    .fault (valuesFaultV2 p.vtables mem1 paramTys argVals)
                   else
                     let calleeFrame : FrameState := {
                       defId := callee
@@ -1241,7 +1241,7 @@ noncomputable def evalCallIndirectV2 (p : Program) (body : Body)
                                       valueAccessSpansList mem1 paramTys argVals
                                      else
                                       valueAccessSpansListWithVTables p.vtables mem1 paramTys argVals) then
-                                .fault (argsFaultV2 p.vtables mem1 paramTys argVals)
+                                .fault (valuesFaultV2 p.vtables mem1 paramTys argVals)
                               else
                                 let calleeFrame : FrameState := {
                                   defId := callee
@@ -1332,7 +1332,7 @@ noncomputable def evalVtableCallV2 (p : Program) (body : Body) (frame : FrameSta
                   if !refsValidInMemListWithVTables p.vtables mem1 allArgTys allArgVals ||
                       !spansPairwiseDisjoint
                         (valueAccessSpansListWithVTables p.vtables mem1 allArgTys allArgVals) then
-                    .fault (argsFaultV2 p.vtables mem1 allArgTys allArgVals)
+                    .fault (valuesFaultV2 p.vtables mem1 allArgTys allArgVals)
                   else
                     match getElem? p.vtables vtId with
                     | none => .fault .undefined
@@ -1381,7 +1381,7 @@ noncomputable def evalVtableCallV2 (p : Program) (body : Body) (frame : FrameSta
                                             valueAccessSpansList mem1 calleeParamTys calleeArgVals
                                            else
                                             valueAccessSpansListWithVTables p.vtables mem1 calleeParamTys calleeArgVals) then
-                                      .fault (argsFaultV2 p.vtables mem1 calleeParamTys
+                                      .fault (valuesFaultV2 p.vtables mem1 calleeParamTys
                                         calleeArgVals)
                                     else
                                       let calleeFrame : FrameState := {
@@ -1442,7 +1442,7 @@ noncomputable def enterCalleeV2 (frame : FrameState)
     .fault .unsupported
   else if !refsValidInMemList mem1 paramTys argVals ||
       !spansPairwiseDisjoint (refAccessSpansList paramTys argVals) then
-    .fault (argsFaultV2 [] mem1 paramTys argVals)
+    .fault (valuesFaultV2 [] mem1 paramTys argVals)
   else
     let calleeFrame : FrameState := {
       defId := callee

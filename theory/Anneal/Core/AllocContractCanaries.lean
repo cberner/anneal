@@ -2679,7 +2679,7 @@ theorem canary_ref_self_aliasing_vec_box_rejected :
     ptrValidInMemFromV2 selfVecMem true [] (.vec u64Ty)
         ⟨some 1, 0, .isize⟩ = .error .undefined ∧
     refValidInMem twoCycleNestedVecMem .shared (.ref .mut (.vec u64Ty))
-        (.ptr ⟨some 2, 0, .isize⟩) = .error .undefined ∧
+        (.ptr ⟨some 2, 0, .isize⟩) = .error .unsupported ∧
     refValidInMem okVecMem .mut (.vec u64Ty)
         (.ptr ⟨some 1, 0, .isize⟩) = .ok () ∧
     refValidInMem okVecMem .mut (.vec u64Ty)

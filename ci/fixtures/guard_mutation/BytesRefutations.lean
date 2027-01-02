@@ -1528,10 +1528,10 @@ nested references. -/
 theorem refute_bytes_v2_ptr_valid_self_alias_nested :
     refValidInMem nestedSelfAliasVecMem .shared
         (.ref .mut (.vec (.int .i64 false))) (.ptr ⟨some 2, 0, .isize⟩) =
-      .error .undefined ∧
+      .error .unsupported ∧
     refValidInMem nestedSelfAliasBoxMem .shared
         (.ref .shared (.box (.int .i64 false))) (.ptr ⟨some 2, 0, .isize⟩) =
-      .error .undefined ∧
+      .error .unsupported ∧
     ptrValidInMemFromV2 selfAliasVecMem true [] (.vec (.int .i64 false))
         ⟨some 1, 0, .isize⟩ = .error .undefined ∧
     refValidInMem distinctAndZeroCapVecMem .shared
@@ -1566,7 +1566,7 @@ accepting distinct-allocation `& &mut Vec<u64>`. -/
 theorem refute_bytes_v2_ref_valid_nested_outer_alias :
     refValidInMem nestedTwoCycleVecMem .shared
         (.ref .mut (.vec (.int .i64 false))) (.ptr ⟨some 2, 0, .isize⟩) =
-      .error .undefined ∧
+      .error .unsupported ∧
     refValidInMem distinctAndZeroCapVecMem .shared
         (.ref .mut (.vec (.int .i64 false))) (.ptr ⟨some 4, 0, .isize⟩) =
       .ok () :=
@@ -1983,11 +1983,12 @@ theorem refute_bytes_v2_ref_valid_shared_int_ref_mut_only_shared :
   ⟨rfl, rfl⟩
 
 /-- Guard `bytes_v2_ref_valid_nested_inner_ref`: `refValidInMem` on a live
-`&&u32` whose inner `&u32` points to a dead allocation faults `.undefined`. -/
+`&&u32` whose inner `&u32` points to a dead allocation has no verdict
+(`storedRefValidV2`). -/
 theorem refute_bytes_v2_ref_valid_nested_inner_ref :
     (match refValidInMem nestedU32Mem .shared (.ref .shared (.int .i32 false))
         (.ptr ⟨some 3, 0, .isize⟩) with
-     | .error .undefined => True
+     | .error .unsupported => True
      | _ => False) ∧
     (match refValidInMem nestedU32Mem .shared (.ref .shared (.int .i32 false))
         (.ptr ⟨some 2, 0, .isize⟩) with
@@ -2012,10 +2013,11 @@ private noncomputable def nestedBoolMem : MemoryState := {
 }
 
 /-- Guard `bytes_v2_ref_valid_nested_inner`: a `&&bool` is valid only if the
-`&bool` it points at is, so one whose inner reference dangles is invalid. -/
+`&bool` it points at is, so the model has no
+verdict about one whose inner reference dangles (`storedRefValidV2`). -/
 theorem refute_bytes_v2_ref_valid_nested_inner :
     refValidInMem nestedBoolMem .shared (.ref .shared .bool)
-        (.ptr ⟨some 3, 0, .isize⟩) = .error .undefined ∧
+        (.ptr ⟨some 3, 0, .isize⟩) = .error .unsupported ∧
     refValidInMem nestedBoolMem .shared (.ref .shared .bool)
         (.ptr ⟨some 2, 0, .isize⟩) = .ok () :=
   ⟨rfl, rfl⟩
@@ -2047,12 +2049,12 @@ private noncomputable def nestedMutBoolMem : MemoryState := {
 }
 
 /-- Guard `bytes_v2_ref_valid_nested_inner_mut_alloc`: a `& &mut bool` whose
-inner reference points into shared memory is invalid, while one pointing into
+inner reference points into shared memory is refused, while one pointing into
 mutable memory is valid, and a `& &mut ()` (ZST pointee) pointing into live
 shared memory is valid (matching `refValidInMem` for `&mut ()`). -/
 theorem refute_bytes_v2_ref_valid_nested_inner_mut_alloc :
     refValidInMem nestedMutBoolMem .shared (.ref .mut .bool)
-        (.ptr ⟨some 3, 0, .isize⟩) = .error .undefined ∧
+        (.ptr ⟨some 3, 0, .isize⟩) = .error .unsupported ∧
     refValidInMem nestedMutBoolMem .shared (.ref .mut .bool)
         (.ptr ⟨some 2, 0, .isize⟩) = .ok () ∧
     refValidInMem nestedMutBoolMem .shared (.ref .mut .unit)
@@ -2064,7 +2066,7 @@ check applies to an inner `&mut bool` but not to an inner `&bool`, which may
 point into shared memory. -/
 theorem refute_bytes_v2_ref_valid_nested_inner_mut_checked :
     refValidInMem nestedMutBoolMem .shared (.ref .mut .bool)
-        (.ptr ⟨some 3, 0, .isize⟩) = .error .undefined ∧
+        (.ptr ⟨some 3, 0, .isize⟩) = .error .unsupported ∧
     refValidInMem nestedMutBoolMem .shared (.ref .shared .bool)
         (.ptr ⟨some 3, 0, .isize⟩) = .ok () :=
   ⟨rfl, rfl⟩
@@ -2084,11 +2086,11 @@ private noncomputable def nestedBoxMem : MemoryState := {
 
 /-- Guard `bytes_v2_ref_valid_nested_inner_mut_heap`: the inner `&mut Box<bool>`
 of a `& &mut Box<bool>` must own a mutable heap buffer, as `&mut Box<bool>`
-must, so one whose buffer is in shared memory is invalid, while the inner
+must, so one whose buffer is in shared memory is refused, while the inner
 `&Box<bool>` of a `&&Box<bool>` may own a shared one. -/
 theorem refute_bytes_v2_ref_valid_nested_inner_mut_heap :
     refValidInMem nestedBoxMem .shared (.ref .mut (.box .bool))
-        (.ptr ⟨some 6, 0, .isize⟩) = .error .undefined ∧
+        (.ptr ⟨some 6, 0, .isize⟩) = .error .unsupported ∧
     refValidInMem nestedBoxMem .shared (.ref .shared (.box .bool))
         (.ptr ⟨some 6, 0, .isize⟩) = .ok () ∧
     refValidInMem nestedBoxMem .mut (.box .bool) (.ptr ⟨some 5, 0, .isize⟩) =
@@ -2208,9 +2210,9 @@ theorem refute_bytes_v2_ref_valid_nested_str :
     refValidInMem nestedWideRefMem .shared (.ref .shared .str)
         (.ptr ⟨some 6, 0, .isize⟩) = .error .undefined ∧
     refValidInMem nestedWideRefMem .shared (.ref .shared .str)
-        (.ptr ⟨some 5, 0, .isize⟩) = .error .undefined ∧
+        (.ptr ⟨some 5, 0, .isize⟩) = .error .unsupported ∧
     refValidInMem nestedWideRefMem .shared (.ref .mut .str)
-        (.ptr ⟨some 4, 0, .isize⟩) = .error .undefined ∧
+        (.ptr ⟨some 4, 0, .isize⟩) = .error .unsupported ∧
     refValidInMem nestedWideRefMem .shared (.ref .mut .str)
         (.ptr ⟨some 3, 0, .isize⟩) = .ok () ∧
     refValidInMem nestedWideRefMem .shared (.ref .shared .str)
@@ -2234,9 +2236,9 @@ theorem refute_bytes_v2_ref_valid_nested_slice :
     refValidInMem nestedWideRefMem .shared (.ref .shared (.slice (.int .i8 false)))
         (.ptr ⟨some 6, 0, .isize⟩) = .error .undefined ∧
     refValidInMem nestedWideRefMem .shared (.ref .shared (.slice (.int .i8 false)))
-        (.ptr ⟨some 5, 0, .isize⟩) = .error .undefined ∧
+        (.ptr ⟨some 5, 0, .isize⟩) = .error .unsupported ∧
     refValidInMem nestedWideRefMem .shared (.ref .mut (.slice (.int .i8 false)))
-        (.ptr ⟨some 4, 0, .isize⟩) = .error .undefined ∧
+        (.ptr ⟨some 4, 0, .isize⟩) = .error .unsupported ∧
     refValidInMem nestedWideRefMem .shared (.ref .mut (.slice (.int .i8 false)))
         (.ptr ⟨some 3, 0, .isize⟩) = .ok () ∧
     refValidInMem nestedWideRefMem .shared (.ref .shared (.slice (.int .i8 false)))
@@ -2277,7 +2279,7 @@ an element of `&&[Box<[u64]>]` cannot alias the outer reference slot. -/
 theorem refute_bytes_v2_ref_valid_nested_slice_outer_alias :
     refValidInMem nestedSliceBoxAliasMem .shared
         (.ref .shared (.slice (.box (.slice (.int .i64 false)))))
-        (.ptr ⟨some 2, 0, .isize⟩) = .error .undefined ∧
+        (.ptr ⟨some 2, 0, .isize⟩) = .error .unsupported ∧
     refValidInMem nestedSliceBoxAliasMem .shared
         (.ref .shared (.slice (.box (.slice (.int .i64 false)))))
         (.ptr ⟨some 5, 0, .isize⟩) = .ok () :=
@@ -2703,7 +2705,7 @@ private noncomputable def viewMemory (mu : Mutability) : MemoryState :=
 theorem refute_bytes_v2_ref_valid_writer_slot :
     let v := Val.ptr ⟨some 2, 0, .isize⟩
     refValidInMem (viewMemory .mut) .mut writerView v = .ok () ∧
-    refValidInMem (viewMemory .shared) .mut writerView v = .error .undefined :=
+    refValidInMem (viewMemory .shared) .mut writerView v = .error .unsupported :=
   ⟨rfl, rfl⟩
 
 -- The slice starts in allocation 1, which holds exactly one byte.
@@ -2768,7 +2770,7 @@ private noncomputable def keyMemory (n : UInt64) : MemoryState :=
 theorem refute_bytes_v2_ref_valid_key_length :
     let v := Val.ptr ⟨some 3, 0, .isize⟩
     refValidInMem (keyMemory 1) .mut keyRecord v = .ok () ∧
-    refValidInMem (keyMemory 2) .mut keyRecord v = .error .undefined :=
+    refValidInMem (keyMemory 2) .mut keyRecord v = .error .unsupported :=
   ⟨rfl, rfl⟩
 
 theorem refute_bytes_v2_ref_valid_key_overlap :
@@ -2793,7 +2795,8 @@ private noncomputable def serviceMemory (live : Bool) : MemoryState :=
 theorem refute_bytes_v2_ref_valid_service_live :
     let v := Val.ptr ⟨some 2, 0, .isize⟩
     refValidInMem (serviceMemory true) .shared queryOwner v = .ok () ∧
-    refValidInMem (serviceMemory false) .shared queryOwner v = .error .undefined :=
+    refValidInMem (serviceMemory false) .shared queryOwner v =
+      .error .unsupported :=
   ⟨rfl, rfl⟩
 
 -- Check the service loan in isolation as well. The nested holder walk
@@ -2825,13 +2828,22 @@ private noncomputable def pairMemory (a b : UInt64) : MemoryState :=
 theorem refute_bytes_v2_ref_valid_pair_key :
     let v := Val.ptr ⟨some 4, 0, .isize⟩
     refValidInMem (pairMemory 1 1) .mut (.vec storedPair) v = .ok () ∧
-    refValidInMem (pairMemory 2 1) .mut (.vec storedPair) v = .error .undefined :=
+    refValidInMem (pairMemory 2 1) .mut (.vec storedPair) v = .error .unsupported :=
   ⟨rfl, rfl⟩
 
 theorem refute_bytes_v2_ref_valid_pair_value :
     let v := Val.ptr ⟨some 4, 0, .isize⟩
     refValidInMem (pairMemory 1 1) .mut (.vec storedPair) v = .ok () ∧
-    refValidInMem (pairMemory 1 2) .mut (.vec storedPair) v = .error .undefined :=
+    refValidInMem (pairMemory 1 2) .mut (.vec storedPair) v = .error .unsupported :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `stored_ref_slice_loans`: a slice of pairs has no verdict if only a
+stored slice is too long. -/
+theorem refute_stored_ref_slice_loans :
+    let v := Val.slicePtr ⟨some 3, 0, .isize⟩ 1
+    refValidInMem (pairMemory 1 1) .shared (.slice storedPair) v = .ok () ∧
+    refValidInMem (pairMemory 1 2) .shared (.slice storedPair) v =
+      .error .unsupported :=
   ⟨rfl, rfl⟩
 
 /-- A moved builder, a shared range of pairs and a shared element

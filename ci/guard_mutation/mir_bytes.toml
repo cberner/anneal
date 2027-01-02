@@ -274,8 +274,8 @@ target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem checks the inner reference of a `&&T`"
 anchor = '''
-              ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
-                innerPt innerP'''
+              storedRefValidV2 (ptrValidInMemFromV2 m
+                (Mutability.beq innerMut .mut) [aid] innerPt innerP)'''
 replacement = "              (Except.ok () : Except FaultKind Unit)"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_inner"
@@ -317,11 +317,9 @@ target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem applies the mutable-allocation check to an inner `&mut T`"
 anchor = '''
-              ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
-                innerPt innerP'''
-replacement = '''
-              ptrValidInMemFromV2 m false [aid]
-                innerPt innerP'''
+              storedRefValidV2 (ptrValidInMemFromV2 m
+                (Mutability.beq innerMut .mut) [aid] innerPt innerP)'''
+replacement = "              storedRefValidV2 (ptrValidInMemFromV2 m false [aid] innerPt innerP)"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_inner_mut_checked"
 
@@ -445,8 +443,8 @@ target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem validates the inner slice reference of `&&[T]` and `& &mut [T]`"
 anchor = '''
-              sliceValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
-                elem innerP len'''
+              storedRefValidV2 (sliceValidInMemFromV2 m
+                (Mutability.beq innerMut .mut) [aid] elem innerP len)'''
 replacement = "              (Except.ok () : Except FaultKind Unit)"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_slice"
@@ -457,11 +455,9 @@ target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem applies inner mutability validation to `& &mut [T]`"
 anchor = '''
-              sliceValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
-                elem innerP len'''
-replacement = '''
-              sliceValidInMemFromV2 m false [aid]
-                elem innerP len'''
+              storedRefValidV2 (sliceValidInMemFromV2 m
+                (Mutability.beq innerMut .mut) [aid] elem innerP len)'''
+replacement = "              storedRefValidV2 (sliceValidInMemFromV2 m false [aid] elem innerP len)"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_slice"
 
@@ -471,11 +467,11 @@ target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem seeds sliceValidInMemFromV2 with the outer slot allocation id so heap elements cannot alias it"
 anchor = '''
-              sliceValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
-                elem innerP len'''
+              storedRefValidV2 (sliceValidInMemFromV2 m
+                (Mutability.beq innerMut .mut) [aid] elem innerP len)'''
 replacement = '''
-              sliceValidInMemFromV2 m (Mutability.beq innerMut .mut) []
-                elem innerP len'''
+              storedRefValidV2 (sliceValidInMemFromV2 m
+                (Mutability.beq innerMut .mut) [] elem innerP len)'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_slice_outer_alias"
 
@@ -1533,7 +1529,7 @@ target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem validates the inner &int behind a &&int"
 anchor = '''
             | .ok (some (.ptr innerP)) =>
-              sharedIntRefValidInMem m w s innerP'''
+              storedRefValidV2 (sharedIntRefValidInMem m w s innerP)'''
 replacement = '''
             | .ok (some (.ptr _)) =>
               .ok ()'''
@@ -1776,11 +1772,11 @@ target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem passes [aid] into ptrValidInMemFromV2 so a two-level &&T / & &mut T pointee cannot own the outer reference allocation in a 2-cycle"
 anchor = '''
-              ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
-                innerPt innerP'''
+              storedRefValidV2 (ptrValidInMemFromV2 m
+                (Mutability.beq innerMut .mut) [aid] innerPt innerP)'''
 replacement = '''
-              ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) []
-                innerPt innerP'''
+              storedRefValidV2 (ptrValidInMemFromV2 m
+                (Mutability.beq innerMut .mut) [] innerPt innerP)'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_outer_alias"
 needs_wf_helper = false

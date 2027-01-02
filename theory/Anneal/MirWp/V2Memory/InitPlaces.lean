@@ -648,6 +648,20 @@ private theorem readByteKeyEnumV2_allocations_eq {m1 m2 : MemoryState}
           | _ => rfl
         | _ => rfl
 
+private theorem keyEnumFaultV2_allocations_eq {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (pt : MirTy) (p : PtrVal) :
+    keyEnumFaultV2 m1 pt p = keyEnumFaultV2 m2 pt p := by
+  unfold keyEnumFaultV2
+  cases p.allocId with
+  | none => rfl
+  | some aid =>
+    have slot : loadNonemptySlotV2 m1 pt ⟨aid, p.offsetBytes.toNat⟩ =
+        loadNonemptySlotV2 m2 pt ⟨aid, p.offsetBytes.toNat⟩ := by
+      unfold loadNonemptySlotV2 readBytes
+      rw [hEq]
+    dsimp only
+    rw [slot]
+
 private theorem cursorOptionValidV2_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (pt : MirTy) (p : PtrVal) :
     cursorOptionValidV2 m1 pt p = cursorOptionValidV2 m2 pt p := by
@@ -674,7 +688,9 @@ private theorem cursorOptionValidV2_allocations_eq {m1 m2 : MemoryState}
           dsimp only
           cases cursorOptionTargetV2 pt with
           | none => rfl
-          | some t => exact ptrValidInMemFromV2_allocations_eq hEq false [aid] t q
+          | some t =>
+            exact congrArg storedRefValidV2
+              (ptrValidInMemFromV2_allocations_eq hEq false [aid] t q)
 
 private theorem refPtrBody_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (reqMut : Mutability) (pt : MirTy)
@@ -683,7 +699,9 @@ private theorem refPtrBody_allocations_eq {m1 m2 : MemoryState}
       refHolderValidV2 m2 reqMut pt p) :
     refPtrBody m1 reqMut pt p = refPtrBody m2 reqMut pt p := by
   unfold refPtrBody
-  rw [cursorOptionValidV2_allocations_eq hEq, readByteKeyEnumV2_allocations_eq hEq, hEq, hHolder]
+  rw [cursorOptionValidV2_allocations_eq hEq,
+    readByteKeyEnumV2_allocations_eq hEq, keyEnumFaultV2_allocations_eq hEq,
+    hEq, hHolder]
   cases layoutOfTyV2 pt with
   | none => rfl
   | some lay =>

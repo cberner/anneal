@@ -397,12 +397,12 @@ fn shared_transactions_keep_the_four_live_loans() {
                 continue;
             }
             check(access, allocations.clone()).unwrap();
-            // Omitting the root, allocator, queue, tracker or backing
-            // storage invalidates even an unused lease.
+            // Without the root, allocator, queue, tracker or backing storage,
+            // the model does not follow even an unused lease.
             for id in 1..=6 {
                 let mut incomplete = allocations.clone();
                 incomplete.retain(|a| a.alloc_id != id);
-                assert_eq!(check(access, incomplete).unwrap_err().kind, FaultKind::Undefined);
+                assert_eq!(check(access, incomplete).unwrap_err().kind, FaultKind::Unsupported);
             }
         }
     });

@@ -2522,6 +2522,19 @@ noncomputable def readByteKeyEnumV2 (m : MemoryState) (ty : MirTy) (p : PtrVal) 
         | .ok () => .ok (.adtVal 1 (.tuple [vec]))
       | .ok _ => .error .undefined
 
+/-- The fault of a check of the shared reference `p` to a key enum of type `ty`
+for which `readByteKeyEnumV2` has no key. If `p` is valid as a place, there is
+no verdict, as for any other place that holds references (`storedRefValidV2`).
+-/
+noncomputable def keyEnumFaultV2 (m : MemoryState) (ty : MirTy) (p : PtrVal) :
+    FaultKind :=
+  match p.allocId with
+  | none => .undefined
+  | some aid =>
+    match loadNonemptySlotV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
+    | .error k => k
+    | .ok _ => .unsupported
+
 /-- The allocation that the thin reference `p` to a place of type `ty` points
 into and the value it holds, when `p` is valid as a place: a live, in-bounds,
 aligned slot, in a mutable allocation when `isMut`. `ty` holds a reference
@@ -2599,6 +2612,19 @@ mutual
     | i + 1, _ :: ts => refDataValidNthV2 m vis v i ts
 end
 
+/-- The answer about a reference to a valid place that holds references, when
+`stored` is the one about those. If they are not valid, the answer is
+`.unsupported`. The Reference says that a reference must point to a valid value,
+but also that this "remains a subject of some debate" (quoted at
+`refValidInMem`), and Miri does not ask for it: a step may copy or pass on a
+reference to a place that holds a dangling one. So a proof may not rely on such
+a step, and none shows that it is undefined. -/
+noncomputable def storedRefValidV2 (stored : Except FaultKind Unit) :
+    Except FaultKind Unit :=
+  match stored with
+  | .error _ => .error .unsupported
+  | .ok () => .ok ()
+
 /-- Validity of the thin reference `p` to `pointee` when the place holds
 references itself (`isRefHolderTyV2`) or a slice iterator (`isIteratorTyV2`):
 `p` is valid as a place, and so is every reference stored there, at its own
@@ -2608,10 +2634,7 @@ valid at their respective type" (quoted at `refValidInMem` and
 `refsValidInMem`).
 
 A reference that is not valid as a place is undefined behavior. If only what
-the place holds is not valid, the answer is `.unsupported`. The Reference says
-that this requirement "remains a subject of some debate", and Miri does not make
-it: a step may copy or pass on a reference to a place that holds a dangling one.
-So a proof may not rely on such a step, and none shows that it is undefined. -/
+the place holds is not valid, there is no verdict (`storedRefValidV2`). -/
 noncomputable def refHolderValidV2 (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (p : PtrVal) : Except FaultKind Unit :=
   if !(isRefHolderTyV2 pointee || isIteratorTyV2 pointee) then
@@ -2619,10 +2642,8 @@ noncomputable def refHolderValidV2 (m : MemoryState) (reqMut : Mutability)
   else
     match loadRefHolderV2 m (Mutability.beq reqMut .mut) pointee p with
     | .error k => .error k
-    | .ok (aid, v) =>
-      match refDataValidV2 m [aid] pointee v with
-      | .error _ => .error .unsupported
-      | .ok () => .ok ()
+    | .ok (aid, v) => storedRefValidV2 (refDataValidV2 m [aid] pointee v)
+
 /-- Each active slice is a separate shared loan, even when key and
 value use overlapping regions of the same allocation. -/
 noncomputable def addSliceLoanV2 (m : MemoryState) (p : PtrVal) (n : UInt64)
@@ -3069,7 +3090,7 @@ noncomputable def sharedBufferValidV2 (m : MemoryState) (req : Mutability)
         | .error k => .error k
         | .ok vs =>
           match vs.foldr (addElementLoansV2 m elem) (.ok []) with
-          | .error k => .error k
+          | .error _ => .error .unsupported
           | .ok _ =>
             match recAllValsV2 (fun vis v =>
                 recOwnedValidAtV2 m false (m.allocations.length + 2) vis elem v)
@@ -3097,11 +3118,11 @@ noncomputable def cursorOptionValidV2 (m : MemoryState) (ty : MirTy)
     | .error k => .error k
     | .ok v =>
       match cursorOptPtrV2 v with
-      | .error k => .error k
+      | .error _ => .error .unsupported
       | .ok none => .ok ()
       | .ok (some q) =>
         match cursorOptionTargetV2 ty with
-        | some t => ptrValidInMemFromV2 m false [aid] t q
+        | some t => storedRefValidV2 (ptrValidInMemFromV2 m false [aid] t q)
         | none => .error .unsupported
 
 /-- Validate Rust language validity invariants for a `&T`, `&mut T`, `&[T]`,
@@ -3137,7 +3158,8 @@ zero-byte slice span at a non-null aligned address, such as
 `NonNull::dangling()`.
 A pointer with provenance into a dead or out-of-bounds allocation is rejected
 even for zero bytes, which Rust accepts. So the fault is `.unsupported` then
-(`spanFaultV2`).
+(`spanFaultV2`). It is `.unsupported`, too, if only a reference stored in a
+valid place is not valid itself (`storedRefValidV2`).
 The following approximation is intentional and conservative (`.undefined`
 where Rust may be defined):
 - The debated "point to a valid value" requirement is enforced. Because
@@ -3271,10 +3293,8 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             match decodeValV2 profileV2TargetEndian
                 (.ref .shared (.int w s)) sliceBytes with
             | .ok (some (.ptr innerP)) =>
-              sharedIntRefValidInMem m w s innerP
-            | .ok (some _) => .error .unsupported
-            | .ok none => .error .undefined
-            | .error k => .error k
+              storedRefValidV2 (sharedIntRefValidInMem m w s innerP)
+            | _ => .error .unsupported
   -- An intra-body `&&str` or `& &mut str`: the outer shared thin reference
   -- points at a live, aligned, two-word slot holding a wide `str` reference
   -- that is valid at its own mutability (`sliceFromRawPartsCheck`).
@@ -3298,10 +3318,8 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             | .ok (some (.slicePtr innerP len)) =>
               match sliceFromRawPartsCheck m (Mutability.beq innerMut .mut) 1 0 innerP len with
               | .ok _ => .ok ()
-              | .error k => .error k
-            | .ok (some _) => .error .unsupported
-            | .ok none => .error .undefined
-            | .error k => .error k
+              | .error _ => .error .unsupported
+            | _ => .error .unsupported
   -- For `&&[T]` or `& &mut [T]`, the outer shared thin reference
   -- points at a live, aligned, two-word slot holding a wide slice reference
   -- that is valid at its own mutability (`sliceValidInMemFromV2`).
@@ -3324,11 +3342,9 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             match decodeValV2 profileV2TargetEndian (.ref innerMut (.slice elem))
                 sliceBytes with
             | .ok (some (.slicePtr innerP len)) =>
-              sliceValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
-                elem innerP len
-            | .ok (some _) => .error .unsupported
-            | .ok none => .error .undefined
-            | .error k => .error k
+              storedRefValidV2 (sliceValidInMemFromV2 m
+                (Mutability.beq innerMut .mut) [aid] elem innerP len)
+            | _ => .error .unsupported
   -- An intra-body `&&T` or `& &mut T` (`isNestedRefInnerPointeeV2`): the
   -- outer reference must point at a live, aligned, pointer-sized slot holding
   -- a reference to `innerPt` that is valid at its own mutability.
@@ -3352,11 +3368,9 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             match decodeValV2 profileV2TargetEndian (.ref innerMut innerPt)
                 sliceBytes with
             | .ok (some (.ptr innerP)) =>
-              ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
-                innerPt innerP
-            | .ok (some _) => .error .unsupported
-            | .ok none => .error .undefined
-            | .error k => .error k
+              storedRefValidV2 (ptrValidInMemFromV2 m
+                (Mutability.beq innerMut .mut) [aid] innerPt innerP)
+            | _ => .error .unsupported
   | _, .ptr p =>
     if isCursorOption pointee then
       if Mutability.beq reqMut .mut then .error .unsupported
@@ -3364,7 +3378,7 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
     else if isKeyEnumReceiverV2 pointee then
       if Mutability.beq reqMut .mut then .error .unsupported
       else match readByteKeyEnumV2 m pointee p with
-        | .error k => .error k
+        | .error _ => .error (keyEnumFaultV2 m pointee p)
         | .ok _ => .ok ()
     else if unsupportedSizedRefV2 pointee then
       refHolderValidV2 m reqMut pointee p
@@ -3411,10 +3425,10 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
                     | some (mu, q, n) =>
                       match sliceFromRawPartsCheck m (Mutability.beq mu .mut)
                           1 0 q n with
-                      | .error k => .error k
+                      | .error _ => .error .unsupported
                       | .ok _ => .ok ()
                   else match keyBufferLoansV2 m pointee decVal with
-                    | .error k => .error k
+                    | .error _ => .error .unsupported
                     | .ok _ =>
                       recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid]
                         pointee decVal
@@ -3724,13 +3738,6 @@ mutual
     | v :: vs => refsValidInMem m elem v && refsValidInMemArray m elem vs
 
 end
-
-/-- Return `true` when `refsValidInMem` follows the references stored behind a
-reference in a value of type `ty` (`refHolderValidV2`). An `&&T` with a flat `T`
-is not such a type: `refValidInMem` has its own arms for it, in which a stored
-reference that is not valid is undefined behavior. -/
-noncomputable def tyFollowsStoredRefsV2 (ty : MirTy) : Bool :=
-  tyHasRefToHolderV2 ty && tyNeedsRefHolderV2 ty
 
 mutual
   /-- Extract provenance-backed `(isMut, allocId, offset, byteSize)` access
@@ -4298,12 +4305,12 @@ noncomputable def hasStaleEmptyRefV2 (vtables : List VTableDesc)
 
 /-- The fault of a step whose values of the types `tys` are not all valid
 (`refsValidInMem`) or overlap, as far as the types tell. It is undefined
-behavior, unless the check of one of the types follows stored references
-(`tyFollowsStoredRefsV2`). Then the reason may be a stored reference that no
-step has used, and the step is unsupported. No function returns such a type
-(`bodyReturnsNestedRefV2`), so a return always has the first fault. -/
+behavior, unless one of the types leads to a place that holds references
+(`tyLeadsToRefsV2`). Then the reason may be a stored reference that no step has
+used, and the step is unsupported: a program may pass on a reference to a place
+that holds a dangling one. -/
 noncomputable def refsFaultV2 (tys : List MirTy) : FaultKind :=
-  if tys.any tyFollowsStoredRefsV2 then .unsupported else .undefined
+  if tys.any tyLeadsToRefsV2 then .unsupported else .undefined
 
 /-- The fault of a step that finds the values `vs : tys` not all valid or
 overlapping. It is that of `refsFaultV2`, and unsupported also if Rust accepts a
@@ -4313,37 +4320,21 @@ noncomputable def valuesFaultV2 (vtables : List VTableDesc) (m : MemoryState)
   if hasStaleEmptyRefV2 vtables m m.allocations tys vs then .unsupported
   else refsFaultV2 tys
 
-/-- The fault of a call whose arguments `vs`, for parameters of the types `tys`,
-are not all valid or overlap. It is that of `refsFaultV2`, and unsupported also
-in two more cases. First, a parameter is an `&&T` with a flat `T`: a caller may
-pass on a reference to a place that holds a dangling reference. An `&&[u8]` as
-the only parameter, which the concurrent model has too
-(`bodyHasNestedRefSignatureV2`), has the fault of a borrow. Second, an argument
-has a reference to zero bytes that Rust accepts (`hasStaleEmptyRefV2`). -/
-noncomputable def argsFaultV2 (vtables : List VTableDesc) (m : MemoryState)
-    (tys : List MirTy) (vs : List Val) : FaultKind :=
-  if hasStaleEmptyRefV2 vtables m m.allocations tys vs then .unsupported
-  else
-    match tys with
-    | [.ref .shared (.ref .shared (.slice (.int .i8 false)))] => .undefined
-    | _ => if tys.any tyHasRefToHolderV2 then .unsupported else .undefined
-
 /-- The fault of a step that finds the value `v` of type `ty` not valid
-(`refsValidInMem`). The type decides it (`refsFaultV2`), without a look at `v`
-or `m`, except for some references. If the check follows stored
-references, `refValidInMem` tells whether the reference itself is the reason.
+(`refsValidInMem`) or overlapping itself. The type decides it (`refsFaultV2`),
+without a look at `v` or `m`, except for some references. If the place of a
+reference holds other references, `refValidInMem` tells whether the reference
+itself is the reason.
 For a type that only Tree Borrows has (`isSupportedTbLocalTy`), there may be no
 check for the place that the reference points to. Then the model knows nothing
 about the reference, and the step is unsupported. It is unsupported, too, if `v`
-has a reference to zero bytes that Rust accepts (`hasStaleEmptyRefV2`).
-`payloadFaultV2` is for a step that also asks whether the value overlaps
-itself. -/
+has a reference to zero bytes that Rust accepts (`hasStaleEmptyRefV2`). -/
 noncomputable def refFaultV2 (m : MemoryState) (ty : MirTy) (v : Val)
     (vtables : List VTableDesc := []) : FaultKind :=
   if hasStaleEmptyRefV2 vtables m m.allocations [ty] [v] then .unsupported else
   match ty with
   | .ref reqMut pt =>
-    if isSupportedV2LocalTy ty && !tyFollowsStoredRefsV2 ty then
+    if isSupportedV2LocalTy ty && !tyLeadsToRefsV2 ty then
       .undefined
     else
       match refValidInMem m reqMut pt v with
@@ -4505,15 +4496,13 @@ mutual
   `behind` says whether `ty` itself is stored there. A byte key
   (`isBorrowedKey`) stays as it is, because every model follows it.
 
-  `payloadFaultV2` asks with it whether an overlap depends on a stored
-  reference. The checks of Tree Borrows use it for the types of arguments and
-  results. That model retags only the outer reference, like Miri, and judges an
-  access through a stored reference when it happens. So its checks do not ask
-  that the place which a stored reference leads to overlaps nothing else. A
-  state with such an overlap must stay among the entry states of a claim: a
-  write through a `&mut` behind a shared reference is undefined in some of them.
-  In the others, it only breaks a rule of the machine for the uses of a pointer
-  (`tbReadOnlyKept`). -/
+  The checks of Tree Borrows use it for the types of arguments and results. That
+  model retags only the outer reference, like Miri, and judges an access through
+  a stored reference when it happens. So its checks do not ask that the place
+  which a stored reference leads to overlaps nothing else. A state with such an
+  overlap must stay among the entry states of a claim: a write through a `&mut`
+  behind a shared reference is undefined in some of them. In the others, it only
+  breaks a rule of the machine for the uses of a pointer (`tbReadOnlyKept`). -/
   noncomputable def storedRefsAsRawV2 (behind : Bool) (ty : MirTy) : MirTy :=
     match ty with
     | .ref m t =>
@@ -4535,24 +4524,6 @@ mutual
     | [] => []
     | t :: ts => storedRefsAsRawV2 behind t :: storedRefsAsRawListV2 behind ts
 end
-
-/-- The fault of a step that finds the value `v` of type `ty` not valid or
-overlapping itself. `valid` is the answer of the step to the first question: the
-caller must pass the result of its own check of `v`, not one of an earlier step.
-
-If the value is valid, and its parts are disjoint as long as stored references
-do not count (`storedRefsAsRawV2`), then the memory of a stored reference
-overlaps. No step has used that reference, so the step is unsupported, as for
-the arguments of a call (`argsFaultV2`). For any other reason, and for a type
-without stored references (`tyHasRefToHolderV2`) whatever the value is, the
-fault is that of a value that is not valid (`refFaultV2`). -/
-noncomputable def payloadFaultV2 (vtables : List VTableDesc) (m : MemoryState)
-    (ty : MirTy) (v : Val) (valid : Bool) : FaultKind :=
-  if tyHasRefToHolderV2 ty && valid && spansPairwiseDisjoint
-      (valueAccessSpansWithVTables vtables m (storedRefsAsRawV2 false ty) v) then
-    .unsupported
-  else
-    refFaultV2 m ty v vtables
 
 /-- `rest`, and if an argument `vs : tys` leads to a slice iterator behind a
 reference, also that the slices in it are valid and overlap nothing else that

@@ -31,7 +31,7 @@ pub(crate) use self::{
         entry_args_disjoint, entry_ownership_ok, free_buffer, owned_buffer_valid, owned_valid,
         read_elems, values_disjoint,
     },
-    ref_holders::{Held, args_fault, leaves_caller_safe, values_fault},
+    ref_holders::{Held, leaves_caller_safe, values_fault},
 };
 use self::{heap::buffer_span, ref_holders::iterator_slices_valid};
 use crate::{
@@ -40,11 +40,12 @@ use crate::{
     value::{
         AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, UbClass, Val, check_val,
         enum_admitted, find_discr_variant, has_heap_handle_v2, has_interior_mutability_v2,
-        is_byte_cow, is_dyn_concrete_ty_v2, is_iterator_receiver_v2, is_iterator_ty_v2,
-        is_key_enum_receiver, is_owned_data_ty_v2, is_ref_enum_ty_v2, is_ref_holder_ty_v2,
-        is_sized_no_ref_v2, is_slice_iterator_state, is_supported_nested_ref_v2,
-        is_supported_pointee_v2, is_supported_v2_local_ty, is_unicode_scalar, is_uninhabited_v2,
-        is_zst_enum_ty, simd_elem, tag_bits_to_discr_bits, unfold_rec,
+        has_ref_leaf_v2, is_byte_cow, is_dyn_concrete_ty_v2, is_iterator_receiver_v2,
+        is_iterator_ty_v2, is_key_enum_receiver, is_owned_data_ty_v2, is_ref_enum_ty_v2,
+        is_ref_holder_ty_v2, is_sized_no_ref_v2, is_slice_iterator_state,
+        is_supported_nested_ref_v2, is_supported_pointee_v2, is_supported_v2_local_ty,
+        is_unicode_scalar, is_uninhabited_v2, is_zst_enum_ty, leads_to_refs_v2, simd_elem,
+        tag_bits_to_discr_bits, unfold_rec,
     },
 };
 
@@ -1895,6 +1896,44 @@ pub fn ref_valid_in_mem(
     pointee: &Ty,
     val: &Val,
 ) -> Result<(), FaultDetail> {
+    follow_ref(mem, endian, req_mut, pointee, val).map_err(|err| {
+        if stored_ref_is_wrong(mem, endian, pointee, val) {
+            FaultDetail::unsupported(err.reason)
+        } else {
+            err
+        }
+    })
+}
+
+/// Whether the reference `val`, which is not valid, points to a valid place for
+/// a `pointee` that holds references or service handles. Then there is no
+/// verdict about it (`storedRefValidV2`).
+fn stored_ref_is_wrong(mem: &MemoryState, endian: TargetEndian, pointee: &Ty, val: &Val) -> bool {
+    let place = RefCheck::new(mem, endian, Mutability::Shared);
+    match (pointee, val) {
+        (Ty::Slice { elem }, Val::SlicePtr { ptr, len }) if has_ref_leaf_v2(elem) => {
+            layout_of_ty(elem, true).is_some_and(|lay| {
+                slice_ref_raw_check(mem, false, lay.size, lay.align_log2, *ptr, *len).is_ok()
+            })
+        }
+        (pt, Val::Ptr(p))
+            if has_ref_leaf_v2(pt)
+                || crate::value::is_table_owner(pt)
+                || crate::value::arc_service_layout(pt).is_some() =>
+        {
+            layout_of_ty(pt, true).is_some_and(|lay| place.place_bytes(lay, *p).is_ok())
+        }
+        _ => false,
+    }
+}
+
+fn follow_ref(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    req_mut: Mutability,
+    pointee: &Ty,
+    val: &Val,
+) -> Result<(), FaultDetail> {
     let mut check = RefCheck::new(mem, endian, req_mut);
     match (pointee, val) {
         (Ty::Str, Val::SlicePtr { ptr, len }) => {
@@ -2041,8 +2080,8 @@ pub fn refs_valid_in_mem(
         .map_err(|err| values_fault(Held::one(mem, endian, ty, val), err))
 }
 
-/// Like [`refs_valid_in_mem`], but a reference whose check follows stored
-/// references, or that only Tree Borrows has, keeps the fault that
+/// Like [`refs_valid_in_mem`], but a reference to a place that holds
+/// references, or one that only Tree Borrows has, keeps the fault that
 /// [`ref_valid_in_mem`] names (`Trusted.MirSemantics.refFaultV2`).
 pub(crate) fn ref_or_refs_valid(
     mem: &MemoryState,
@@ -2053,7 +2092,7 @@ pub(crate) fn ref_or_refs_valid(
     let held = Held::one(mem, endian, ty, val);
     check_refs(mem, endian, false, ty, val).map_err(|err| match ty {
         Ty::Ref { .. }
-            if (ref_holders::follows_stored_refs(ty) || !is_supported_v2_local_ty(ty))
+            if (leads_to_refs_v2(ty) || !is_supported_v2_local_ty(ty))
                 && !held.has_stale_empty_ref(mem) =>
         {
             err
@@ -2138,7 +2177,7 @@ fn check_refs(
 /// `Trusted.MirSemantics.refsValidInMemList`. Every failure is undefined
 /// behavior, as at the entry of a program (`initStateV2`), except that a limit
 /// of the evaluator stays [`FaultKind::Unsupported`]. A step has its own fault
-/// for the values ([`values_fault`], [`args_fault`]).
+/// for the values ([`values_fault`]).
 pub fn refs_valid_in_mem_list(
     mem: &MemoryState,
     endian: TargetEndian,

@@ -1382,6 +1382,23 @@ mutual
 end
 
 mutual
+  /-- Return `true` when a value of type `ty` leads to a place that holds
+  references (`tyHasRefLeafV2`), through a reference or through the buffer of a
+  `Box` or `Vec`. Such a stored reference need not be valid for Rust to copy the
+  value, and no fault says that it has to be (`refsFaultV2`). -/
+  noncomputable def tyLeadsToRefsV2 : MirTy → Bool
+    | .ref _ t | .box t | .vec t => tyHasRefLeafV2 t
+    | .array t _ | .option t | .unsafeCell t | .recAdt _ t => tyLeadsToRefsV2 t
+    | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>
+      tyListLeadsToRefsV2 fs
+    | _ => false
+
+  noncomputable def tyListLeadsToRefsV2 : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyLeadsToRefsV2 t || tyListLeadsToRefsV2 ts
+end
+
+mutual
   /-- Return `true` when `ty` is *reference data*: every component of a value
   of type `ty` is a reference, an `Option` of one, or owned data that owns no
   heap buffer. A reference may point to a pointee that an admitted 1-level

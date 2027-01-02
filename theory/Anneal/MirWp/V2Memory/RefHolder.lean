@@ -55,6 +55,19 @@ private theorem eq_true_of_not_eq_false {b : Bool} (h : (!b) = false) :
   | true => rfl
   | false => cases h
 
+/-- A valid stored reference makes the reference to its place valid. -/
+theorem storedRefValidV2_ok {stored : Except FaultKind Unit}
+    (h : stored = .ok ()) : storedRefValidV2 stored = .ok () := by
+  rw [h]
+  rfl
+
+/-- A reference to a valid place is valid only if the stored one is. -/
+theorem storedRefValidV2_inv {stored : Except FaultKind Unit}
+    (h : storedRefValidV2 stored = .ok ()) : stored = .ok () := by
+  cases stored with
+  | error _ => cases h
+  | ok _ => rfl
+
 /-- A type of sized data without references holds no pointer. -/
 private theorem tyHasPtrOrRefLeafV2_of_sizedNoRef :
     ∀ {ty : MirTy}, isSizedNoRefV2Ty ty = true →

@@ -962,7 +962,10 @@ private theorem outerRefValid_wrap_of {m : MemoryState} {p : PtrVal}
   rw [hAid]; dsimp only; rw [hFind]; dsimp only
   rw [ite_bool_false (by rw [hLive, hBnd, hAl]; rfl)]
   rw [hSlice, decodeValV2_ptrBytes_refWrap pIn hW]
-  exact hIn
+  dsimp only
+  change storedRefValidV2 _ = _
+  rw [hIn]
+  rfl
 
 private theorem loadOuter_wrap_of {m : MemoryState} {aid : AllocId}
     {a : Allocation} {pIn : PtrVal}

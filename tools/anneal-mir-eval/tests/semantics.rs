@@ -8034,9 +8034,9 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
     assert!(ref_ref_str.has_nested_ref_v2());
 
     // 2. Direct `ref_valid_in_mem` checks mirror `BytesRefutations.lean`:
-    //    valid 16-byte slots pass; 8-byte slot, OOB inner slice, immutable
-    //    inner alloc for `& &mut [u8]` or `& &mut str` fault Undefined;
-    //    `&mut &[u8]` fails closed Unsupported.
+    //    valid 16-byte slots pass; an 8-byte slot faults Undefined; an OOB
+    //    inner slice, an immutable inner alloc for `& &mut [u8]` or
+    //    `& &mut str`, and `&mut &[u8]` fail closed Unsupported.
     let mut wide_slot_mut = vec![AllocByte::Init { byte: 0, prov: Some(1) }; 8];
     wide_slot_mut.push(AllocByte::Init { byte: 2, prov: None });
     wide_slot_mut.extend(vec![AllocByte::Init { byte: 0, prov: None }; 7]);
@@ -8135,18 +8135,18 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
         memory::ref_valid_in_mem(&mem, TargetEndian::Little, Mutability::Shared, &mut_str, &ptr(3))
             .is_ok()
     );
-    for (pt, aid) in [
-        (&shared_str, 5),
-        (&shared_str, 6),
-        (&shared_slice, 5),
-        (&shared_slice, 6),
-        (&mut_slice, 4),
-        (&mut_str, 4),
+    for (pt, aid, kind) in [
+        (&shared_str, 5, FaultKind::Unsupported),
+        (&shared_str, 6, FaultKind::Undefined),
+        (&shared_slice, 5, FaultKind::Unsupported),
+        (&shared_slice, 6, FaultKind::Undefined),
+        (&mut_slice, 4, FaultKind::Unsupported),
+        (&mut_str, 4, FaultKind::Unsupported),
     ] {
         let err =
             memory::ref_valid_in_mem(&mem, TargetEndian::Little, Mutability::Shared, pt, &ptr(aid))
                 .unwrap_err();
-        assert_eq!(err.kind, FaultKind::Undefined, "{pt:?} alloc {aid}: {err:?}");
+        assert_eq!(err.kind, kind, "{pt:?} alloc {aid}: {err:?}");
     }
     let err_mut_outer = memory::ref_valid_in_mem(
         &mem,

@@ -184,13 +184,13 @@ theorem refute_core_contracts_default_val_dst_type :
 
 /-- Guard `core_contracts_ref_int_partial_eq_second_arg`:
 `CoreCallOp.refIntPartialEq` validates and reads the second `&&int` argument,
-faulting `.undefined` when the second argument's inner `&u32` is dead. -/
+faulting `.unsupported` when the second argument's inner `&u32` is dead. -/
 theorem refute_core_contracts_ref_int_partial_eq_second_arg :
     let rrU32 := MirTy.ref .shared (.ref .shared (.int .i32 false))
     (match execCoreContractOp nestedU32Mem (.refIntPartialEq .i32 false false)
         [(rrU32, .ptr ⟨some 2, 0, .isize⟩), (rrU32, .ptr ⟨some 3, 0, .isize⟩)]
         .bool with
-     | .error .undefined => True
+     | .error .unsupported => True
      | _ => False) ∧
     (match execCoreContractOp nestedU32Mem (.refIntPartialEq .i32 false false)
         [(rrU32, .ptr ⟨some 2, 0, .isize⟩), (rrU32, .ptr ⟨some 2, 0, .isize⟩)]
@@ -825,44 +825,34 @@ theorem refute_payload_refs_fault :
       (tryResTy ty ty) = .error .unsupported :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- Guards `ref_holders_unwrap_shape`, `ref_holders_unwrap_dyn_shape`,
-`ref_holders_unwrap_dyn_valid`, and `ref_holders_unwrap_dyn_spans`: the payload
-is a pair with an `&&bool`, whose stored reference leads to slot 2. If the other
-reference is a `&mut` to slot 2, there is no verdict. A payload that is wrong in
-another way has undefined behavior, as before stored references were followed: a
-third part that is no value of its type, a `&dyn` without a vtable of the
-program, or a `&mut` to the place of a `&dyn`. -/
+/-- Guard `ref_holders_unwrap_dyn_size`: unwrapping a payload that overlaps
+itself is undefined behavior, unless it leads to stored references or has a
+trait object without bytes in dead memory. -/
 theorem refute_unwrap_fault :
-    let flat : MirTy := .ref .shared (.ref .shared .bool)
+    let unique : MirTy := .ref .mut .bool
     let dyn : MirTy := .ref .shared (.dynTrait 1)
     let at_ (aid : AllocId) : Val := .ptr ⟨some aid, 0, .isize⟩
-    let obj (vtable : Nat) : Val := .dynPtr ⟨some 3, 0, .isize⟩ vtable
     let bool (aid : AllocId) : Allocation :=
       { allocId := aid, alignLog2 := 0, mutability := .mut, bytes := [.init 1] }
     let mem : MemoryState := {
       allocations := [{
         allocId := 1, alignLog2 := 3, mutability := .mut
-        bytes := List.replicate 8 (.init 0 (some 2)) }, bool 2, bool 3, bool 4]
-      nextAllocId := 5 }
-    let unwrap (tys : List MirTy) (vs : List Val) : CoreCallOutcome :=
-      let ty : MirTy := .tuple (flat :: tys)
-      execCoreContractOpWithVTablesOutcome [⟨1, .bool, 1, 0, []⟩] mem
-        (.optionUnwrap ty)
-        [(tryOptTy ty, .adtVal 1 (.tuple [.tuple (at_ 1 :: vs)]))] ty
-    let fault : CoreCallOutcome → Option FaultKind
+        bytes := List.replicate 8 (.init 0 (some 2)) }, bool 2, bool 3]
+      nextAllocId := 4 }
+    let fault (tys : List MirTy) (vs : List Val) : Option FaultKind :=
+      match execCoreContractOpWithVTablesOutcome [⟨1, .unit, 0, 0, []⟩] mem
+        (.optionUnwrap (.tuple tys))
+        [(tryOptTy (.tuple tys), .adtVal 1 (.tuple [.tuple vs]))] (.tuple tys) with
       | .fault k => some k
       | _ => none
-    fault (unwrap [.ref .mut .bool] [at_ 4]) = none ∧
-    fault (unwrap [.ref .mut .bool] [at_ 2]) = some .unsupported ∧
-    fault (unwrap [.ref .mut .bool, tryU8Ty] [at_ 4, .bool true]) =
-      some .undefined ∧
-    fault (unwrap [.ref .mut .bool, dyn] [at_ 4, obj 0]) = none ∧
-    fault (unwrap [.ref .mut .bool, dyn] [at_ 2, obj 0]) = some .unsupported ∧
-    fault (unwrap [.ref .mut .bool, dyn, tryU8Ty] [at_ 4, obj 0, .bool true]) =
-      some .undefined ∧
-    fault (unwrap [.ref .mut .bool, dyn] [at_ 4, obj 7]) = some .undefined ∧
-    fault (unwrap [.ref .mut .bool, dyn] [at_ 3, obj 0]) = some .undefined :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    fault [unique, unique] [at_ 2, at_ 3] = none ∧
+    fault [unique, unique] [at_ 2, at_ 2] = some .undefined ∧
+    fault [unique, .ref .shared (.ref .shared .bool)] [at_ 2, at_ 1] =
+      some .unsupported ∧
+    fault [unique, dyn] [at_ 2, .dynPtr ⟨some 3, 0, .isize⟩ 0] = none ∧
+    fault [unique, dyn] [at_ 2, .dynPtr ⟨some 9, 0, .isize⟩ 0] =
+      some .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guards `core_try_payload_refs_valid`, `core_try_payload_spans_disjoint`,
 `core_try_branch_result_{ok,err}_valid`, `core_try_branch_option{,_adt}_valid`,

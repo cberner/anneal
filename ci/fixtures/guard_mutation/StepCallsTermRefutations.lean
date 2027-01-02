@@ -1656,12 +1656,11 @@ theorem refute_step_v2_call_via_ref_eq_bool_sig :
 /-- Guard `step_v2_call_via_outer_ref_validity`: entering the forwarding
 `eq` validates each whole `&&bool` argument, so an argument whose outer
 reference is valid but whose inner `&bool` dangles (allocation 3 points at
-the missing allocation 9) faults with `.undefined` before `*a` and `*b` are
-passed on, even to a callee whose signature (one `&bool`) would not accept
-them. -/
+the missing allocation 9) has no verdict. Without this check, the fault would
+be that of the callee, which rejects `*a` as `.undefined`. -/
 theorem refute_step_v2_call_via_outer_ref_validity :
-    (match evalStepV2 progCallViaRefEqV2 (callViaRefEqS0 2 3 2) with
-     | .fault .undefined => True
+    (match evalStepV2 progCallViaRefEqV2 (callViaRefEqS0 0 3 2) with
+     | .fault .unsupported => True
      | _ => False) :=
   trivial
 

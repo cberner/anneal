@@ -263,6 +263,12 @@ fn references_in_caller_memory_pass_live() {
 }
 
 const HELD: &str = "
+    use std::{borrow::Cow, ops::Bound};
+    macro_rules! dangle {
+        ($t:ty, $gone:ident) => {
+            unsafe { core::mem::transmute::<&$t, &'static $t>(&$gone) }
+        };
+    }
     pub struct Held<'a> { pub part: &'a u32, pub at: usize }
     pub fn at(held: &Held<'_>) -> usize { held.at }
     pub fn bump(held: &mut Held<'_>) -> usize { held.at += 1; held.at }
@@ -270,25 +276,35 @@ const HELD: &str = "
     pub fn keep_shared(_: &&u32) -> usize { 1 }
 ";
 
-/// The local `held` of each function, the reference in it, what the function
-/// does with `held` once that reference dangles, and what it returns.
-const HOLDERS: [(&str, &str, &str, &str, u64); 4] = [
-    ("borrow", "Held { part: &0, at: 3 }", "held.part", "let r = &held; r.at", 3),
-    ("pass", "Held { part: &0, at: 3 }", "held.part", "at(&held)", 3),
-    ("pass_mut", "Held { part: &0, at: 3 }", "held.part", "bump(&mut held)", 4),
-    ("pass_slot", "&0", "held", "keep(&mut held)", 1),
+/// The local `held` of each function, the statement that makes the reference in
+/// it dangle, what the function does with `held` then, and what it returns.
+const HOLDERS: [(&str, &str, &str, &str, u64); 8] = [
+    ("borrow", HELD_ZERO, HELD_GONE, "let r = &held; r.at", 3),
+    ("pass", HELD_ZERO, HELD_GONE, "at(&held)", 3),
+    ("pass_mut", HELD_ZERO, HELD_GONE, "bump(&mut held)", 4),
+    ("pass_slot", "&0", "held = dangle!(u32, gone)", "keep(&mut held)", 1),
+    ("borrow_shared", "&0", "held = dangle!(u32, gone)", "let _r = &held; 1", 1),
+    ("pass_shared", "&0", "held = dangle!(u32, gone)", "keep_shared(&held)", 1),
+    (
+        "borrow_bound",
+        "Bound::<&[u8]>::Included(&[7])",
+        "held = Bound::Included(dangle!([u8; 1], bytes))",
+        "let _r = &held; 1",
+        1,
+    ),
+    (
+        "borrow_cow",
+        "Cow::<[u8]>::Borrowed(&[7])",
+        "held = Cow::Borrowed(dangle!([u8; 1], bytes))",
+        "let _r = &held; 1",
+        1,
+    ),
 ];
-
-/// The same for a shared borrow of a reference to plain data. The model calls
-/// the borrow undefined behavior. FIXME(#180): it is none.
-const SHARED_BORROWS: [(&str, &str, &str, &str, u64); 2] = [
-    ("borrow_shared", "&0", "held", "let _r = &held; 1", 1),
-    ("pass_shared", "&0", "held", "keep_shared(&held)", 1),
-];
+const HELD_ZERO: &str = "Held { part: &0, at: 3 }";
+const HELD_GONE: &str = "held.part = dangle!(u32, gone)";
 
 /// A reference to a place that holds a dangling reference has no undefined
-/// behavior in Miri, and the model has no answer (`refHolderValidV2`), except
-/// for `SHARED_BORROWS`.
+/// behavior in Miri, and the model has no answer (`storedRefValidV2`).
 #[test]
 fn dangling_references_behind_a_reference_have_no_verdict_live() {
     let env = LiveV2Env::prepare();
@@ -300,14 +316,15 @@ fn dangling_references_behind_a_reference_have_no_verdict_live() {
     let cap_dir = work_dir.join("dangling_reference_cap");
     fs::create_dir_all(&cap_dir).expect("create capture subdir");
     let mut source = HELD.to_owned();
-    for (func, init, part, end, _) in HOLDERS.into_iter().chain(SHARED_BORROWS) {
+    for (func, init, part, end, _) in HOLDERS {
         source.push_str(&format!(
             "
     pub fn {func}() -> usize {{
         let mut held = {init};
         {{
             let gone = 5;
-            {part} = unsafe {{ core::mem::transmute::<&u32, &'static u32>(&gone) }};
+            let bytes = [gone as u8];
+            {part};
         }}
         {end}
     }}
@@ -316,7 +333,7 @@ fn dangling_references_behind_a_reference_have_no_verdict_live() {
     }
     let src_path = cap_dir.join("dangling_reference_v2.rs");
     fs::write(&src_path, &source).expect("write dangling_reference_v2.rs");
-    let funcs: Vec<_> = HOLDERS.iter().chain(&SHARED_BORROWS).map(|&(func, ..)| func).collect();
+    let funcs: Vec<_> = HOLDERS.iter().map(|&(func, ..)| func).collect();
     let compiled = env.capture_and_compile_v2(&cap_dir, "dangling_reference_v2", &src_path, &funcs);
 
     let query = LeanQuery { args: vec![], caller_mem: vec![] };
@@ -324,20 +341,15 @@ fn dangling_references_behind_a_reference_have_no_verdict_live() {
         "{BATCH_LEAN_PREAMBLE}\n\
          private def isUnsupported : Option (StepResult State TerminalOut) → Bool\n\
          \x20 | some (.fault .unsupported) => true\n\
-         \x20 | _ => false\n\
-         private def isUndefined : Option (StepResult State TerminalOut) → Bool\n\
-         \x20 | some (.fault .undefined) => true\n\
          \x20 | _ => false\n"
     );
     for &func in &funcs {
         let query = render_lean_query_literal(&query);
-        let is_known_wrong = SHARED_BORROWS.iter().any(|&(name, ..)| name == func);
-        let verdict = if is_known_wrong { "isUndefined" } else { "isUnsupported" };
         lean.push_str(&format!(
             "theorem admitted_{func} :\n\
              \x20   prog_{func}.bodies.all (BodyStaticAdmittedV2 prog_{func}) = true := by\n\
              \x20 decide +kernel\n\
-             theorem case_{func} : {verdict} (runCase prog_{func} {query}) = true := by\n\
+             theorem case_{func} : isUnsupported (runCase prog_{func} {query}) = true := by\n\
              \x20 decide +kernel\n"
         ));
     }
@@ -346,7 +358,6 @@ fn dangling_references_behind_a_reference_have_no_verdict_live() {
     let value = |bits: u64| MirValue::Int { int_kind: IntKind::Usize, bits: bits.into() };
     let miri_cases: Vec<_> = HOLDERS
         .into_iter()
-        .chain(SHARED_BORROWS)
         .map(|(func, _, _, _, result)| {
             mk_miri_case(func, &src_path, func, Expectation::Pass, Some(value(result)))
         })
@@ -355,15 +366,11 @@ fn dangling_references_behind_a_reference_have_no_verdict_live() {
         .miri_session
         .run_cases(&miri_cases)
         .expect("execute live Miri batch for dangling reference probes");
-    for (func, _, _, _, result) in HOLDERS.into_iter().chain(SHARED_BORROWS) {
+    for (func, _, _, _, result) in HOLDERS {
         let miri_leg = observed_to_leg(&miri_outcomes[func]);
         assert_eq!(miri_leg, LegOutcome::Ok(canonical_mir_value(&value(result))), "{func}");
         let body_id = compiled.body_ids_by_fn[func];
         let mirror_leg = env.run_mir_eval_query(&cap_dir, &compiled.capture_json, body_id, &query);
-        if SHARED_BORROWS.iter().any(|&(name, ..)| name == func) {
-            assert!(matches!(mirror_leg, None | Some(LegOutcome::Ub(_))), "{func}: {mirror_leg:?}");
-            continue;
-        }
         let refused = matches!(mirror_leg, None | Some(LegOutcome::Unsupported(_)));
         assert!(refused, "{func}: {mirror_leg:?}");
         let lean_leg = LegOutcome::Unsupported("a reference behind a reference".to_owned());

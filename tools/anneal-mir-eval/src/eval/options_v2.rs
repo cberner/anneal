@@ -28,7 +28,7 @@ use crate::{
     value::{
         FaultDetail, PtrVal, Val, check_val, is_leaf_cursor, is_leaf_run,
         is_option_payload_supported_v2, is_path_position, is_ref_holder_ty_v2, is_sized_no_ref_v2,
-        option_field, result_fields, stored_refs_as_raw, variant_fields,
+        option_field, result_fields, variant_fields,
     },
 };
 
@@ -299,27 +299,19 @@ fn callback_branch(
 }
 
 /// Fail unless the payload that leaves an enum is valid (`tryPayloadValidV2`),
-/// with the kind of fault that `payloadFaultV2` gives.
+/// with the kind of fault that `refFaultV2` gives.
 pub(super) fn check_payload(
     mem: &MemoryState,
     endian: TargetEndian,
     ty: &Ty,
     val: &Val,
 ) -> Result<(), FaultDetail> {
-    let vals = core::slice::from_ref(val);
-    let disjoint = |ty: &Ty| values_disjoint(mem, endian, core::slice::from_ref(ty), vals);
     ref_or_refs_valid(mem, endian, ty, val)?;
-    if disjoint(ty) {
+    if values_disjoint(mem, endian, core::slice::from_ref(ty), core::slice::from_ref(val)) {
         return Ok(());
     }
     let err = FaultDetail::undefined("overlapping mutable references in an enum payload");
-    // Without the stored references there is no overlap, and no step has used
-    // the one that overlaps.
-    Err(if disjoint(&stored_refs_as_raw(ty, false)) {
-        FaultDetail::unsupported(err.reason)
-    } else {
-        values_fault(Held::one(mem, endian, ty, val), err)
-    })
+    Err(values_fault(Held::one(mem, endian, ty, val), err))
 }
 
 /// A present loan must name the payload in the original allocation. Check
@@ -762,13 +754,12 @@ mod tests {
         assert_eq!(run(Mutability::Mut, 15).err().unwrap().kind, FaultKind::Undefined);
     }
 
-    /// The rows of `refute_payload_fault`, a theorem of the Lean guards: slot 3
-    /// holds a reference to slot 1. In a pair of an `&&u8` to slot 3 and a
-    /// `&mut u8` to slot 1, only the stored reference overlaps, so there is no
-    /// verdict. Any other overlap, and a pair that is not valid, is undefined
-    /// behavior.
+    /// Slot 3 holds a reference to slot 1. A pair of an `&&u8` to slot 3 and a
+    /// `&mut u8` to slot 1 overlaps only through the stored reference, so there
+    /// is no verdict about a pair of this type (`refFaultV2`). In a pair
+    /// without stored references, an overlap is undefined behavior.
     #[test]
-    fn only_an_overlap_with_a_stored_reference_has_no_verdict() {
+    fn an_overlap_next_to_a_stored_reference_has_no_verdict() {
         let (shared, unique) = (Mutability::Shared, Mutability::Mut);
         let flat = reference(shared, Ty::Int(IntTy::U8));
         let nested = reference(shared, flat.clone());
@@ -795,14 +786,8 @@ mod tests {
         };
         assert_eq!(fault(&nested, 3, 2), None);
         assert_eq!(fault(&nested, 3, 1), Some((FaultKind::Unsupported, true)));
-        assert_eq!(fault(&nested, 3, 3), Some((FaultKind::Undefined, true)));
+        assert_eq!(fault(&nested, 3, 9), Some((FaultKind::Unsupported, false)));
         assert_eq!(fault(&flat, 1, 1), Some((FaultKind::Undefined, true)));
-        assert_eq!(fault(&nested, 3, 9), Some((FaultKind::Undefined, false)));
-
-        // Such a rule changes no type without a stored reference.
-        for ty in [Ty::Bool, flat.clone(), pair(&flat)] {
-            assert_eq!(stored_refs_as_raw(&ty, false), ty);
-        }
-        assert_ne!(stored_refs_as_raw(&pair(&nested), false), pair(&nested));
+        assert_eq!(fault(&flat, 1, 9), Some((FaultKind::Undefined, false)));
     }
 }

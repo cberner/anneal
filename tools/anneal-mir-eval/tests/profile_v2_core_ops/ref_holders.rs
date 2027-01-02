@@ -225,8 +225,7 @@ fn a_mutable_reference_is_unique_with_everything_it_reaches() {
 
 /// A call passes on a reference that was valid when it was made. Then a step
 /// made the reference that is stored behind it dangle, which Miri does not
-/// mind. The model has no verdict, except that an `&&[u8]` as the only argument
-/// is as undefined as a new borrow would be.
+/// mind. The model has no verdict.
 #[test]
 fn a_call_has_no_verdict_about_a_dangling_stored_reference() {
     on_each_target(|on| {
@@ -275,14 +274,15 @@ fn a_call_has_no_verdict_about_a_dangling_stored_reference() {
             on.run(program(&[caller, callee]), &[ptr(2, 0)], &mem).0
         };
         let bytes = reference(SHARED, slice(U8));
-        assert!(matches!(call(U8, &[]), Undefined(_)));
+        assert_eq!(call(U8, &[]), Unsupported);
         assert_eq!(call(U8, &[bytes]), Unsupported);
         assert_eq!(call(USIZE, &[]), Unsupported);
     });
 }
 
 /// Range::len can take a shared reference to a mutable range reference.
-/// Both the slot and the range it points to must be initialized.
+/// The model follows that only if both the slot and the range it points to are
+/// initialized. Miri does not ask for either, so there is no verdict.
 #[test]
 fn a_forwarded_range_checks_the_slot_and_both_endpoints() {
     on_each_target(|on| {
@@ -300,9 +300,7 @@ fn a_forwarded_range_checks_the_slot_and_both_endpoints() {
         let check = |id| ref_valid_in_mem(&mem, on.endian, SHARED, &slot, &ptr(id, 0));
         assert_eq!(check(2), Ok(()));
         for id in [3, 5] {
-            let err = check(id).unwrap_err();
-            assert_eq!(err.kind, FaultKind::Undefined);
-            assert_eq!(err.ub_class, Some(UbClass::RefPointeeUninitOrInvalid));
+            assert_eq!(check(id).unwrap_err().kind, FaultKind::Unsupported);
         }
     });
 }

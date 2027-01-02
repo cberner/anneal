@@ -513,8 +513,8 @@ theorem refute_step_v2_use_retag_invalid_ref :
 
 /-- Guards `ref_holders_use_fault` and `ref_holders_use_fault_dyn`: the same of
 a `&mut &bool` is unsupported if only the inner reference is invalid. A `&dyn`
-without a vtable of the program is not valid itself, also next to an `&&bool`
-that is. -/
+to freed memory is unsupported only if its vtable says that the value has no
+size. -/
 theorem refute_use_retag_refs_fault :
     let at_ (aid : AllocId) : Val := .ptr ⟨some aid, 0, .isize⟩
     let slot (target : AllocId) : Allocation := {
@@ -524,16 +524,17 @@ theorem refute_use_retag_refs_fault :
       allocations := [slot target,
         { allocId := 3, alignLog2 := 0, mutability := .mut, bytes := [.init 1] }]
       nextAllocId := 4 }
-    let use (ty : MirTy) (v : Val) (target : AllocId) :=
+    let use (ty : MirTy) (v : Val) (target : AllocId) (size : Nat) :=
       evalRvalueV2 [ty, ty] [.immediate none, .immediate (some v)] (mem target)
         ty (.useRetag (.copy ⟨1, []⟩))
+        [{ traitId := 1, concreteTy := .array (.int .i8 false) size
+           size := size, alignLog2 := 0, methods := [] }]
     let unique : MirTy := .ref .mut (.ref .shared .bool)
-    let pair : MirTy := .tuple
-      [.ref .shared (.ref .shared .bool), .ref .shared (.dynTrait 1)]
-    (match use unique (at_ 2) 9, use unique (at_ 9) 3,
-      use pair (.tuple [at_ 2, .dynPtr ⟨some 3, 0, .isize⟩ 0]) 3 with
-     | .error .unsupported, .error .undefined, .error .undefined => True
-     | _, _, _ => False) :=
+    let object := use (.ref .shared (.dynTrait 1)) (.dynPtr ⟨some 9, 0, .isize⟩ 0) 3
+    (match use unique (at_ 2) 9 0, use unique (at_ 9) 3 0, object 0, object 1 with
+     | .error .unsupported, .error .undefined, .error .unsupported,
+         .error .undefined => True
+     | _, _, _, _ => False) :=
   trivial
 
 /-- Guard `step_box_as_ref_validity`: `&*b` for a `Box<u8>` whose pointer has

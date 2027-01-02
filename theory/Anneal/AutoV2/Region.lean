@@ -186,11 +186,11 @@ supports none of them. -/
     | none => .error .unsupported
     | some (mu', q, n) =>
       match sliceFromRawPartsCheck m (Mutability.beq mu' .mut) 1 0 q n with
-      | .error k => .error k
+      | .error _ => .error .unsupported
       | .ok _ => .ok ()
   else
     match keyBufferLoansV2 m ty v with
-    | .error k => .error k
+    | .error _ => .error .unsupported
     | .ok _ => recOwnedValidFromV2 m (Mutability.beq mu .mut) [aid] ty v
 
 /-- What `lendsMore` excludes. -/

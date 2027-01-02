@@ -83,8 +83,8 @@ theorem refute_empty_span_refs :
     esFault (dyn 1) = none :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- Guards `empty_spans_values`, `empty_spans_args`, `empty_spans_ref_fault`,
-`empty_spans_iterator`, `empty_spans_payload`, `empty_spans_return`, and
+/-- Guards `empty_spans_values`, `empty_spans_ref_fault`,
+`empty_spans_iterator`, `empty_spans_ref_fault_dyn`, `empty_spans_return`, and
 `empty_spans_return_values`: a step that finds values not valid has no verdict
 if one of them has such a reference, and neither has a return of one to zero
 bytes of a local. -/
@@ -97,19 +97,17 @@ theorem refute_empty_span_values :
     valuesFaultV2 [] esMem [.bool, esBytes] [.bool true, esSlice 2 0] =
       .unsupported ∧
     valuesFaultV2 [] esMem [esBytes] [esSlice 2 1] = .undefined ∧
-    argsFaultV2 [] esMem [esBytes] [esSlice 2 0] = .unsupported ∧
-    argsFaultV2 [] esMem [esBytes] [esSlice 2 1] = .undefined ∧
     refFaultV2 esMem esBytes (esSlice 2 0) = .unsupported ∧
     refFaultV2 esMem esBytes (esSlice 2 1) = .undefined ∧
     iteratorFaultV2 esMem iter (.tuple [esSlice 2 0]) = .unsupported ∧
     iteratorFaultV2 esMem iter (.tuple [esSlice 2 1]) = .undefined ∧
-    payloadFaultV2 (vtable 0) esMem dyn object false = .unsupported ∧
-    payloadFaultV2 (vtable 1) esMem dyn object false = .undefined ∧
+    refFaultV2 esMem dyn object (vtable 0) = .unsupported ∧
+    refFaultV2 esMem dyn object (vtable 1) = .undefined ∧
     returnFaultV2 [] ⟨[]⟩ esMem esBytes (esSlice 1 0) = .unsupported ∧
     returnFaultV2 [] ⟨[]⟩ esMem esBytes (esSlice 1 1) = .undefined ∧
     returnFaultV2 [] ⟨esMem.allocations⟩
       { esMem with allocations := [] } esBytes (esSlice 1 0) = .unsupported :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- `fn main() { callee(); }`, and a `callee` that returns a reference to its
 own `[u8; len]`. -/

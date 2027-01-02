@@ -3688,7 +3688,9 @@ mutual
   derived from the caller's own borrow of them, so the body may use them
   with the caller's full permission: caller-side aliasing of references
   behind references is assumed (`DisclosedGap.callerNestedRefAliasing`), as
-  it is for raw pointers (`DisclosedGap.callerRawPtrAliasing`). -/
+  it is for raw pointers (`DisclosedGap.callerRawPtrAliasing`). But the run may
+  not write to a place that the caller reaches through such a reference and
+  shares (`tbReadOnlyKept`). -/
   noncomputable def tbSeedEntryValMemTags (vtables : List VTableDesc)
       (roots : List (AllocId × Nat)) (m : MemoryState) (fuel : Nat)
       (val : Val) (ty : MirTy) (acc : List MemPtrTag) : List MemPtrTag :=
@@ -3806,10 +3808,11 @@ noncomputable def tbNeedsTracking (body : Body) (tmeta : TbTypeMeta)
 
 /-- Whether an argument of type `ty` can lead to a place that the caller shares
 with others and that the machine lets the run write to all the same. That is so
+for a place behind a reference in memory, whose tag permits every access, and
 for the buffer of a `Vec` or `Box` behind a shared reference: the reference does
 not restrict the pointer in it. -/
 noncomputable def tyNeedsWitnessTb (ty : MirTy) : Bool :=
-  tyReachesTb (fun ty => match ty with
+  tyStoresRefTb ty || tyReachesTb (fun ty => match ty with
     | .ref .shared pt => tyHasHeapHandleTb pt
     | _ => false) ty
 

@@ -29,18 +29,20 @@ open Anneal.MirWp Anneal.MirWp.V2Memory.Internal
 open Anneal.MiriTreeBorrows.Steps
 
 /-- What a run has done is fine for the caller if the run used each pointer of
-the caller only for what its type permits, got no vector that has cells, and
-wrote to none that the caller shares. `Runs.onlyOwn` leads to the first
-hypothesis, and `rfl` proves the others if no argument leads to a vector. If it
-cannot compute where the arguments lead, `shared_kept` proves the last one. -/
+the caller only for what its type permits, got no vector that has cells, wrote
+to nothing that the caller shares, and got no trait object. `Runs.onlyOwn` leads
+to the first hypothesis, and `rfl` proves the others if no argument leads to a
+vector or a stored reference. If it cannot compute where the arguments lead,
+`shared_kept` proves the one about writes. -/
 theorem uses_kept {vtables : List VTableDesc} {st : StateTb}
     (hpointers : tbPointersKept vtables st = true)
     (hcells : st.run.tmeta.cellVecs = false)
     (hshared : (tbPlacesBefore vtables st st.run.argTys).all
-      (tbReadOnlyKept st) = true := by rfl) :
+      (tbReadOnlyKept st) = true := by rfl)
+    (hobjects : tyListHasDynV2 st.run.argTys = false := by rfl) :
     tbUsesKept vtables st = true := by
   unfold tbUsesKept
-  rw [hpointers, hcells, hshared]
+  rw [hpointers, hcells, hobjects, hshared]
   cases st.run.mayBreakRefs <;> cases st.run.rawPtrsUsed <;> rfl
 
 /-- The caller of a run can go on if that is so (`uses_kept`), if its references
@@ -401,13 +403,13 @@ private theorem all_of_filter {ok : TbPlace → Bool} : ∀ {ps : List TbPlace},
     | true => rw [hp] at h; exact all_of_filter h
     | false => rw [hp] at h; cases h
 
-/-- A run writes to no buffer that the caller shares if no argument leads to a
-vector. -/
+/-- A run writes to nothing that the caller shares if no argument leads to a
+vector or to a stored reference. -/
 theorem shared_kept {st : StateTb} (hargs : st.run.argTys.all flat = true) :
     (tbPlacesBefore vtables st st.run.argTys).all (tbReadOnlyKept st) = true :=
-  all_of_filter (flat_args (fun _ _ howned => by
+  all_of_filter (flat_args (fun _ hstored howned => by
     unfold tbReadOnlyKept
-    rw [howned]
+    rw [hstored, howned]
     rfl) hargs)
 
 end Places

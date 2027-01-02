@@ -65,7 +65,8 @@ noncomputable def endSlots (memory : List Allocation) : List MemPtrTag :=
 /-- The end of a run that had the arguments `args : tys` and changed the memory
 from `before` to `after`. It entered a body that can break references. The root
 of each allocation has the number of the allocation as its tag, and so have the
-references and boxes to it in the arguments and in other allocations. -/
+references and boxes to it in the arguments and in other allocations. It also is
+the witness of the caller (`tbWitness`), which no write ends here. -/
 noncomputable def endState (tys : List MirTy) (args : List Val)
     (before after : List Allocation) (tmeta : TbTypeMeta := {}) : StateTb :=
   let roots := after.map (fun a => (a.allocId, a.allocId))
@@ -80,7 +81,8 @@ noncomputable def endState (tys : List MirTy) (args : List Val)
     run := {
       argTys := tys, args := args
       argTags := args.map (tbStampValFromRoots roots)
-      memTags := endSlots before, tmeta := tmeta, mayBreakRefs := true } }
+      memTags := endSlots before, tmeta := tmeta, mayBreakRefs := true
+      witnesses := roots } }
 
 /-- How a run ends. -/
 inductive RunEnd where

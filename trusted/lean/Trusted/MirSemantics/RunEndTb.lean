@@ -56,19 +56,20 @@ references with which safe code causes some, for example a `&mut u8` to a
 - The run used each pointer that the caller gave it only for the bytes that this
   is for (`tbPointersKept`). What an unsafe function may use through raw
   pointers of its caller is left to its contract.
-- The run wrote to no buffer of a `Vec` or `Box` that the caller shares with
-  others (`tbReadOnlyKept`).
+- The run wrote to no place behind a stored reference, and to no buffer of a
+  `Vec` or `Box`, that the caller shares with others (`tbReadOnlyKept`).
 
 If the run uses raw pointers, each `Vec` of the caller must also own its buffer
 alone (`tbHandlesUsable`). Every such run that may have a `Vec` with an
-`UnsafeCell` inside or around it is refused (`TbTypeMeta.cellVecs`).
+`UnsafeCell` inside or around it is refused (`TbTypeMeta.cellVecs`). So is every
+run that gets a trait object.
 
 `tbPointersKept` and `tbReadOnlyKept` concern the run itself. Another use of a
 reference is undefined behavior at once if the caller has written these bytes in
-another way since it made the reference. So is a write to a shared buffer if a
-function that has not returned yet got a reference to its elements. The machine
-does not know any of that. So these two must hold in every state (`tbUsesKept`),
-also of a run that aborts or never ends.
+another way since it made the reference. So is a write to a place that it shares
+if a function that has not returned yet got a reference to these bytes. The
+machine does not know any of that. So these two must hold in every state
+(`tbUsesKept`), also of a run that aborts or never ends.
 
 `tbCallerSafe` asks nothing of a run in which no body uses raw pointers, calls
 `from_raw_parts`, or makes a reference or function pointer with `transmute`
@@ -78,10 +79,7 @@ although it has known errors (such as rust-lang/rust#25860). It also asks
 nothing of a run with arguments that no safe caller has (`tbPlacesClash`).
 
 The end check concerns values and borrow states at the end of the run. Capture
-does not record lifetimes, so it does not reason about them (#142). Nor does it
-notice a write to a place that the caller shares, through the `&T` in a
-`&mut &T` or the `&mut T` in a `&&mut T`, because the tag of a stored reference
-permits every access (#148).
+does not record lifetimes, so it does not reason about them (#142).
 -/
 
 /-- How a caller reaches a place. -/
@@ -749,19 +747,21 @@ noncomputable def tbReadable (st : StateTb) (aid : AllocId)
         | none => false)
   | none => false
 
-/-- Whether the run wrote to no byte of the place `p` if that is the buffer of a
-`Vec` or `Box` that the caller shares. Safe code of the caller can then have
-another reference to its elements. A write ends that one, even if it does not
-change the value, and is undefined behavior if a function that has not returned
-yet got it as an argument. The machine permits the write, because the pointer in
-a `Vec` permits every access. But it also ends the reference of the caller to
-this allocation (`tbWitness`). The machine makes such a write for each byte of
-its caller that a step writes in Rust, also in a call like `mem::replace` or
-`Vec::push`. In some calls, such as `MaybeUninit::write` and `next` of a slice
-iterator, it makes two in a captured program: the reborrow of the `&mut`
-argument already counts as a write to all bytes behind it, because capture
-always leaves `TbTypeMeta.implicitWrites` at `true`. The other one is that of
-the call itself, and matters only without this.
+/-- Whether the run wrote to no byte of the place `p` if the caller shares `p`
+and reaches it through a stored reference, or as the buffer of a `Vec` or `Box`.
+Safe code of the caller can then have another shared reference to `p`. A write
+ends that one, even if it does not change the value, and is undefined behavior
+if a function that has not returned yet got it as an argument. The machine
+permits the write, because the tag of a stored reference (`tbTrackTag`) and the
+pointer in a `Vec` permit every access. But it also ends the reference of the
+caller to this allocation (`tbWitness`). The machine makes such a write for each
+byte of its caller that a step writes in Rust, also in a call like
+`mem::replace` or `Vec::push`. In some calls, such as `MaybeUninit::write` and
+`next` of a slice iterator, it makes two in a captured program: the reborrow of
+the `&mut` argument already counts as a write to all bytes behind it, because
+capture always leaves `TbTypeMeta.implicitWrites` at `true`. The other one is
+that of the call itself, and matters only without this. The machine itself
+refuses a write to the place of a shared reference that is an argument.
 
 A `Vec` without a buffer (`vecIsEmptyTb`) shares nothing. This changes no
 verdict. If the capacity is zero, a `Vec` is a valid argument only if it has no
@@ -777,9 +777,14 @@ An owner whose memory the model does not have, such as `opaqueHandle`, gives no
 place. No run writes there, because such an owner may not be next to raw
 pointers (`isClosedOwnerTb`). A byte `Arc` gives none either. That no run writes
 to its bytes rests on capture, which refuses every function that could get at
-the pointer in one (#252). -/
+the pointer in one (#252).
+
+The run may also write to `p` if all references on the way to it are mutable.
+This cannot tell a write through them from one through a shared `UnsafeCell`
+that also leads to `p`, although that one ends them (#153).
+`DisclosedGap.callerNestedRefAliasing` covers this case. -/
 noncomputable def tbReadOnlyKept (st : StateTb) (p : TbPlace) : Bool :=
-  !(p.path.owned && !p.path.empty) || p.path.unique ||
+  !(p.path.stored || p.path.owned && !p.path.empty) || p.path.unique ||
     match p.span with
     | some (aid, off, size) =>
       let readable (off size : Nat) : Bool :=
@@ -792,7 +797,7 @@ noncomputable def tbReadOnlyKept (st : StateTb) (p : TbPlace) : Bool :=
 that it is for. Each of them has a tag of its own from the start, or none of its
 uses matters (`tbNeedsTracking`). The tag shows for which bytes the run used the
 pointer and all that it made from it (`tbOnlyUsed`), but not whether it wrote to
-them (#148).
+them. `tbReadOnlyKept` looks for that.
 
 - A reference is for the place that it leads to. Safe code of the caller can
   have a mutable reference to the bytes next to that place, which every access
@@ -849,11 +854,14 @@ It asks nothing of a run without code that can break references
 `tbPlaces` cannot tell where the elements of a `Vec` have an `UnsafeCell`, nor
 that a caller can free a buffer through a shared reference to a cell with the
 `Vec`. So this refuses a run with raw pointers if its first body has a `Vec` of
-that kind. -/
+that kind. It also refuses every run that gets a trait object. The hidden type
+can have an `UnsafeCell` anywhere, so the machine permits every write behind
+one. Capture admits no trait object under Tree Borrows. -/
 noncomputable def tbUsesKept (vtables : List VTableDesc) (st : StateTb) :
     Bool :=
   !st.run.mayBreakRefs ||
     !(st.run.rawPtrsUsed && st.run.tmeta.cellVecs) &&
+      !tyListHasDynV2 st.run.argTys &&
       (tbPointersKept vtables st &&
           (tbPlacesBefore vtables st st.run.argTys).all (tbReadOnlyKept st) ||
         tbArgsClash vtables st)

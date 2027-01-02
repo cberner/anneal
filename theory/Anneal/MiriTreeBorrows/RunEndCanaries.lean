@@ -127,6 +127,15 @@ open Anneal.InitLemmas
     .assign ⟨3, [.deref, .constantIndex 1 2 false]⟩
       (.use (.constant ⟨byte, .scalar 2⟩))]
 
+/-- `|p: &mut &u8| unsafe { *(&raw const **p as *mut u8) = 7 }` -/
+@[expose] def storeShared : Bool → Body :=
+  function [.ref .mut (.ref .shared byte), .ref .shared byte,
+      .rawPtr .shared byte, .rawPtr .mut byte] [
+    .assign ⟨2, []⟩ (.use (.copy ⟨1, [.deref]⟩)),
+    .assign ⟨3, []⟩ (.addressOf .shared ⟨2, [.deref]⟩),
+    .assign ⟨4, []⟩ (.cast .ptrToPtr (.copy ⟨3, []⟩) (.rawPtr .mut byte)),
+    .assign ⟨4, [.deref]⟩ (.use (.constant ⟨byte, .scalar 7⟩))]
+
 /-- `unsafe fn(p: *mut bool) { (*(p as *mut [u8; 2]))[1] = 2 }`, or the same
 function without the first `unsafe`. -/
 @[expose] def storeBesideRaw (isUnsafe : Bool) : Body :=
@@ -202,15 +211,29 @@ private def disabled (tag : Nat) : MiriTagEntry :=
 /-- A tag from `tbTrackTag` that no access went through. -/
 private def unused (tag : Nat) : MiriTagEntry := ⟨tag, ⟨.cell, false, .write⟩⟩
 
+/-- A tag from `tbTrackTag` through which the last write went. -/
+private def used (tag : Nat) : MiriTagEntry := ⟨tag, ⟨.cell, true, .none⟩⟩
+
+/-- A tag from `tbWitness`. -/
+private def witness (tag : Nat) : MiriTagEntry :=
+  ⟨tag, ⟨.frozen, false, .read⟩⟩
+
+/-- A tag from `tbWitness` that a write has disabled. -/
+private def lost (tag : Nat) : MiriTagEntry :=
+  ⟨tag, ⟨.disabled, false, .write⟩⟩
+
 /-- A watched run of `body` from `q` before statement `n`. `others` are the
 locals after the parameter, which has the tag 3. `tags` is the number of tags
 that the statements have created, and `mem` is the memory after them. `slot` is
 the tag of the reference in allocation 1, if there is one. At the start, that is
-the tag 4 from `tbTrackPointers`. `trees` are the borrow trees of the local
-allocations with their roots. -/
+the tag 4 from `tbTrackPointers`, and the caller has the witnesses 5 and 6. If
+the statements have stored another one, they have disabled the witness 5.
+`target` are the tags of allocation 2 then, without the root. `trees` are the
+borrow trees of the local allocations with their roots. -/
 private noncomputable def before (n : Nat) (body : Body) (q : Query)
     (others : List (LocalSlot × TbTagVal)) (tags : Nat) (mem : List Allocation)
-    (slot : Option Nat) (trees : List (Nat × MiriAllocTree) := []) : StateTb :=
+    (slot : Option Nat) (trees : List (Nat × MiriAllocTree) := [])
+    (target : List MiriTagEntry := [unused 4, witness 6]) : StateTb :=
   let size := match q.callerMem.allocations with
     | [_, other] => other.bytes.length
     | _ => 0
@@ -222,13 +245,15 @@ private noncomputable def before (n : Nat) (body : Body) (q : Query)
           .immediate (some (.ptr ⟨some 1, 0, .isize⟩)) :: others.map (·.1) }
       localTags := .none :: .ptrTag (some 3) :: others.map (·.2) }]
     nextFrameId := 2
-    nextTag := (match slot with | none => 4 | some _ => 5) + tags
+    nextTag := (match slot with | none => 4 | some _ => 7) + tags
     tbState := {
       frames := [⟨1, [(1, 3)]⟩]
       allocTrees :=
         (match slot with
           | none => [treeOf 1 1 1 [active 3], treeOf 2 2 1]
-          | some _ => [treeOf 1 1 8 [active 3], treeOf 2 2 size [unused 4]]) ++
+          | some tag =>
+            let first := if Nat.beq tag 4 then witness 5 else lost 5
+            [treeOf 1 1 8 [active 3, first], treeOf 2 2 size target]) ++
         trees.map (·.2) }
     memTags := match slot with | none => [] | some tag => [⟨1, 0, tag⟩]
     allocRootTags := trees.map (fun t => (t.2.allocId, t.1)) ++ [(2, 2), (1, 1)]
@@ -239,7 +264,8 @@ private noncomputable def before (n : Nat) (body : Body) (q : Query)
       argTags := [.ptrTag (some 3)], mayBreakRefs := true
       memTags := match slot with | none => [] | some _ => [⟨1, 0, 4⟩]
       tracked := match slot with | none => [] | some _ => [(2, 4)]
-      rawPtrsUsed := true } }
+      rawPtrsUsed := true
+      witnesses := match slot with | none => [] | some _ => [(2, 6), (1, 5)] } }
 
 /-- A local without a value. -/
 private abbrev empty : LocalSlot × TbTagVal := (.immediate none, .none)
@@ -274,16 +300,16 @@ private noncomputable def localState (unwinds : Bool) : Nat → StateTb
       [(.immediate (some (.scalar ⟨.i8, false, 7⟩)), .none), empty] 0
       refCaller.callerMem.allocations (some 4)
   | 3 => before 3 (storeLocal unwinds) refCaller
-      [(.indirect ⟨3, 0⟩, .none), pointer 3 5] 1
+      [(.indirect ⟨3, 0⟩, .none), pointer 3 7] 1
       (refCaller.callerMem.allocations ++ [
         { allocId := 3, alignLog2 := 0, mutability := .mut
           bytes := [.init 7 none], live := true }])
-      (some 4) [(5, treeOf 3 5 1)]
+      (some 4) [(7, treeOf 3 7 1)]
   | 4 => before 4 (storeLocal unwinds) refCaller
-      [(.indirect ⟨3, 0⟩, .none), pointer 3 5] 2 (localEnd true) (some 6)
-      [(5, treeOf 3 5 1 [⟨6, ⟨.frozen, true, .read⟩⟩])]
-  | _ => before 5 (storeLocal unwinds) refCaller [(.dead, .none), pointer 3 5] 2
-      (localEnd false) (some 6) [(5, treeOf 3 5 1 [disabled 6])]
+      [(.indirect ⟨3, 0⟩, .none), pointer 3 7] 2 (localEnd true) (some 8)
+      [(7, treeOf 3 7 1 [⟨8, ⟨.frozen, true, .read⟩⟩])]
+  | _ => before 5 (storeLocal unwinds) refCaller [(.dead, .none), pointer 3 7] 2
+      (localEnd false) (some 8) [(7, treeOf 3 7 1 [disabled 8])]
 
 private noncomputable def boolState (unwinds : Bool) : Nat → StateTb
   | 0 => before 0 (storeTwo unwinds) boolCaller [(.dead, .none), empty] 0
@@ -299,14 +325,15 @@ private noncomputable def boolState (unwinds : Bool) : Nat → StateTb
   | _ => before 5 (storeTwo unwinds) boolCaller [(.dead, .none), pointer 1 3] 0
       (caller [.init 2 none]).callerMem.allocations none
 
-/-- `st` with a tree for allocation `aid` that has the root tag `aid` and one
-other tag. Its two bytes have the states `first` and `second` of that tag. -/
+/-- `st` with a tree for allocation `aid` that has the root tag `aid` and other
+tags. Its two bytes have the states `first` and `second` of these. -/
 private noncomputable def withPair (st : StateTb) (aid : AllocId)
-    (first second : MiriTagEntry) : StateTb :=
+    (first second : List MiriTagEntry) : StateTb :=
   { st with tbState := { st.tbState with
       allocTrees := miriReplaceAllocTree
-        ⟨aid, [⟨aid, none, [first.tag]⟩, ⟨first.tag, some aid, []⟩],
-          [⟨0, 1, [active aid, first]⟩, ⟨1, 1, [active aid, second]⟩]⟩
+        { treeOf aid aid 2 first with
+          segments := [⟨0, 1, active aid :: first⟩,
+            ⟨1, 1, active aid :: second⟩] }
         st.tbState.allocTrees } }
 
 /-- The parameter has the tag 3. Only the last statement uses it for the second
@@ -315,7 +342,7 @@ private noncomputable def besideState (unwinds : Bool) (n : Nat) : StateTb :=
   let state (others : List (LocalSlot × TbTagVal)) (byte : UInt8)
       (second : MiriTagEntry) :=
     withPair (before n (storeBeside unwinds) pairCaller others 0
-      (caller (pair byte)).callerMem.allocations none) 1 (active 3) second
+      (caller (pair byte)).callerMem.allocations none) 1 [active 3] [second]
   let unused : MiriTagEntry := ⟨3, ⟨.reservedFrz false, false, .none⟩⟩
   match n with
   | 0 => state [empty, empty] 5 unused
@@ -360,8 +387,25 @@ private noncomputable def behindState (unwinds : Bool) (n : Nat) : StateTb :=
   | 1 => state [empty, empty, pointer 2 4] 5
   | 2 => state [pointer 2 4, empty, pointer 2 4] 5
   | 3 => state [pointer 2 4, pointer 2 4, pointer 2 4] 5
-  | _ => withPair (state [pointer 2 4, pointer 2 4, pointer 2 4] 2) 2 (unused 4)
-      ⟨4, ⟨.cell, true, .none⟩⟩
+  | _ => withPair (state [pointer 2 4, pointer 2 4, pointer 2 4] 2) 2
+      [unused 4, witness 6] [used 4, lost 6]
+
+/-- The pointers have the tag 4. The last statement writes through it, which
+ends the reference that the caller has to the same byte. -/
+private noncomputable def sharedState (unwinds : Bool) (n : Nat) : StateTb :=
+  let state (others : List (LocalSlot × TbTagVal)) :=
+    before n (storeShared unwinds) refCaller others 0
+      refCaller.callerMem.allocations (some 4)
+  match n with
+  | 0 => state [empty, empty, empty]
+  | 1 => state [pointer 2 4, empty, empty]
+  | 2 => state [pointer 2 4, pointer 2 4, empty]
+  | 3 => state [pointer 2 4, pointer 2 4, pointer 2 4]
+  | _ => before 4 (storeShared unwinds) refCaller
+      [pointer 2 4, pointer 2 4, pointer 2 4] 0
+      (caller (List.replicate 8 (.init 0 (some 2)))
+        [.init 7 none]).callerMem.allocations (some 4)
+      (target := [used 4, lost 6])
 
 private theorem reaches_queries [runs : RunWatch] {p : Program} {s t : StateTb}
     (h : ReachesTbWith p { bodyMeta := [] } s t) :
@@ -1451,7 +1495,22 @@ theorem canary_run_end_write_beside_stored (unwinds aborts : Bool) :
       ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩ rfl rfl
       ⟨⟨⟨⟨trivial, rfl⟩, rfl⟩, rfl⟩, rfl⟩ rfl rfl rfl
 
-/-- Nor does it help if the run never ends after the write. No step of the
+/-- The run writes to a place that the caller shares, through the `&u8` that is
+stored behind the argument. A write through a `&u8` that is itself an argument
+is undefined behavior for the machine. -/
+theorem canary_run_end_write_shared (unwinds aborts : Bool) :
+    RefusedAtEnd (storeShared unwinds) refCaller aborts := by
+  cases unwinds with
+  | false =>
+    cases aborts <;> exact refused (sharedState false) 4 rfl rfl
+      ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩ rfl rfl
+      ⟨⟨⟨⟨trivial, rfl⟩, rfl⟩, rfl⟩, rfl⟩ rfl rfl rfl
+  | true =>
+    cases aborts <;> exact refused (sharedState true) 4 rfl rfl
+      ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩ rfl rfl
+      ⟨⟨⟨⟨trivial, rfl⟩, rfl⟩, rfl⟩, rfl⟩ rfl rfl rfl
+
+/-- Nor does it help if the run never ends after a write. No step of the
 machine is a fault then, but the claims ask what the run has done
 (`wellFormedRunsTb`). -/
 theorem canary_run_end_write_beside_loop :

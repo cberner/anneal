@@ -58,6 +58,11 @@
 -- anneal-assumes tree edits realize their ordered splits behind live handles.
 -- anneal-assumes each retired subtree page is enumerated exactly once.
 -- anneal-assumes successful multimap edits fit validated sizes and counts.
+-- anneal-assumes entry and value guards keep the loan to the selected key.
+-- anneal-assumes a rebuild reply supplies that key's native edit and new lease.
+-- anneal-assumes leaf replacement writes the new bytes at its returned offset.
+-- anneal-assumes the insert service lends exactly the new reserved span.
+-- anneal-assumes releasing the writable reservation publishes its final bytes.
 
 prelude
 import ModeSpec
@@ -76,6 +81,7 @@ import ProgressSpec
 import MultiSetSpec
 import PredicateMapSpec
 import OrderedHistorySpec
+import EntrySpec
 
 namespace Ordered
 open Spec TreeFlow
@@ -357,6 +363,7 @@ structure Calls : Prop where
   predicates : TableProgress.Predicates.Law
   predicateExamples : TableProgress.Predicates.Examples
   histories : Histories
+  entries : TableApi.Entry.Law
 
 open Trusted.MirSemantics
 noncomputable def specs : SpecsV2 :=

@@ -71,6 +71,13 @@ inductive Method where
   | groupRemoveAll | retireGroup | retireTree | groupRemove | groupInsert
   | groupReadRangePair | groupReadRange | groupReadGet | groupWriteRangePair
   | groupWriteRange | groupWriteGet
+  | tableEntry | tableGetMut | tableReserve | entryKey
+  | entryOrInsert | entryOrInsertWith | entryOrInsertWithKey | entryAndModify
+  | occupiedKey | occupiedGet | occupiedGetMut | occupiedIntoMut | occupiedInsert
+  | occupiedRemove | occupiedRemoveEntry | vacantKey | vacantIntoKey | vacantInsert
+  | occupiedGetMissing | occupiedMutMissing | occupiedIntoMissing
+  | occupiedInsertMissing | occupiedRemoveMissing | occupiedPairMissing | vacantInsertMissing
+  | entryGuardInsert | entryGuardValue | treeReserve | reservedBytes
 
 inductive Service where
   | borrow | cloneTx | deref | vecMut | branch
@@ -120,6 +127,11 @@ inductive Service where
   | leafLength | leafPosition | makeInline | makeSubtree | memberHeader
   | memberRoot | memberTree | mutNumber | pageMut | pageSize | requiredBytes
   | shortCount | sliceMut | unitBytes | wrapGroup | zeros
+  | entryLookup | entryBorrowMut | entryReserve | entryPut | entryErase
+  | entryDefault | entryDefaultAtKey | entryModify | ownedMessage
+  | canReplace | concatEntry | decodeEntry | entryLeaf | entryLeafMut | initializeBytes
+  | entryPrefix | entrySuffix | readLeafEntry | rebuildValue | replaceValue | valueOffset
+  | viewBytes
 
 inductive Site where
   | service (s : Service)
@@ -131,6 +143,7 @@ inductive Site where
   | mapBound (m : Method)
   | mapOr (m : Method)
   | callOnce (m : Method)
+  | okOrElse (m : Method)
 
 inductive Term where
   | jump (pc : Nat)

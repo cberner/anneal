@@ -66,7 +66,13 @@ def methods : List Method :=
     .groupGetInner, .groupRemoveInner, .groupInsertInner, .groupRemoveAll,
     .retireGroup, .retireTree, .groupRemove, .groupInsert, .groupReadRangePair,
     .groupReadRange, .groupReadGet, .groupWriteRangePair, .groupWriteRange,
-    .groupWriteGet]
+    .groupWriteGet, .reservedBytes, .treeReserve, .entryGuardInsert, .entryGuardValue,
+    .vacantInsert, .vacantInsertMissing, .vacantIntoKey, .vacantKey, .occupiedRemoveEntry,
+    .occupiedPairMissing, .occupiedRemove, .occupiedRemoveMissing, .occupiedInsert,
+    .occupiedInsertMissing, .occupiedIntoMut, .occupiedIntoMissing, .occupiedGetMut,
+    .occupiedMutMissing, .occupiedGet, .occupiedGetMissing, .occupiedKey, .entryAndModify,
+    .entryOrInsertWithKey, .entryOrInsertWith, .entryOrInsert, .entryKey, .tableReserve,
+    .tableGetMut, .tableEntry]
 
 def Shared (xs : List Instance) :=
   xs.map Instance.method = methods ∧

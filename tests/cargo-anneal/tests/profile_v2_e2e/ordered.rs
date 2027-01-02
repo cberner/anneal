@@ -245,7 +245,7 @@ pub(crate) fn disclose(root: &str, source: &str, notes: &mut BTreeSet<String>) -
             include(include_str!("update/UpdateCheckSpec.lean"), 64, Some(&EDITS));
             include(include_str!("cursor/ScanSpec.lean"), 13, Some(&RANGE));
             include(include_str!("relocate/RelocSpec.lean"), 22, Some(&RELOCATE));
-            include(source, 52, Some(&TABLE_READS));
+            include(source, 57, Some(&TABLE_READS));
             for &(_, path) in INSERT_RUN.calls {
                 notes.insert(format!("the insert run contract for {path}"));
             }
@@ -912,6 +912,7 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         FilterClientSpec,
         PredicateMapSpec,
         OrderedHistorySpec,
+        EntrySpec,
         RetainLoopSpec,
         RetainFinishSpec,
         ParkResolveSpec,
@@ -979,6 +980,7 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         FilterClient,
         PredicateMap,
         OrderedHistory,
+        Entry,
         RetainLoop,
         RetainFinish,
         ParkResolve,
@@ -1458,7 +1460,7 @@ const MUT_MIR: &str = "db44ddb440dc2d6eedeb82a39a76774ddd1226eb9d753d718ed06f95f
 const RELOC_INPUT: &str = "c8e6a8f794b2527f518e3cce1fe1dbdfff469f631e841605ee472d9f8263257a";
 
 const TABLE_MODULE: &str = "TableApiMir";
-const TABLE_MIR: &str = "b79f1ca1d32d5079ab5d328ca0528facbbb6fd06d644b0e5fa6cc2338783aa7d";
+const TABLE_MIR: &str = "c0aee052f0846e7ead3d218a6b44617a92a48262b1689d8272369131f4aaf292";
 const PROJECTIONS: [(&str, &str); 4] = [
     ("ScanMir", SCAN_MIR),
     ("MutMir", MUT_MIR),
@@ -1480,6 +1482,7 @@ fn projection(dir: &tempfile::TempDir, driver: &str, digest: &str) -> String {
     fs::write(build.path().join("project.rs"), include_str!("cursor/project.rs")).unwrap();
     fs::write(build.path().join("main.rs"), driver).unwrap();
     if driver == include_str!("ordered/table_mir.rs") {
+        fs::write(build.path().join("entry_mir.rs"), include_str!("ordered/entry_mir.rs")).unwrap();
         fs::write(build.path().join("progress_mir.rs"), include_str!("ordered/progress_mir.rs"))
             .unwrap();
     }
@@ -2230,7 +2233,7 @@ pub(crate) fn ordered() {
         let (table, api) = table_scan(tb);
         let methods = api["methods"].as_object().unwrap();
         assert_eq!(methods.len(), 212);
-        assert_eq!(methods.values().filter(|m| !m["projection"].is_null()).count(), 95);
+        assert_eq!(methods.values().filter(|m| !m["projection"].is_null()).count(), 116);
         assert_eq!(methods.values().filter(|m| !m["cursor_projection"].is_null()).count(), 16);
         let insert = &methods["table::Table::<'txn, K, V>::insert"]["projection"];
         assert_eq!(insert["result"], "Update.Public.Insert");

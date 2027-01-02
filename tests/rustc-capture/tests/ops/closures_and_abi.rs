@@ -1048,14 +1048,15 @@ fn unrelated_items_keep_the_id_of_a_type_with_a_closure() {
 /// Profile v2 captures concrete `FnDef` values (1-aligned ZSTs) and non-null
 /// 64-bit `FnPtr` values: parameters, returns, struct/array/tuple fields,
 /// `Option<fn(...)>` null-niche payloads (including `fn(&u8)` / `fn(*const u8)`
-/// signatures), transmutes of a `FnPtr` to another one or to its bits, and
+/// signatures), transmutes of a `FnPtr` to the same type or to its bits, and
 /// equal-typed comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), while
 /// unsupported casts (`FnPtrToPtr`, raw-ptr/fn-ptr transmutes) stay refused
 /// fail-closed.
 ///
 /// Safe code can call every function pointer that it has. So capture also
-/// refuses one that a transmute makes out of something else, and a function
-/// that could return one which it has read through a raw pointer.
+/// refuses one that a transmute makes out of something else or gives another
+/// signature, also in a constant, and a function that could return one which it
+/// has read through a raw pointer.
 #[test]
 fn profile_v2_captures_fndef_and_fnptr() {
     let source = b"
@@ -1079,7 +1080,7 @@ pub fn selected(
     let h = Holder { f, opt };
     let eq = f == g && f <= g && !(f != g && f > g);
     let _nz: NonZero<usize> = unsafe { core::mem::transmute(f) };
-    let _f2: fn(u32) -> u32 = unsafe { core::mem::transmute(f) };
+    let _f2: fn() = unsafe { core::mem::transmute(f) };
     let _opt2: Option<fn()> = unsafe { core::mem::transmute::<Option<fn()>, _>(Some(f)) };
     let _r: &fn() = unsafe { core::mem::transmute::<&fn(), _>(&h.f) };
     (eq, h)
@@ -1141,6 +1142,42 @@ pub fn selected(
             "transmute_slice_to_fnptrs",
             "pub fn selected(n: &[usize]) -> &[fn()] { unsafe { core::mem::transmute(n) } }\n",
             "it makes a function pointer",
+        ),
+        (
+            "transmute_fnptr_to_other_signature",
+            "pub fn selected(f: fn()) -> fn(u32) -> u32 { unsafe { core::mem::transmute(f) } }\n",
+            "with that signature",
+        ),
+        (
+            "transmute_unsafe_fnptr_to_safe",
+            "pub fn selected(f: unsafe fn()) -> fn() { unsafe { core::mem::transmute(f) } }\n",
+            "with that signature",
+        ),
+        (
+            "transmute_ref_to_fnptr_of_other_signature",
+            "pub fn selected(f: &fn()) -> &fn(u32) { unsafe { core::mem::transmute(f) } }\n",
+            "with that signature",
+        ),
+        (
+            "constant_of_other_signature",
+            "fn target() {}\n\
+             const F: fn(u32) = unsafe { core::mem::transmute(target as fn()) };\n\
+             pub fn selected() -> fn(u32) { F }\n",
+            "another signature",
+        ),
+        (
+            "constant_of_other_abi",
+            "fn target() {}\n\
+             const F: extern \"C\" fn() = unsafe { core::mem::transmute(target as fn()) };\n\
+             pub fn selected() -> extern \"C\" fn() { F }\n",
+            "another signature",
+        ),
+        (
+            "safe_constant_of_unsafe_fn",
+            "unsafe fn target() {}\n\
+             const F: fn() = unsafe { core::mem::transmute(target as unsafe fn()) };\n\
+             pub fn selected() -> fn() { F }\n",
+            "another signature",
         ),
         (
             "read_fnptr_through_raw_ptr",

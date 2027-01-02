@@ -540,8 +540,10 @@ fn transmutes(on: Target) {
     let function = PtrVal { alloc_id: Some(0), offset_bytes: 1, width: IntWidth::Isize };
     let pointer = |id| Ty::FnPtr { id };
     assert_eq!(transmute(&USIZE, (pointer(1), Val::Ptr(function))), Unsupported);
-    let retyped = transmute(&pointer(2), (pointer(1), Val::Ptr(function)));
-    assert_eq!(retyped, Returned(Val::Ptr(function)));
+    let same = transmute(&pointer(1), (pointer(1), Val::Ptr(function)));
+    assert_eq!(same, Returned(Val::Ptr(function)));
+    // Nor does it get another signature.
+    assert_eq!(transmute(&pointer(2), (pointer(1), Val::Ptr(function))), Unsupported);
     // Nor is a number the address of a function, not even behind a reference.
     assert_eq!(transmute(&pointer(1), (USIZE, Val::usize_val(1))), Unsupported);
     let words = (reference(SHARED, USIZE), ptr(1, 0));

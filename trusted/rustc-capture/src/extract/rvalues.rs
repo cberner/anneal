@@ -86,6 +86,42 @@ pub(super) fn operand<'tcx>(
     operand_with_fn_ptrs(tcx, typing_env, op, None)
 }
 
+/// Refuses a constant function pointer to `instance` if its type `fn_ptr` has
+/// another signature. A `const` can make one with `transmute`. rustc only checks
+/// that it has a function behind it:
+///
+/// > // If we check references recursively, also check that this points to a function.
+///
+/// This does not compare lifetimes, which Anneal leaves to the borrow checker. A
+/// pointer to an `unsafe fn` can also point to a safe function.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/validity.rs#L949-L953
+fn refuse_fn_ptr_of_other_sig<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    instance: ty::Instance<'tcx>,
+    fn_ptr: ty::Ty<'tcx>,
+) -> Result<()> {
+    let of_ptr = ty::Unnormalized::new(fn_ptr.fn_sig(tcx));
+    let of_fn = tcx.fn_sig(instance.def_id()).instantiate(tcx, instance.args);
+    let erase = |sig: ty::Unnormalized<'tcx, ty::PolyFnSig<'tcx>>| {
+        tcx.try_normalize_erasing_regions(typing_env, sig)
+            .map(|sig| tcx.instantiate_bound_regions_with_erased(sig))
+            .map_err(|_| format!("unnormalizable signature in {fn_ptr:?} or {instance:?}"))
+    };
+    let (of_ptr, of_fn) = (erase(of_ptr)?, erase(of_fn)?);
+    if of_ptr.inputs_and_output != of_fn.inputs_and_output
+        || of_ptr.abi() != of_fn.abi()
+        || of_ptr.c_variadic() != of_fn.c_variadic()
+        || of_ptr.safety().is_safe() && !of_fn.safety().is_safe()
+    {
+        return Err(format!(
+            "constant of type `{fn_ptr}` that points to a function with another signature \
+             (`{instance}`) is unsupported"
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn operand_with_fn_ptrs<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
@@ -275,6 +311,7 @@ pub(super) fn operand_with_fn_ptrs<'tcx>(
                                     instance.args,
                                     collector.instances,
                                 )?;
+                                refuse_fn_ptr_of_other_sig(tcx, typing_env, instance, raw_ty)?;
                                 let slot = collector.push_callee(callee_ref);
                                 let lit = ConstLit::FnPtr { callee: slot };
                                 ir::validate_constant(&t, &lit)?;

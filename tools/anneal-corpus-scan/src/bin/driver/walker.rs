@@ -469,11 +469,7 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
         }
         // Mirrors `refuse_made_fn_ptr` in capture.
         let erased = |t| self.tcx.erase_and_anonymize_regions(t);
-        let makes_fn_ptr = |data| {
-            !(src.is_fn_ptr() && dst.is_fn_ptr())
-                && has_fn_ptr(self.tcx, data)
-                && erased(src) != erased(dst)
-        };
+        let makes_fn_ptr = |data| has_fn_ptr(self.tcx, data) && erased(src) != erased(dst);
         if transmute_data_ty_ok(self.tcx, self.tenv, src, &mut Vec::new(), 0)
             && transmute_data_ty_ok(self.tcx, self.tenv, dst, &mut Vec::new(), 0)
         {

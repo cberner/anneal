@@ -1059,8 +1059,8 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     reference and in another way, which no safe caller has; a law that a \
     specification states with the relations of the machine itself, such as \
     WellFormedTbWith, is about runs of which none of this is checked; a claim \
-    does not cover the signature of a function pointer that a function returns \
-    or stores; \
+    does not cover the lifetimes in the signature of a function pointer that a \
+    function returns or stores; \
     a run that uses raw pointers has no claim if its first function has a Vec \
     with an UnsafeCell inside or around it, which rests on the capture \
     marking every such function; \
@@ -1102,8 +1102,10 @@ const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     to point to memory that the caller can still use after the call; \
     its lifetime is not checked, nor is that of a reference that a \
     function returns; \
+    a claim does not cover the lifetimes in the signature of a function \
+    pointer that a function returns or stores; \
     a claim does not cover the signature of a function pointer that a \
-    function returns or stores; \
+    function writes to the memory of its caller through a raw pointer; \
     raw-pointer arguments are assumed to carry provenance that \
     permits the accesses made through them, and Vec/Box heap \
     allocation is assumed never to fail (out-of-memory is not \
@@ -12579,9 +12581,16 @@ mod tests {
     }
 
     #[test]
-    fn receipts_disclose_that_function_pointers_keep_any_signature() {
+    fn profile_v2_receipt_discloses_function_pointers_written_through_raw_pointers() {
         let limit = "a claim does not cover the signature of a function pointer that a function \
-                     returns or stores";
+                     writes to the memory of its caller through a raw pointer";
+        assert!(PROFILE_V2_SEMANTICS_ASSUMPTION.contains(limit));
+    }
+
+    #[test]
+    fn receipts_disclose_that_function_pointers_can_have_other_lifetimes() {
+        let limit = "a claim does not cover the lifetimes in the signature of a function pointer \
+                     that a function returns or stores";
         for assumption in [PROFILE_V2_SEMANTICS_ASSUMPTION, PROFILE_V3_TB_SEMANTICS_ASSUMPTION] {
             assert!(assumption.contains(limit), "{assumption}");
         }

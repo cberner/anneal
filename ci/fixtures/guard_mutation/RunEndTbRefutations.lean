@@ -976,11 +976,15 @@ private def fnMemory (aid : AllocId) (real : Bool) : Allocation :=
 
 /-- Whether a run with the arguments `args : tys` may change the memory from
 `before` to `after` and return `v : ret`, as far as the promises of the types
-are concerned (`tbPromisesKept`). -/
+are concerned (`tbPromisesKept`). The program makes the function pointers `made`
+and has the conversions `conversions`, as in `TbRun`. -/
 private noncomputable def keepsPromises (tys : List MirTy) (args : List Val)
     (before after : List Allocation) (ret : MirTy := .unit) (v : Val := .unit)
-    (vtables : List VTableDesc := []) : Bool :=
-  tbPromisesKept vtables (endState tys args before after)
+    (vtables : List VTableDesc := []) (made : List (Nat × Nat) := [(1, 1)])
+    (conversions : List (Nat × Nat) := []) : Bool :=
+  let st := endState tys args before after
+  tbPromisesKept vtables { st with run := { st.run with
+      madeFnPtrs := made, unsafeFnPtrs := conversions } }
     (some (ret, v, .none)) ⟨after⟩
 
 /-- Guards `end_run_promises`, `end_run_promises_now`, and
@@ -1004,10 +1008,29 @@ theorem refute_end_run_returned_fn_ptr :
       let memory := [fnMemory 1 true, fnMemory 2 false]
       keepsPromises [endShared endByte] [endPtr 1] memory memory ty v
     returns fnTy (fnVal true) = true ∧ returns fnTy (fnVal false) = false ∧
-      returns fnTy (endPtr 1) = false ∧
+      returns fnTy (endPtr 1 1) = false ∧
       returns (endShared fnTy) (endPtr 1) = true ∧
       returns (endShared fnTy) (endPtr 2) = false :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `end_run_callable_signature`, `end_run_made_fn_ptr_type`,
+`end_run_made_fn_ptr_function`, `end_run_made_fn_ptrs`, `end_run_had_fn_ptrs`,
+`end_run_unsafe_fn_ptr_to`, and `end_run_unsafe_fn_ptr_from`: a run has
+`g: &mut fn()`, which pointed to function 1, and `h: &fn(u8)`, which points to
+function 2. It may not write the function 2 to `g`, unless the program makes a
+`fn()` to it, or converts an `fn(u8)` into an `fn()`. (In Rust, it can only
+convert an `fn()` into an `unsafe fn()`.) -/
+theorem refute_end_run_fn_ptr_signature :
+    let writes (f : UInt8) (made conversions : List (Nat × Nat)) :=
+      let memory (f : UInt8) := [endSlot 1 0 f, endSlot 2 0 2]
+      keepsPromises [endMut fnTy, endShared (.fnPtr 2)] [endPtr 1, endPtr 2]
+        (memory 1) (memory f) (made := made) (conversions := conversions)
+    writes 1 [] [] = true ∧ writes 2 [] [] = false ∧
+      writes 2 [(1, 2)] [] = true ∧ writes 2 [(2, 2)] [] = false ∧
+      writes 2 [(1, 3)] [] = false ∧ writes 2 [] [(2, 1)] = true ∧
+      writes 2 [] [(2, 3)] = false ∧ writes 2 [] [(3, 1)] = false ∧
+      writes 3 [(3, 3)] [(3, 1)] = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guards `end_run_callable_array`, `end_run_callable_field`,
 `end_run_callable_option`, `end_run_callable_variant`,

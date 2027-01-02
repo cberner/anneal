@@ -44,9 +44,9 @@ const DEFINITIONS: &str = "
     fn same(value: &mut Two) -> &mut Two { value }
 
     /// The same with `unsafe`.
-    fn forever_by_transmute(value: &mut Two) -> &'static mut Two {
-        let same: fn(&mut Two) -> &mut Two = same;
-        let longer: fn(&mut Two) -> &'static mut Two = unsafe { transmute(same) };
+    fn forever_by_transmute<'a>(value: &'a mut Two) -> &'static mut Two {
+        let same: fn(&'a mut Two) -> &'a mut Two = same;
+        let longer: fn(&'a mut Two) -> &'static mut Two = unsafe { transmute(same) };
         longer(value)
     }
 ";

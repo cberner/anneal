@@ -51,8 +51,8 @@ references with which safe code causes some, for example a `&mut u8` to a
 - No use of one reference breaks another one (`tbPlacesAgree`).
 - The run made each reference that it gave the caller from one that leads to the
   same memory (`tbPlaceHad`).
-- Every function pointer that the caller finds points to a function, and every
-  `str` is UTF-8 (`tbPromisesKept`).
+- Every function pointer that the caller finds points to a function with that
+  signature, and every `str` is UTF-8 (`tbPromisesKept`).
 - The run used each pointer that the caller gave it only for the bytes that this
   is for (`tbPointersKept`). What an unsafe function may use through raw
   pointers of its caller is left to its contract.
@@ -868,43 +868,46 @@ noncomputable def tbUsesKept (vtables : List VTableDesc) (st : StateTb) :
 
 mutual
   /-- Whether each function pointer in a value of type `ty` points to a
-  function. The machine writes one that does as an offset into the reserved
-  allocation `0`. An integer other than zero, or the address of data, is a
-  function pointer too, but nobody can call it (`transmuteMakesFnPtrV2`).
-  `unknown` is the answer for a value that this model cannot look into. -/
-  noncomputable def tbFnPtrsCallable (unknown : Bool) : MirTy → Val → Bool
-    | .fnPtr _, v =>
+  function that `has` the signature of its type. `has id f` is the answer for
+  the type `.fnPtr id` and the function at the offset `f` into the reserved
+  allocation `0`, which is how the machine writes the address of a function. An
+  integer other than zero, or the address of data, is a function pointer too,
+  but nobody can call it (`transmuteMakesFnPtrV2`). `unknown` is the answer for
+  a value that this model cannot look into. -/
+  noncomputable def tbFnPtrsCallable (has : Nat → Nat → Bool) (unknown : Bool) :
+      MirTy → Val → Bool
+    | .fnPtr id, v =>
       match v with
-      | .ptr ⟨some aid, _, _⟩ => Nat.beq aid 0
+      | .ptr ⟨some aid, f, _⟩ => Nat.beq aid 0 && has id f.toNat
       | _ => false
-    | .unsafeCell t, v => tbFnPtrsCallable unknown t v
-    | .array t _, .array vs => vs.all (tbFnPtrsCallable unknown t)
+    | .unsafeCell t, v => tbFnPtrsCallable has unknown t v
+    | .array t _, .array vs => vs.all (tbFnPtrsCallable has unknown t)
     | .option _, .optionVal none => true
-    | .option t, .optionVal (some v) => tbFnPtrsCallable unknown t v
+    | .option t, .optionVal (some v) => tbFnPtrsCallable has unknown t v
     | .tuple ts, .tuple vs | .struct_ _ ts, .tuple vs =>
-      tbFieldFnPtrsCallable unknown ts vs
-    | .adtEnum _ ts, .adtVal i v => tbVariantFnPtrsCallable unknown ts i v
+      tbFieldFnPtrsCallable has unknown ts vs
+    | .adtEnum _ ts, .adtVal i v => tbVariantFnPtrsCallable has unknown ts i v
     | ty, _ => unknown || !tyHasFnPtrV2 ty
 
-  noncomputable def tbFieldFnPtrsCallable (unknown : Bool) :
-      List MirTy → List Val → Bool
+  noncomputable def tbFieldFnPtrsCallable (has : Nat → Nat → Bool)
+      (unknown : Bool) : List MirTy → List Val → Bool
     | [], [] => true
     | t :: ts, v :: vs =>
-      tbFnPtrsCallable unknown t v && tbFieldFnPtrsCallable unknown ts vs
+      tbFnPtrsCallable has unknown t v && tbFieldFnPtrsCallable has unknown ts vs
     | _, _ => unknown
 
-  noncomputable def tbVariantFnPtrsCallable (unknown : Bool) :
-      List MirTy → Nat → Val → Bool
-    | t :: _, 0, v => tbFnPtrsCallable unknown t v
-    | _ :: ts, i + 1, v => tbVariantFnPtrsCallable unknown ts i v
+  noncomputable def tbVariantFnPtrsCallable (has : Nat → Nat → Bool)
+      (unknown : Bool) : List MirTy → Nat → Val → Bool
+    | t :: _, 0, v => tbFnPtrsCallable has unknown t v
+    | _ :: ts, i + 1, v => tbVariantFnPtrsCallable has unknown ts i v
     | [], _, _ => unknown
 end
 
 /-- Whether each function pointer in the place `p` of the memory `m` points to a
-function, or `p` is UTF-8 if it is a `str`. `unknown` is the answer if this
-model does not know what is in `p`. -/
-noncomputable def tbPlaceAsPromised (unknown : Bool) (m : MemoryState)
-    (p : TbPlace) : Bool :=
+function that `has` its signature (`tbFnPtrsCallable`), or `p` is UTF-8 if it is
+a `str`. `unknown` is the answer if this model does not know what is in `p`. -/
+noncomputable def tbPlaceAsPromised (has : Nat → Nat → Bool) (unknown : Bool)
+    (m : MemoryState) (p : TbPlace) : Bool :=
   if MirTy.beq p.ty .str then
     match p.span with
     | some (aid, off, size) =>
@@ -919,7 +922,7 @@ noncomputable def tbPlaceAsPromised (unknown : Bool) (m : MemoryState)
         | .slice _ => .slicePtr ptr (UInt64.ofNat (Nat.div size l.size))
         | _ => .ptr ptr
       match tbContents m p.ty v with
-      | .ok (some (v, ty)) => tbFnPtrsCallable unknown ty v
+      | .ok (some (v, ty)) => tbFnPtrsCallable has unknown ty v
       | .ok none => true
       | .error .unsupported => unknown
       | .error .undefined => false
@@ -927,7 +930,7 @@ noncomputable def tbPlaceAsPromised (unknown : Bool) (m : MemoryState)
 
 /-- Whether safe code relies on more for a value of type `ty` than the machine
 and the rules for the start of a run ask: a function pointer points to a
-function, and a `str` is UTF-8. -/
+function with that signature, and a `str` is UTF-8. -/
 noncomputable def tyPromisesTb : MirTy → Bool
   | .fnPtr _ | .str => true
   | _ => false
@@ -936,6 +939,13 @@ noncomputable def tyPromisesTb : MirTy → Bool
 run leaves it are as their types promise to safe code (`tyPromisesTb`), if all
 were before. Through a raw pointer, a run can read any bytes as one of these, or
 write any over one.
+
+The model does not know the signature of a function. But the program makes each
+function pointer with the right type (`programFnPtrsTb`), and so did the caller.
+So a function pointer is as promised if one of them had it with the same type
+(`had`), or with one that the program converts to that
+(`programUnsafeFnPtrsTb`). The caller had one iff its promises do not hold
+(`before`) if that one is excluded.
 
 What this model does not know counts as kept at the start of the run, and as
 broken at its end. -/
@@ -951,16 +961,23 @@ noncomputable def tbPromisesKept (vtables : List VTableDesc) (st : StateTb)
   let tys := run.argTys ++ retTys ++ vtables.map (fun vt => vt.concreteTy)
   let memory (cm : CallerMemory) :=
     entryMemoryForArgsV2 cm run.argTys run.args
-  let kept (unknown : Bool) (m : MemoryState) (idx : Nat) (vs : List Val)
-      (tys : List MirTy) : Bool :=
-    tbFieldFnPtrsCallable unknown tys vs &&
+  let kept (has : Nat → Nat → Bool) (unknown : Bool) (m : MemoryState)
+      (idx : Nat) (vs : List Val) (tys : List MirTy) : Bool :=
+    tbFieldFnPtrsCallable has unknown tys vs &&
       (tbPlaces vtables run.tmeta (fun _ _ _ _ => .none) m idx vs tys []).all
-        (tbPlaceAsPromised unknown m)
-  !tys.any (tyReachesTb tyPromisesTb) ||
-    !kept true (memory st.callerMem) 1 run.args run.argTys ||
-    kept false (memory (tbWithConstants st after)) 1 run.args
+        (tbPlaceAsPromised has unknown m)
+  let before (has : Nat → Nat → Bool) : Bool :=
+    kept has true (memory st.callerMem) 1 run.args run.argTys
+  let same (id f : Nat) (made : Nat × Nat) : Bool :=
+    Nat.beq id made.1 && Nat.beq f made.2
+  let had (id f : Nat) : Bool :=
+    run.madeFnPtrs.any (same id f) || !before (fun i g => !same id f (i, g))
+  let has (id f : Nat) : Bool :=
+    had id f || run.unsafeFnPtrs.any (fun c => Nat.beq id c.2 && had c.1 f)
+  !tys.any (tyReachesTb tyPromisesTb) || !before (fun _ _ => true) ||
+    kept has false (memory (tbWithConstants st after)) 1 run.args
         (tbKeptTyList run.argTys) &&
-      kept false st.mem 0 retVals retTys
+      kept has false st.mem 0 retVals retTys
 
 /-! ## Heap handles after a run
 

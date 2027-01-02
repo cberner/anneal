@@ -1656,8 +1656,8 @@ theorem refute_step_v2_bits_transmute_fnptr_width :
 
 /-- Guards `step_v2_transmute_makes_fn_ptr` and
 `step_v2_shared_ref_shows_fn_ptr`: a `transmute` may not make a function pointer
-out of an integer, not even inside another type or behind a shared reference. It
-may give a function pointer another signature. -/
+out of an integer, not even inside another type or behind a shared reference.
+Nor may it give a function pointer another signature. -/
 theorem refute_step_v2_transmute_makes_fn_ptr :
     let word : MirTy := .int .isize false
     let bits : Val := .scalar ⟨.isize, false, BitVec.ofNat 128 0x1000⟩
@@ -1668,7 +1668,8 @@ theorem refute_step_v2_transmute_makes_fn_ptr :
       .error .unsupported ∧
     evalBitsTransmuteV2 (.array word 2) words (.array (.fnPtr 7) 2) =
       .error .unsupported ∧
-    evalBitsTransmuteV2 (.fnPtr 7) bits (.fnPtr 8) = .ok bits ∧
+    evalBitsTransmuteV2 (.fnPtr 7) bits (.fnPtr 8) = .error .unsupported ∧
+    evalBitsTransmuteV2 (.fnPtr 7) bits (.fnPtr 7) = .ok bits ∧
     evalBitsTransmuteV2 (.array (.fnPtr 7) 2) words (.array (.fnPtr 7) 2) =
       .ok words ∧
     isSharedRefTransmutePairV2 (shared word) (shared (.fnPtr 7)) = false ∧
@@ -1676,7 +1677,7 @@ theorem refute_step_v2_transmute_makes_fn_ptr :
       (shared (.slice (.fnPtr 7))) = false ∧
     isSharedRefTransmutePairV2 (shared (.slice (.fnPtr 7)))
       (shared (.slice (.fnPtr 7))) = true :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Test union `union U32OrU64 { small: u32, wide: u64 }` (size 8, align 8). -/
 noncomputable def rvUnionU32U64Ty : MirTy :=

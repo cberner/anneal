@@ -66,7 +66,7 @@ pub fn fnptr_ptr_roundtrip(bits: usize) -> usize {
 }
 
 pub fn fnptr_transmute_roundtrip(f: fn()) -> usize {
-    let g: fn(u32) -> u32 = unsafe { core::mem::transmute(f) };
+    let g: fn() = unsafe { core::mem::transmute(f) };
     let h = WithFnPtr { f, tag: 7 };
     let back_f: usize = unsafe { core::mem::transmute(h.f) };
     let back_g: u64 = unsafe { core::mem::transmute(g) };

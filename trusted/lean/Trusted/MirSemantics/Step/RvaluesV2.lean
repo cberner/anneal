@@ -1159,7 +1159,8 @@ noncomputable def isBitsTransmutePairV2 (srcTy castTy : MirTy) : Bool :=
     isRawPtrTransmutePairV2 srcTy castTy
 
 /-- Whether a `transmute` from `srcTy` to `castTy` makes function pointers out
-of something else, such as an integer. Rust accepts almost any bytes as one, "A
+of something else, such as an integer, or ones with another signature, which are
+of another type (`MirTy.fnPtr`). Rust accepts almost any bytes as one, "A
 `fn` pointer value must be non-null."
 (`src/behavior-considered-undefined.md:168`, `rust-lang/reference`
 `ad35aca481751a06afeb23820a672b0f3b11a476`), and so does this machine. It looks
@@ -1170,13 +1171,11 @@ like functions" (`library/core/src/primitive_docs.rs:1667-1668`,
 or stores such a pointer would leave that call to its caller, so it is refused
 where it makes the pointer.
 
-A function pointer can become one with another signature. A call through it
-compares that with the signature of the function. Nothing does for one that a
-run returns or stores. -/
+Rust permits a call through a pointer with another signature if the two are
+compatible ("ABI compatibility", lines 1796-1811 of the same file). Such a
+pointer is refused all the same. -/
 noncomputable def transmuteMakesFnPtrV2 (srcTy castTy : MirTy) : Bool :=
-  match srcTy, castTy with
-  | .fnPtr _, .fnPtr _ => false
-  | _, _ => tyHasFnPtrV2 castTy && !MirTy.beq srcTy castTy
+  tyHasFnPtrV2 castTy && !MirTy.beq srcTy castTy
 
 /-- Evaluate a memory-independent `CastKind::Transmute` of `srcVal : srcTy`
 to `castTy`, which "Reinterpret[s] the bits of the input as a different type"
@@ -1199,18 +1198,9 @@ noncomputable def evalBitsTransmuteV2 (srcTy : MirTy) (srcVal : Val)
     match encodeValV2 profileV2TargetEndian srcTy srcVal with
     | .error k => .error k
     | .ok bytes =>
-      -- A direct function-pointer cast preserves the entire pointer.
-      -- The indirect call checks the ABI and signature against the callee.
-      -- For the example of casting `fn()` to `fn(i32)`, rust-lang/rust
-      -- `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
-      -- `library/core/src/primitive_docs.rs:1843-1844`, says
-      -- "that transmutation is itself a well-defined operation, it's just
-      -- almost certainly UB to later call that function pointer."
-      -- Other casts must keep symbolic offsets in their original fields.
-      let retypeFn :=
-        match srcTy, castTy with
-        | .fnPtr _, .fnPtr _ => false
-        | _, _ => tyHasFnPtrV2 srcTy && !MirTy.beq srcTy castTy
+      -- A cast to another type must keep symbolic offsets in their original
+      -- fields.
+      let retypeFn := tyHasFnPtrV2 srcTy && !MirTy.beq srcTy castTy
       let plain := !tyHasFnPtrV2 castTy && !tyHasDynV2 castTy
       if (retypeFn && anyByteHasProv bytes) ||
           (plain && anyByteHasZeroProv bytes) then

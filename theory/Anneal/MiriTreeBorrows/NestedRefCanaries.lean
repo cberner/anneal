@@ -45,8 +45,9 @@ field is a `&'a mut State<'a>`) and `State.head: Option<&'a mut gz_header>`.
    holding the null-niche payload enum that Profile v3 capture lowers
    `Option<&mut T>` to; the body borrows the `Some` payload mutably
    (`adtNicheFieldUntaggedV2` admits the reference slot because a valid
-   reference is never null), dereferences it, and writes through it. A
-   `None` entry value makes the downcast fault `.undefined`.
+   reference is never null), dereferences it, and writes through it. For a
+   `None` entry value, the downcast has no verdict (`.unsupported`), because
+   Rust reads no tag there. What is undefined is the use of the null reference.
 6. **Stored references may overlap** (`canary_stored_ref_overlap`): the entry
    states of a claim include those in which the reference stored in a `RefPair`
    leads back to the `RefPair`, or into the buffer of a `Box` argument. In the
@@ -116,6 +117,11 @@ provenance-free byte `b`. -/
 /-- The run faulted with `.undefined`. -/
 @[expose] def faultedUndefined : StepResult StateTb TerminalOut → Bool
   | .fault .undefined => true
+  | _ => false
+
+/-- The run faulted with `.unsupported`. -/
+@[expose] def faultedUnsupported : StepResult StateTb TerminalOut → Bool
+  | .fault .unsupported => true
   | _ => false
 
 /-- `runProg` resumes from a normalized initial state `s0`. -/
@@ -470,7 +476,7 @@ theorem canary_option_ref_field :
     BodyStaticAdmittedTb optRefProg optRefBody = true ∧
     returnedU64 9 (fun mem => memByteIs mem 1 0 9) (runProg optRefProg (optRefQuery true) 20) =
       true ∧
-    faultedUndefined (runProg optRefProg (optRefQuery false) 20) = true := by
+    faultedUnsupported (runProg optRefProg (optRefQuery false) 20) = true := by
   refine ⟨rfl, ?_, ?_⟩
   · rw [runProg_of_init _ _ _ _ optRef_some_init, runLoop_step _ _ _ _ optRef_step1,
       runLoop_step _ _ _ _ optRef_step2, runLoop_step _ _ _ _ optRef_step3,

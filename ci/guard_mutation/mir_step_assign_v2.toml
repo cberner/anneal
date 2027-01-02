@@ -480,20 +480,6 @@ sanity_module = "StepAssignSanity"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "step_tb_place_mention_fault_downcast"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
-target_module = "Trusted/MirSemantics/Step/AssignV2"
-description = "evalStatementTb has no verdict about a PlaceMention of an enum field that only cannot be read"
-anchor = '''
-            .fault (placeMentionFaultV2 body.locals f.frame.locals st1.mem
-              place k)'''
-replacement = "            .fault k"
-fixture_module = "StepAssignRefutations"
-theorem_name = "refute_step_tb_place_mention_unreadable"
-sanity_module = "StepAssignSanity"
-needs_wf_helper = false
-
-[[guards]]
 guard_id = "step_v2_place_mention_zst_deref"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
 target_module = "Trusted/MirSemantics/Step/AssignV2"

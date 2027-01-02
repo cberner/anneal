@@ -1709,12 +1709,11 @@ theorem refute_tb_mention_ref_holder :
       .fault .unsupported :=
   rfl
 
-/-- Guards `step_tb_place_mention_fault`, `step_tb_place_mention_fault_ptr`,
-`step_tb_place_mention_fault_dead`, and `step_tb_place_mention_fault_downcast`:
-under Tree Borrows, too, a mention has no verdict of the `bool` 2, of a place
-behind a pointer without a value, of a dead local, and of a field of an enum that
-is not there. But the offset of an element must stay in bounds, and a
-dereferenced pointer must not be dead. -/
+/-- Guards `step_tb_place_mention_fault`, `step_tb_place_mention_fault_ptr`, and
+`step_tb_place_mention_fault_dead`: under Tree Borrows, too, a mention has no
+verdict of the `bool` 2, of a place behind a pointer without a value, of a dead
+local, and of a field of an enum that is not there. But the offset of an element
+must stay in bounds, and a dereferenced pointer must not be dead. -/
 theorem refute_step_tb_place_mention_unreadable :
     let st : StateTb := {
       frames := []

@@ -2618,9 +2618,7 @@ noncomputable def evalStatementTb (tmeta : TbTypeMeta) (body : Body)
           .fault (placeMentionFaultV2 body.locals f.frame.locals st0.mem place k)
         | .ok (ptrInfo, st1) =>
           match tbCheckDowncastProjs st1 baseTy slot ptrInfo projs' with
-          | .error k =>
-            .fault (placeMentionFaultV2 body.locals f.frame.locals st1.mem
-              place k)
+          | .error k => .fault k
           | .ok st2 =>
             let validRes : Except FaultKind MirTy :=
               if place.projection.isEmpty then

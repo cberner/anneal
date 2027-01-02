@@ -250,6 +250,62 @@ sanity_module = "StepPlacesSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "tb_downcast_other_variant"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "tbDowncastAdtTag has no verdict if the tag names another variant"
+anchor = '''
+        if !Nat.beq w vi then .error .unsupported
+        else if adtVariantTaggedV2 l vi &&'''
+replacement = '''
+        if !Nat.beq w vi then .error .undefined
+        else if adtVariantTaggedV2 l vi &&'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_tb_downcast_tag_no_verdict"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_downcast_no_variant"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "tbDowncastAdtTag has no verdict if no variant has the tag"
+anchor = "      | .error _, _ | _, .error _ | _, .ok Option.none => .error .unsupported"
+replacement = "      | .error _, _ | _, .error _ | _, .ok Option.none => .error .undefined"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_tb_downcast_tag_no_verdict"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_downcast_option_none"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "tbDowncastOptionTag has no verdict if the tag names None"
+anchor = "            if Nat.beq (decodeUInt profileV2TargetEndian raw) 1 then .ok st1 else .error .unsupported"
+replacement = "            if Nat.beq (decodeUInt profileV2TargetEndian raw) 1 then .ok st1 else .error .undefined"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_tb_downcast_tag_no_verdict"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_downcast_option_uninit"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "tbDowncastOptionTag has no verdict if the tag has no value"
+anchor = '''
+          | _, Option.none => .error .unsupported
+          | .ref _ _, Option.some raw | .box _, Option.some raw =>'''
+replacement = '''
+          | _, Option.none => .error .undefined
+          | .ref _ _, Option.some raw | .box _, Option.some raw =>'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_tb_downcast_tag_no_verdict"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "tb_move_variant_without_tree"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
 target_module = "Trusted/MirSemantics/Step/PlacesV2"

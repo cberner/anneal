@@ -1294,6 +1294,37 @@ theorem refute_tb_downcast_rejects_prov :
       .error .unsupported :=
   rfl
 
+/-- `tbProvOptState` with `bytes` in the allocation. -/
+private noncomputable def tbBytesState (bytes : List AllocByte) : StateTb :=
+  { tbProvOptState with
+    mem := { nextAllocId := 2, allocations := [{ tbProvOptAlloc with bytes }] } }
+
+/-- `enum Two { A(u8), B(u8) }`. -/
+private noncomputable def tbTwoTy : MirTy :=
+  .adtEnum ⟨25, 2, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨26, 2, 0, [1]⟩ [.int .i8 false],
+      .struct_ ⟨27, 2, 0, [1]⟩ [.int .i8 false]]
+
+/-- Guards `tb_downcast_other_variant`, `tb_downcast_no_variant`,
+`tb_downcast_option_none`, and `tb_downcast_option_uninit`: going into a variant
+reads no tag in Rust. So `projectMemoryPlaceTb` has no verdict if the tag names
+another variant, if no variant has the tag, or if the tag has no value. -/
+theorem refute_tb_downcast_tag_no_verdict :
+    let u8Ty : MirTy := .int .i8 false
+    let go (ty : MirTy) (vi : Nat) (tag : AllocByte) :=
+      match projectMemoryPlaceTb (tbBytesState [tag, .init 9 none]) 1 (some 1) 0
+          ty [] [.downcast vi, .field 0 u8Ty] with
+      | .ok (_, off, _) => Except.ok off
+      | .error k => .error k
+    go tbTwoTy 0 (.init 1 none) = .error .unsupported ∧
+    go tbTwoTy 0 (.init 7 none) = .error .unsupported ∧
+    go tbTwoTy 0 .uninit = .error .unsupported ∧
+    go tbTwoTy 1 (.init 1 none) = .ok 1 ∧
+    go (.option u8Ty) 1 (.init 0 none) = .error .unsupported ∧
+    go (.option u8Ty) 1 .uninit = .error .unsupported ∧
+    go (.option u8Ty) 1 (.init 1 none) = .ok 1 :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- `struct Flag(Option<bool>)`. -/
 private noncomputable def sqStructTy : MirTy :=
   .struct_ ⟨21, 1, 0, [0]⟩ [.option .bool]

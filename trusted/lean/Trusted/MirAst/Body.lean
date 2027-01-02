@@ -126,17 +126,27 @@ structure MiriTypeFacts where
 execution (`MirProfileV3Tb`). Carried directly on `Body.tbMeta` so every
 captured body binds its `!Freeze` / `UnsafeCell` local and struct-field freeze
 maps inside `Trusted.MirAst.Program` rather than an external side table.
-Defaults match the strictest ordinary `Freeze + Unpin` configuration
-(`localFacts := []`, `pointeeSizes := []`, `structFieldFacts := []`,
-`implicitWrites := true`, `retagSafeUse := true`), failing closed on any
-`UnsafeCell`/`Cell` core operation unless explicit unfrozen facts are supplied.
--/
+Except for `cellVecs`, defaults match the strictest ordinary `Freeze + Unpin`
+configuration (`localFacts := []`, `pointeeSizes := []`,
+`structFieldFacts := []`, `implicitWrites := true`, `retagSafeUse := true`),
+failing closed on any `UnsafeCell`/`Cell` core operation unless explicit
+unfrozen facts are supplied.
+
+`cellVecs` says whether a local of the body leads to a `Vec` whose elements have
+an `UnsafeCell`, or to one that is itself in an `UnsafeCell`. The other fields
+and the types of the locals do not show that. The default of `cellVecs` does not
+fail closed: with `false`, a run that starts in the body may use raw pointers
+(`Trusted.MirSemantics.tbCallerSafe`). So capture must write `true` for every
+body with such a `Vec`, unless another owner in the body rules out raw pointers
+anyway (`Trusted.MirSemantics.tyHasBoxTb`). With the strict default, it would
+have to write `false` for every other body. -/
 structure TbTypeMeta where
   localFacts : List (LocalId × MiriTypeFacts) := []
   pointeeSizes : List (LocalId × Nat) := []
   structFieldFacts : List ((Nat × Nat) × MiriTypeFacts) := []
   implicitWrites : Bool := true
   retagSafeUse : Bool := true
+  cellVecs : Bool := false
 
 /-- A MIR function body (`rustc_middle::mir::Body` in
 `compiler/rustc_middle/src/mir/mod.rs`, `rust-lang/rust`

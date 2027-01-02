@@ -36,6 +36,7 @@ use core::{
     cell::{Cell, UnsafeCell},
     mem::transmute,
     num::{NonZeroI8, NonZeroU8},
+    ops::Range,
     ptr::{self, NonNull},
     slice,
 };
@@ -574,6 +575,376 @@ pub fn store_in_str(s: &mut str, byte: u8) {
 pub fn as_text(bytes: &[u8]) -> &str {
     let p = &raw const *bytes as *const str;
     unsafe { &*p }
+}
+
+// Functions that get a vector. A raw pointer to `count` reaches its three
+// words, which are the capacity, the pointer to the buffer, and the length.
+
+#[repr(C)]
+pub struct Buffer {
+    count: usize,
+    data: Vec<u8>,
+}
+
+fn write_first(first: &mut u8) {
+    let p = &raw mut *first;
+    unsafe { *p = 2 };
+}
+
+/// The caller lends a vector to this function, and also gives it the only
+/// reference to an element. No safe caller can do that. The machine must not
+/// find undefined behavior then, because the function has none.
+pub fn write_beside_lent(_v: &Vec<u8>, first: &mut &mut u8) {
+    write_first(first)
+}
+
+/// A pointer from `as_ptr` is only for reading.
+pub fn write_as_ptr(v: &Vec<u8>) {
+    if v.len() != 0 {
+        unsafe { *(v.as_ptr() as *mut u8) = 0 };
+    }
+}
+
+pub fn read_lent(b: &Buffer) -> u8 {
+    let words = &raw const b.count as *const *mut u8;
+    unsafe { **words.add(2) }
+}
+
+pub fn write_lent(b: &Buffer) {
+    let words = &raw const b.count as *const *mut u8;
+    unsafe { **words.add(2) = 7 };
+}
+
+pub fn write_lent_back(b: &Buffer) {
+    let words = &raw const b.count as *const *mut u8;
+    unsafe {
+        let p = *words.add(2);
+        let old = *p;
+        *p = 7;
+        *p = old;
+    }
+}
+
+// The caller of these functions can itself have got a reference to the
+// elements, which the write ends at once. The reference to the `Buffer` need
+// not be the argument itself.
+
+pub fn write_lent_and_panic(b: &Buffer) -> u8 {
+    write_lent(b);
+    [0; 1][b.data.len()]
+}
+
+pub fn write_held_and_panic(b: (&Buffer, u8)) -> u8 {
+    write_lent_and_panic(b.0)
+}
+
+pub fn write_held_and_loop(b: Option<&Buffer>) {
+    if let Some(b) = b {
+        write_lent(b);
+        loop {}
+    }
+}
+
+pub fn count_mut(b: &mut Buffer) -> &mut usize {
+    let words = &raw mut b.count;
+    unsafe { &mut *words }
+}
+
+pub fn len_mut(b: &mut Buffer) -> &mut usize {
+    let words = &raw mut b.count;
+    unsafe { &mut *words.add(3) }
+}
+
+pub fn data_mut(b: &mut Buffer) -> &mut Vec<u8> {
+    let count = &raw mut b.count;
+    unsafe { *count += 1 };
+    &mut b.data
+}
+
+pub fn lengthen(b: &mut Buffer) {
+    let words = &raw mut b.count;
+    unsafe { *words.add(3) += 1 };
+}
+
+pub fn share_buffer(a: &mut Buffer, b: &mut Buffer) {
+    let a = &raw mut a.count as *mut *mut u8;
+    let b = &raw mut b.count as *mut *mut u8;
+    unsafe { *a.add(2) = *b.add(2) };
+}
+
+pub fn swap_buffers(a: &mut Buffer, b: &mut Buffer) {
+    let a = &raw mut a.count as *mut *mut u8;
+    let b = &raw mut b.count as *mut *mut u8;
+    unsafe {
+        let p = *a.add(2);
+        *a.add(2) = *b.add(2);
+        *b.add(2) = p;
+    }
+}
+
+pub fn store_element(flags: &mut Vec<bool>, byte: u8) {
+    let p = flags.as_mut_ptr();
+    unsafe { *(p as *mut u8) = byte };
+}
+
+pub fn write_past(v: &mut Vec<u8>) {
+    let p = v.as_mut_ptr();
+    unsafe { *p.add(1) = 2 };
+}
+
+pub fn element(v: &Vec<u8>) -> &mut u8 {
+    let p = v.as_ptr() as *mut u8;
+    unsafe { &mut *p }
+}
+
+pub fn element_mut(v: &mut Vec<u8>) -> &mut u8 {
+    let p = v.as_mut_ptr();
+    unsafe { &mut *p }
+}
+
+// With `_other`, the machine gives the pointer in `v` a tag of its own.
+
+pub fn element_beside<'a>(v: &'a Vec<u8>, _other: &mut &u8) -> &'a mut u8 {
+    element(v)
+}
+
+pub fn element_mut_beside<'a>(v: &'a mut Vec<u8>, _other: &mut &u8) -> &'a mut u8 {
+    element_mut(v)
+}
+
+// A `Vec` may not get a pointer that was made from its own one. If the caller
+// writes through the own one, the other one permits nothing any more.
+
+pub fn put_back(b: &mut Buffer) {
+    let words = &raw mut b.count as *mut *mut u8;
+    unsafe {
+        let all = core::slice::from_raw_parts_mut(*words.add(2), 1);
+        *words.add(2) = &raw mut *all as *mut u8;
+    }
+}
+
+pub fn put_back_beside(b: &mut Buffer, _other: &mut &u8) {
+    put_back(b)
+}
+
+// The pointer in a `Vec` without a buffer can lead to something else.
+
+pub fn enlarge(b: &mut Buffer, _other: &mut &u8) {
+    let words = &raw mut b.count;
+    unsafe {
+        *words.add(1) = 1;
+        *words.add(3) = 1;
+    }
+}
+
+pub fn count_beside_empty(b: &mut Buffer, _other: &mut &u8) {
+    let words = &raw mut b.count;
+    unsafe { *words += 1 };
+}
+
+/// This reads the pointer out of the `Vec`. The one from `as_ptr` has another
+/// tag in the model.
+pub fn store_empty<'a>(b: &'a Buffer, slot: &mut &'a [u8; 0]) {
+    let words = &raw const b.count as *const *const u8;
+    let slot = &raw mut *slot as *mut *const u8;
+    unsafe { *slot = *words.add(2) };
+}
+
+/// This keeps the pointer in the `Vec`, but frees no memory.
+pub fn leak_buffer(b: &mut Buffer) {
+    let words = &raw mut b.count;
+    unsafe {
+        *words.add(1) = 0;
+        *words.add(3) = 0;
+    }
+}
+
+pub fn write_empty(v: &mut Vec<u8>, other: &mut &mut u8) {
+    let p = v.as_mut_ptr();
+    if v.len() == 0 && p as usize == &raw const **other as usize {
+        unsafe { *p = 2 };
+    }
+}
+
+pub fn write_empty_shared(v: &Vec<u8>, other: &mut &mut u8) {
+    let p = v.as_ptr() as *mut u8;
+    if v.len() == 0 && p as usize == &raw const **other as usize {
+        unsafe { *p = 2 };
+    }
+}
+
+pub fn read_empty(v: &Vec<u8>, other: &mut &mut u8) -> u8 {
+    let p = v.as_ptr();
+    if v.len() == 0 && p as usize == &raw const **other as usize { unsafe { *p } } else { 0 }
+}
+
+pub fn use_empty(v: &Vec<u8>) -> u8 {
+    unsafe { *v.as_ptr() }
+}
+
+pub fn write_other(_v: &Vec<u8>, other: &mut &mut u8) {
+    let other = &raw mut **other;
+    unsafe { *other = 2 };
+}
+
+pub fn write_passed(_v: &Vec<u8>, passed: &mut u8, _other: &mut &u8) {
+    let passed = &raw mut *passed;
+    unsafe { *passed = 2 };
+}
+
+pub fn write_empty_beside(v: &mut Vec<u8>, first: &u8) {
+    let p = v.as_mut_ptr();
+    if v.len() == 0 && p as usize == &raw const *first as usize + 1 {
+        unsafe { *p = 2 };
+    }
+}
+
+pub fn has_address(vectors: &[Vec<u8>]) -> u8 {
+    let p = vectors[0].as_ptr();
+    (p as usize != 0) as u8
+}
+
+// A type like `SymbolSlab` of the crate `raptorq`.
+
+#[repr(C)]
+pub struct Slab {
+    data: Vec<u8>,
+    count: usize,
+    symbol_size: usize,
+    mapping: Option<Vec<usize>>,
+}
+
+fn physical_index(slab: &Slab, i: usize) -> usize {
+    match slab.mapping {
+        Some(ref mapping) => mapping[i],
+        None => i,
+    }
+}
+
+pub fn pair_mut(slab: &mut Slab, dest: usize, src: usize) -> (&mut [u8], &[u8]) {
+    let dest = physical_index(slab, dest);
+    let src = physical_index(slab, src);
+    assert!(dest != src && dest < slab.count && src < slab.count);
+    let size = slab.symbol_size;
+    assert!(size == 0 || slab.count <= slab.data.len() / size);
+    let p = slab.data.as_mut_ptr();
+    unsafe {
+        let dest = slice::from_raw_parts_mut(p.add(dest * size), size);
+        (dest, slice::from_raw_parts(p.add(src * size), size))
+    }
+}
+
+// Calls that change a vector, in functions that use a raw pointer to something
+// else.
+
+pub fn pop_and_write(v: &mut Vec<Range<usize>>, first: &mut u8) -> usize {
+    let first = &raw mut *first;
+    unsafe { *first = 2 };
+    match v.pop() {
+        Some(last) => last.end,
+        None => 0,
+    }
+}
+
+pub fn take_and_write(data: &mut Option<Vec<u8>>, first: &mut u8) -> Option<Vec<u8>> {
+    let first = &raw mut *first;
+    unsafe { *first = 2 };
+    data.take()
+}
+
+// A `vec::IntoIter` may not be next to raw pointers. But a function can have one
+// that runs after another one with raw pointers has returned.
+
+#[derive(Clone, Copy)]
+pub struct Byte(u8);
+
+fn sum(v: Vec<Byte>) -> u8 {
+    let mut sum = 0;
+    for byte in v {
+        sum += byte.0;
+    }
+    sum
+}
+
+pub fn write_and_sum(first: &mut u8, v: Vec<Byte>) -> u8 {
+    write_first(first);
+    sum(v)
+}
+
+// Vectors with cells. The model does not know which elements have one, so it
+// would count a write to a cell as one to a shared place. But it does not get
+// there, because it does not index such a vector.
+
+pub fn set_element(v: &Vec<Cell<u8>>, x: &u8) -> u8 {
+    let x = unsafe { transmute::<&u8, &u8>(x) };
+    v[0].set(2);
+    *x
+}
+
+// Capture refuses them in a function with raw pointers, so the pointers are in
+// a function that does not see the vector.
+
+#[repr(C)]
+pub struct Cells {
+    count: Cell<usize>,
+    data: Vec<Cell<u8>>,
+}
+
+fn first_byte(count: &Cell<usize>) -> &u8 {
+    let words = count.as_ptr() as *const *const u8;
+    unsafe { &**words.add(2) }
+}
+
+pub fn view_first(c: &Cells) -> &u8 {
+    first_byte(&c.count)
+}
+
+fn add_one(count: &Cell<usize>) {
+    let p = count.as_ptr();
+    unsafe { *p += 1 };
+}
+
+pub fn count_up(c: &Cells) {
+    add_one(&c.count);
+}
+
+#[repr(C)]
+pub struct InCell {
+    count: Cell<usize>,
+    data: Cell<Vec<u8>>,
+}
+
+fn share_third_word(a: &Cell<usize>, b: &Cell<usize>) {
+    let a = a.as_ptr() as *mut *mut u8;
+    let b = b.as_ptr() as *mut *mut u8;
+    unsafe { *a.add(2) = *b.add(2) };
+}
+
+pub fn share_in_cells(a: &InCell, b: &InCell) {
+    share_third_word(&a.count, &b.count);
+}
+
+// Other owners in cells, next to which no function that a run calls may have
+// raw pointers.
+
+#[repr(C)]
+pub struct TextInCell {
+    count: Cell<usize>,
+    data: Cell<String>,
+}
+
+pub fn count_up_text(c: &TextInCell) {
+    add_one(&c.count);
+}
+
+#[repr(C)]
+pub struct BoxInCell {
+    count: Cell<usize>,
+    data: Cell<Box<u8>>,
+}
+
+pub fn count_up_box(c: &BoxInCell) {
+    add_one(&c.count);
 }
 "#;
 
@@ -1145,6 +1516,311 @@ pub fn miri_as_text() -> u8 {
 pub fn miri_as_text_ub() -> u8 {
     first_char(as_text(&black_box([0xC3])))
 }
+fn buffer(byte: u8) -> Buffer {
+    Buffer { count: 0, data: black_box(vec![byte]) }
+}
+pub fn miri_write_as_ptr_ub() -> u8 {
+    let v = black_box(vec![1]);
+    let first = &v[0];
+    write_as_ptr(&v);
+    *first
+}
+pub fn miri_read_lent() -> u8 {
+    let b = buffer(1);
+    let first = &b.data[0];
+    read_lent(&b) + *first
+}
+pub fn miri_write_lent_ub() -> u8 {
+    let b = buffer(1);
+    let first = &b.data[0];
+    write_lent(&b);
+    *first
+}
+pub fn miri_write_lent_back_ub() -> u8 {
+    let b = buffer(1);
+    let first = &b.data[0];
+    write_lent_back(&b);
+    *first
+}
+fn lend(_element: &u8, call: impl FnOnce()) -> u8 {
+    call();
+    0
+}
+pub fn miri_write_lent_and_panic_ub() -> u8 {
+    let b = buffer(1);
+    lend(&b.data[0], || _ = write_lent_and_panic(&b))
+}
+pub fn miri_write_held_and_panic_ub() -> u8 {
+    let b = buffer(1);
+    lend(&b.data[0], || _ = write_held_and_panic((&b, 0)))
+}
+pub fn miri_write_held_and_loop_ub() -> u8 {
+    let b = buffer(1);
+    lend(&b.data[0], || write_held_and_loop(Some(&b)))
+}
+pub fn miri_count_mut() -> u8 {
+    let mut b = buffer(1);
+    *count_mut(&mut b) = 2;
+    b.count as u8 + b.data[0]
+}
+pub fn miri_len_mut_ub() -> u8 {
+    let mut b = buffer(1);
+    *len_mut(&mut b) = 2;
+    b.data[1]
+}
+pub fn miri_data_mut() -> u8 {
+    let mut b = buffer(1);
+    data_mut(&mut b)[0] = 2;
+    b.count as u8 + b.data[0]
+}
+pub fn miri_lengthen_ub() -> u8 {
+    let mut b = buffer(1);
+    lengthen(&mut b);
+    b.data[1]
+}
+pub fn miri_share_buffer_ub() -> u8 {
+    let (mut a, mut b) = (buffer(1), buffer(5));
+    share_buffer(&mut a, &mut b);
+    a.data[0] + b.data[0]
+}
+pub fn miri_swap_buffers() -> u8 {
+    let (mut a, mut b) = (buffer(1), buffer(5));
+    swap_buffers(&mut a, &mut b);
+    a.data[0]
+}
+pub fn miri_store_element() -> u8 {
+    let mut flags = black_box(vec![false]);
+    store_element(&mut flags, 1);
+    flags[0] as u8
+}
+pub fn miri_store_element_ub() -> u8 {
+    let mut flags = black_box(vec![false]);
+    store_element(&mut flags, 2);
+    flags[0] as u8
+}
+pub fn miri_write_past_ub() -> u8 {
+    let mut v = black_box(vec![1]);
+    write_past(&mut v);
+    v[0]
+}
+pub fn miri_element_ub() -> u8 {
+    let v = black_box(vec![1]);
+    let first = &v[0];
+    *element(&v) = 2;
+    *first
+}
+pub fn miri_element_mut() -> u8 {
+    let mut v = black_box(vec![1]);
+    *element_mut(&mut v) = 2;
+    v[0]
+}
+pub fn miri_element_beside_ub() -> u8 {
+    let v = black_box(vec![1]);
+    let first = &v[0];
+    *element_beside(&v, &mut &1) = 2;
+    *first
+}
+pub fn miri_element_mut_beside() -> u8 {
+    let mut v = black_box(vec![1]);
+    *element_mut_beside(&mut v, &mut &1) = 2;
+    v[0]
+}
+pub fn miri_put_back_ub() -> u8 {
+    let mut b = buffer(1);
+    let p = b.data.as_mut_ptr();
+    put_back(&mut b);
+    unsafe { *p = 3 };
+    b.data[0]
+}
+pub fn miri_put_back_beside_ub() -> u8 {
+    let (mut b, two) = (buffer(1), black_box(2));
+    let p = b.data.as_mut_ptr();
+    put_back_beside(&mut b, &mut &two);
+    unsafe { *p = 3 };
+    b.data[0]
+}
+fn empty_at(p: *mut u8) -> Vec<u8> {
+    unsafe { Vec::from_raw_parts(p, 0, 0) }
+}
+pub fn miri_enlarge_ub() -> u8 {
+    let (mut one, two) = (black_box(1), black_box(2));
+    let mut b = Buffer { count: 0, data: empty_at(&raw mut one) };
+    enlarge(&mut b, &mut &two);
+    drop(b);
+    one
+}
+pub fn miri_count_beside_empty() -> u8 {
+    let (mut one, two) = (black_box(1), black_box(2));
+    let mut b = Buffer { count: 0, data: empty_at(&raw mut one) };
+    count_beside_empty(&mut b, &mut &two);
+    b.count as u8
+}
+pub fn miri_store_empty() -> u8 {
+    let mut one = black_box(1);
+    let b = Buffer { count: 0, data: empty_at(&raw mut one) };
+    let mut slot = &[];
+    store_empty(&b, &mut slot);
+    slot.len() as u8
+}
+pub fn miri_leak_buffer() -> u8 {
+    let mut b = buffer(1);
+    let p = b.data.as_mut_ptr();
+    leak_buffer(&mut b);
+    drop(unsafe { Vec::from_raw_parts(p, 0, 1) });
+    b.data.len() as u8
+}
+pub fn miri_count_mut_leaked() -> u8 {
+    let mut b = buffer(1);
+    let p = b.data.as_mut_ptr();
+    leak_buffer(&mut b);
+    *count_mut(&mut b) = 2;
+    drop(unsafe { Vec::from_raw_parts(p, 0, 1) });
+    b.count as u8
+}
+pub fn miri_write_empty_new() -> u8 {
+    let mut one = black_box(1);
+    let mut other = &mut one;
+    write_empty(&mut Vec::new(), &mut other);
+    *other
+}
+pub fn miri_write_empty_beside_new() -> u8 {
+    let one = black_box(1);
+    write_empty_beside(&mut Vec::new(), &one);
+    one
+}
+pub fn miri_write_empty() -> u8 {
+    let (mut v, mut one) = (black_box(vec![1]), black_box(1));
+    let mut other = &mut one;
+    write_empty(&mut v, &mut other);
+    *other
+}
+pub fn miri_write_empty_ub() -> u8 {
+    let mut one = black_box(1);
+    let p = &raw mut one;
+    let mut other = unsafe { &mut *p };
+    write_empty(&mut empty_at(p), &mut other);
+    *other
+}
+pub fn miri_write_empty_shared_ub() -> u8 {
+    let mut one = black_box(1);
+    let p = &raw mut one;
+    let mut other = unsafe { &mut *p };
+    write_empty_shared(&empty_at(p), &mut other);
+    *other
+}
+pub fn miri_read_empty_ub() -> u8 {
+    let mut one = black_box(1);
+    let p = &raw mut one;
+    let mut other = unsafe { &mut *p };
+    *other = 2;
+    let byte = read_empty(&empty_at(p), &mut other);
+    *other = 3;
+    byte
+}
+pub fn miri_use_empty() -> u8 {
+    let mut pair = [1_u8, black_box(5)];
+    let p = &raw mut pair as *mut u8;
+    use_empty(&empty_at(unsafe { p.add(1) }))
+}
+pub fn miri_use_empty_twin_ub() -> u8 {
+    let mut pair = [1_u8, black_box(5)];
+    let p = &raw mut pair as *mut u8;
+    use_empty(&empty_at(ptr::without_provenance_mut(p.addr() + 1)))
+}
+pub fn miri_write_other() -> u8 {
+    let mut one = black_box(1);
+    let p = &raw mut one;
+    let mut other = unsafe { &mut *p };
+    write_other(&empty_at(p), &mut other);
+    *other
+}
+pub fn miri_write_passed() -> u8 {
+    let (mut one, two) = (black_box(1), black_box(2));
+    let p = &raw mut one;
+    write_passed(&empty_at(p), unsafe { &mut *p }, &mut &two);
+    one
+}
+pub fn miri_write_empty_beside_ub() -> u8 {
+    let mut pair = [1, black_box(1)];
+    let p = &raw mut pair as *mut u8;
+    let (first, second) = unsafe { (&*p, &mut *p.add(1)) };
+    write_empty_beside(&mut empty_at(unsafe { p.add(1) }), first);
+    *second
+}
+pub fn miri_has_address() -> u8 {
+    let mut one = black_box(1);
+    has_address(&[empty_at(&raw mut one)])
+}
+fn slab(mapping: Option<Vec<usize>>) -> Slab {
+    Slab { data: black_box(vec![1, 5]), count: 2, symbol_size: 1, mapping: black_box(mapping) }
+}
+pub fn miri_pair_mut() -> u8 {
+    let mut slab = slab(None);
+    let (dest, src) = pair_mut(&mut slab, 0, 1);
+    dest[0] += src[0];
+    slab.data[0]
+}
+pub fn miri_pair_mut_mapped() -> u8 {
+    let mut slab = slab(Some(vec![1, 0]));
+    let (dest, src) = pair_mut(&mut slab, 0, 1);
+    dest[0] += 2 * src[0];
+    slab.data[1]
+}
+pub fn miri_pair_mut_empty() -> u8 {
+    let mut slab = slab(Some(Vec::new()));
+    let call = std::panic::AssertUnwindSafe(|| _ = pair_mut(&mut slab, 0, 1));
+    std::panic::catch_unwind(call).is_err() as u8
+}
+pub fn miri_pop_and_write() -> u8 {
+    let (mut v, mut first) = (black_box(vec![0..5]), 1);
+    pop_and_write(&mut v, &mut first) as u8 + first + v.len() as u8
+}
+pub fn miri_take_and_write() -> u8 {
+    let (mut data, mut first) = (black_box(Some(vec![5])), 1);
+    let taken = take_and_write(&mut data, &mut first).unwrap();
+    taken[0] + first + data.is_some() as u8
+}
+pub fn miri_write_and_sum() -> u8 {
+    let mut first = 1;
+    write_and_sum(&mut first, black_box(vec![Byte(3), Byte(4)])) + first
+}
+pub fn miri_set_element() -> u8 {
+    let v = black_box(vec![Cell::new(1)]);
+    set_element(&v, &5) + v[0].get()
+}
+fn cells() -> Cells {
+    Cells { count: Cell::new(0), data: black_box(vec![Cell::new(1)]) }
+}
+pub fn miri_view_first_ub() -> u8 {
+    let c = cells();
+    let first = view_first(&c);
+    c.data[0].set(2);
+    *first
+}
+pub fn miri_count_up() -> u8 {
+    let c = cells();
+    count_up(&c);
+    c.count.get() as u8 + c.data[0].get()
+}
+fn in_cell(byte: u8) -> InCell {
+    InCell { count: Cell::new(0), data: Cell::new(black_box(vec![byte])) }
+}
+pub fn miri_share_in_cells_ub() -> u8 {
+    let (a, b) = (in_cell(1), in_cell(5));
+    share_in_cells(&a, &b);
+    a.data.take()[0] + b.data.take()[0]
+}
+pub fn miri_count_up_text() -> u8 {
+    let data = Cell::new(black_box("a".to_string()));
+    let c = TextInCell { count: Cell::new(0), data };
+    count_up_text(&c);
+    c.count.get() as u8 + c.data.take().len() as u8
+}
+pub fn miri_count_up_box() -> u8 {
+    let c = BoxInCell { count: Cell::new(0), data: Cell::new(Box::new(black_box(1))) };
+    count_up_box(&c);
+    c.count.get() as u8 + *c.data.into_inner()
+}
 "#;
 
 /// Watches every run, as the claims about a program with unsafe code do. The
@@ -1154,6 +1830,10 @@ attribute [local instance] watchedRuns
 
 private def returnsTb : Option (StepResult StateTb TerminalOut) → Bool
   | some (.done (.returned _)) => true
+  | _ => false
+
+private def abortsTb : Option (StepResult StateTb TerminalOut) → Bool
+  | some (.done (.aborted _)) => true
   | _ => false
 
 private def endsTb : StepResult StateTb TerminalOut → Bool
@@ -1166,6 +1846,11 @@ private noncomputable def lastStateTb : Nat → Program → StateTb → Option S
     match evalStepTbWith p { bodyMeta := [] } 0 s with
     | .step s' => lastStateTb n p s'
     | _ => some s
+
+/-- Whether the machine does not admit this step. -/
+private def stopsTb : Option (StepResult StateTb TerminalOut) → Bool
+  | some (.fault .unsupported) => true
+  | _ => false
 
 /-- The last step of the run, if it starts. -/
 private noncomputable def endTb (p : Program) (q : Query) :
@@ -1210,6 +1895,15 @@ private noncomputable def endlessTb (kept : Bool) (p : Program) (q : Query) :
       | some s => if kept then tbUsesKept p.vtables s
         else !tbUsesKept p.vtables s
 
+/-- Whether the claims about the first body of `p` leave out the caller `q`,
+because a `Vec` without a buffer has a pointer with provenance. -/
+private noncomputable def leftOutTb (p : Program) (q : Query) : Bool :=
+  match Trusted.MirSemantics.getElem? p.bodies p.entryDefId with
+  | none => false
+  | some body => asksPlainVecsTb body &&
+    !emptyVecsPlainTb ((body.locals.drop 1).take body.argumentCount) q.args
+      q.callerMem
+
 /-- Whether the claims about the first body of `p` cover `q`. -/
 private noncomputable def coveredTb (p : Program) (q : Query) : Prop :=
   ∃ body, Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some body ∧
@@ -1218,13 +1912,16 @@ private noncomputable def coveredTb (p : Program) (q : Query) : Prop :=
 private theorem covered {p : Program} {q : Query} (body : Body)
     (hbody : Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some body)
     (hvalid : ValidEntryArgsTb body q)
-    (hplain : asksPlainBytesTb body = false ∨
-      callerBytesPlainTb q.callerMem = true) : coveredTb p q := by
+    (hbytes : asksPlainBytesTb body = false ∨
+      callerBytesPlainTb ((body.locals.drop 1).take body.argumentCount)
+        q.args q.callerMem = true)
+    (hvecs : asksPlainVecsTb body = false ∨
+      emptyVecsPlainTb ((body.locals.drop 1).take body.argumentCount)
+        q.args q.callerMem = true) : coveredTb p q := by
   refine ⟨body, hbody, ?_⟩
   unfold ClaimEntryTb
-  cases h : asksPlainBytesTb body with
-  | false => exact hvalid
-  | true => exact ⟨hvalid, hplain.resolve_left (by rw [h]; decide)⟩
+  cases h : asksPlainBytesTb body <;> cases h' : asksPlainVecsTb body <;>
+    simp_all
 ";
 
 /// A caller that uses what the function has left.
@@ -1240,18 +1937,25 @@ enum Caller {
     /// It waits forever, because the function never returns. Miri cannot run
     /// this one.
     Waits,
+    /// It reads this byte at the end, but the claims leave it out. Another
+    /// caller stands for it.
+    LeftOut(u8),
 }
 
 /// What the Lean machine says about the function.
 #[derive(Clone, Copy, PartialEq)]
 enum End {
     Returns,
+    /// The function panics, which aborts the program here.
+    Aborts,
     /// It refuses the end of the run.
     Refused,
     /// The run never ends, and the claims refuse it.
     Endless,
     /// The run never ends, and the claims do not refuse it.
     Loops,
+    /// It refuses a step before that.
+    Stops,
     /// The function itself has undefined behavior.
     Faults,
 }
@@ -1317,10 +2021,19 @@ fn reached(query: &LeanQuery) -> LeanQuery {
     query
 }
 
+/// `Buffer { count: 0, data }` in allocation `alloc_id`, and before it the
+/// `Vec` `data` with one element in allocation `buffer`.
+fn buffer(alloc_id: u64, buffer: u64) -> LeanAllocation {
+    let word = |n: u64, prov| le_bytes_with_prov(&n.to_le_bytes(), prov);
+    let mut handle = allocation(alloc_id, 3, &[], None);
+    handle.bytes = [word(0, None), word(1, None), word(0, Some(buffer)), word(1, None)].concat();
+    handle
+}
+
 #[test]
 fn run_end_tb_differential_probes_pass_live() {
-    use Caller::{Impossible, Reads, Undefined, Waits};
-    use End::{Endless, Faults, Loops, Refused, Returns};
+    use Caller::{Impossible, LeftOut, Reads, Undefined, Waits};
+    use End::{Aborts, Endless, Faults, Loops, Refused, Returns, Stops};
 
     let env = LiveV2Env::prepare();
     let work = tempfile::Builder::new()
@@ -1434,6 +2147,108 @@ fn run_end_tb_differential_probes_pass_live() {
         query.args.insert(0, slice_arg(Some(alloc_id), 0, 1));
         query
     };
+    // Allocations 2 and 4 have a `Buffer`, `Cells`, or `InCell` each, whose
+    // vectors have the bytes 1 and 5 in the allocations 3 and 5. The `Vec`
+    // starts at byte 8.
+    let buffers = |pointers: &[(u64, u64)], byte: Option<u128>| LeanQuery {
+        args: pointers
+            .iter()
+            .map(|(alloc_id, offset)| ptr_arg(Some(*alloc_id), *offset))
+            .chain(byte.map(|byte| scalar_val(LeanIntWidth::I8, byte)))
+            .collect(),
+        caller_mem: vec![
+            buffer(2, 3),
+            allocation(3, 0, &[1], None),
+            buffer(4, 5),
+            allocation(5, 0, &[5], None),
+        ],
+    };
+    let one = |byte| buffers(&[(2, 0)], byte);
+    let two = || buffers(&[(2, 0), (4, 0)], None);
+    let mut held = one(None);
+    held.args[0] = LeanVal::Tuple(vec![held.args[0].clone(), scalar_val(LeanIntWidth::I8, 0)]);
+    let mut maybe = one(None);
+    let some = Box::new(LeanVal::Tuple(maybe.args.clone()));
+    maybe.args = vec![LeanVal::AdtVal { variant: 1, payload: some }];
+    let flags = |byte| buffers(&[(2, 8)], Some(byte));
+    let vector = || buffers(&[(2, 8)], None);
+    // And a reference to a reference to the other buffer.
+    let and_other = |mut query: LeanQuery| {
+        query.args.push(ptr_arg(Some(8), 0));
+        query.caller_mem.push(allocation(8, 3, &[0; 8], Some(5)));
+        query
+    };
+    let beside = and_other(vector());
+    let mut of_cells = vector();
+    of_cells.args.push(ptr_arg(Some(5), 0));
+    let mut within = vector();
+    within.args.push(ptr_arg(Some(8), 0));
+    within.caller_mem.push(allocation(8, 3, &[0; 8], Some(3)));
+    // A `Buffer` whose `Vec` has the capacity 0, although its pointer leads to
+    // allocation 3.
+    let without_buffer = |mut query: LeanQuery| {
+        for word in [8..16, 24..32] {
+            let zero = le_bytes_with_prov(&[0; 8], None);
+            query.caller_mem[0].bytes[word].clone_from_slice(&zero);
+        }
+        query
+    };
+    let unowned = without_buffer(and_other(one(None)));
+    // A `Vec` without a buffer in allocation 6, whose pointer has the bytes of
+    // `pointer`, and an argument that leads to allocation 2.
+    let empty = |pointer: u64, prov, last| {
+        let mut empty = allocation(6, 3, &[0; 8], None);
+        empty.bytes.extend(le_bytes_with_prov(&pointer.to_le_bytes(), prov));
+        empty.bytes.extend(le_bytes_with_prov(&[0; 8], None));
+        let caller_mem =
+            vec![empty, allocation(2, 0, &[1, 1], None), allocation(3, 3, &[0; 8], Some(2))];
+        on(&[6, last], None, caller_mem)
+    };
+    let alone = |pointer, prov| {
+        let mut alone = empty(pointer, prov, 2);
+        alone.args.truncate(1);
+        alone
+    };
+    let mut passed_empty = and_other(empty(2 << 32, None, 2));
+    passed_empty.caller_mem.push(allocation(5, 0, &[1], None));
+    let mut addressed = empty(2 << 32, None, 2);
+    addressed.args = vec![slice_arg(Some(6), 0, 1)];
+    // A `Slab` in allocation 2, with the symbols 1 and 5 in allocation 3. Its
+    // `mapping` has the capacity `cap`, a pointer, and the length `len`. This
+    // capacity says that there is none.
+    let none = u64::MAX;
+    let slab = |cap: u64, pointer: u64, prov, len: u64| {
+        let word = |n: u64, prov| le_bytes_with_prov(&n.to_le_bytes(), prov);
+        let mut slab = allocation(2, 3, &[], None);
+        slab.bytes = [
+            [word(2, None), word(0, Some(3)), word(2, None)].concat(),
+            [word(2, None), word(1, None)].concat(),
+            [word(cap, None), word(pointer, prov), word(len, None)].concat(),
+        ]
+        .concat();
+        let mut indices = allocation(5, 3, &1_u64.to_le_bytes(), None);
+        indices.bytes.extend(word(0, None));
+        let mut query = on(&[2], None, vec![slab, allocation(3, 0, &[1, 5], None), indices]);
+        query.args.extend([0, 1].map(|i| scalar_val(LeanIntWidth::Isize, i)));
+        query
+    };
+    // A reference to a vector with one element, which is `0..5` or the byte 5
+    // in allocation 5, and one to allocation 2.
+    let stack = |element| LeanQuery {
+        args: vec![ptr_arg(Some(6), 8), ptr_arg(Some(2), 0)],
+        caller_mem: vec![buffer(6, 5), element, allocation(2, 0, &[1], None)],
+    };
+    let mut range = allocation(5, 3, &[0; 8], None);
+    range.bytes.extend(le_bytes_with_prov(&[5, 0, 0, 0, 0, 0, 0, 0], None));
+    // Two bytes in a vector that the function gets by value.
+    let mut summed = with(&[2], None);
+    let pointer = LeanPtrVal { alloc_id: Some(3), offset_bytes: 0, width: LeanIntWidth::Isize };
+    summed.args.push(LeanVal::Vec { ptr: pointer, cap: 2, len: 2 });
+    summed.caller_mem = vec![allocation(2, 0, &[1], None), allocation(3, 0, &[3, 4], None)];
+    // Allocation 2 has a `BoxInCell` with the byte 1 in allocation 3.
+    let mut boxed = allocation(2, 3, &[0; 8], None);
+    boxed.bytes.extend(le_bytes_with_prov(&[0; 8], Some(3)));
+    let boxed = on(&[2], None, vec![boxed, allocation(3, 0, &[1], None)]);
     let probes = [
         ("store_local_ub", "store_local", with(&[3], Some(7)), Undefined, Refused),
         ("store_holder_ub", "store_holder", with(&[3], Some(7)), Undefined, Refused),
@@ -1609,6 +2424,86 @@ fn run_end_tb_differential_probes_pass_live() {
         ("store_in_str_ub", "store_in_str", text(2, Some(0xC3)), Undefined, Refused),
         ("as_text", "as_text", text(2, None), Reads(1), Returns),
         ("as_text_ub", "as_text", text(14, None), Undefined, Refused),
+        // A safe caller has other references to the buffer meanwhile, which a
+        // write ends, also if a later one restores the byte.
+        ("write_beside_lent", "write_beside_lent", within, Impossible, Returns),
+        ("write_as_ptr_ub", "write_as_ptr", vector(), Undefined, Faults),
+        ("read_lent", "read_lent", one(None), Reads(2), Returns),
+        ("write_lent_ub", "write_lent", one(None), Undefined, Refused),
+        ("write_lent_back_ub", "write_lent_back", one(None), Undefined, Refused),
+        ("write_lent_and_panic_ub", "write_lent_and_panic", one(None), Undefined, Refused),
+        ("write_held_and_panic_ub", "write_held_and_panic", held, Undefined, Refused),
+        ("write_held_and_loop_ub", "write_held_and_loop", maybe, Undefined, Endless),
+        ("count_mut", "count_mut", one(None), Reads(3), Returns),
+        ("len_mut_ub", "len_mut", one(None), Undefined, Refused),
+        ("data_mut", "data_mut", one(None), Reads(3), Returns),
+        ("lengthen_ub", "lengthen", one(None), Undefined, Refused),
+        ("share_buffer_ub", "share_buffer", two(), Undefined, Refused),
+        ("swap_buffers", "swap_buffers", two(), Reads(5), Returns),
+        ("store_element", "store_element", flags(1), Reads(1), Returns),
+        ("store_element_ub", "store_element", flags(2), Undefined, Refused),
+        ("write_past_ub", "write_past", vector(), Undefined, Faults),
+        ("element_ub", "element", vector(), Undefined, Refused),
+        ("element_mut", "element_mut", vector(), Reads(2), Returns),
+        ("element_beside_ub", "element_beside", beside.clone(), Undefined, Refused),
+        ("element_mut_beside", "element_mut_beside", beside.clone(), Reads(2), Returns),
+        ("put_back_ub", "put_back", one(None), Undefined, Refused),
+        ("put_back_beside_ub", "put_back_beside", and_other(one(None)), Undefined, Refused),
+        ("enlarge_ub", "enlarge", unowned.clone(), Undefined, Refused),
+        ("count_beside_empty", "count_beside_empty", unowned.clone(), Reads(1), Returns),
+        // A reference may have the pointer, because it leads to no bytes.
+        ("store_empty", "store_empty", unowned, Reads(0), Returns),
+        // The caller of this function can go on, but the claims about
+        // `count_mut` leave out the `Vec` that it got.
+        ("leak_buffer", "leak_buffer", one(None), Reads(0), Returns),
+        ("count_mut_leaked", "count_mut", without_buffer(one(None)), LeftOut(2), Refused),
+        ("write_empty", "write_empty", beside, Reads(1), Returns),
+        // The pointer of `Vec::new()` is no address of anything.
+        ("write_empty_new", "write_empty", empty(1, None, 3), Reads(1), Returns),
+        ("write_empty_ub", "write_empty", empty(0, Some(2), 3), Undefined, Refused),
+        ("write_empty_shared_ub", "write_empty_shared", empty(0, Some(2), 3), Undefined, Faults),
+        ("read_empty_ub", "read_empty", empty(0, Some(2), 3), Undefined, Refused),
+        // It does not use the pointer.
+        ("write_other", "write_other", empty(0, Some(2), 3), Reads(2), Returns),
+        // What this function does is fine for the first caller. The claims
+        // leave that one out, but not the one with the same address and without
+        // provenance, for which the function has undefined behavior.
+        ("use_empty", "use_empty", alone(1, Some(2)), LeftOut(5), Refused),
+        ("use_empty_twin_ub", "use_empty", alone((2 << 32) + 1, None), Undefined, Faults),
+        // The claims about these functions cover only a caller whose pointer
+        // has no provenance (`emptyVecsPlainTb`). It is the address of a byte
+        // of allocation 2.
+        ("write_passed", "write_passed", passed_empty, Reads(2), Returns),
+        (
+            "write_empty_beside_ub",
+            "write_empty_beside",
+            empty((2 << 32) + 1, None, 2),
+            Undefined,
+            Faults,
+        ),
+        ("write_empty_beside_new", "write_empty_beside", empty(1, None, 2), Reads(1), Returns),
+        // The `Vec` can also be in a slice, or in an `Option`.
+        ("has_address", "has_address", addressed, Reads(1), Returns),
+        ("pair_mut", "pair_mut", slab(none, 0, None, 0), Reads(6), Returns),
+        ("pair_mut_mapped", "pair_mut", slab(2, 0, Some(5), 2), Reads(7), Returns),
+        ("pair_mut_empty", "pair_mut", slab(0, 8, None, 0), Reads(1), Aborts),
+        ("pop_and_write", "pop_and_write", stack(range), Reads(7), Returns),
+        (
+            "take_and_write",
+            "take_and_write",
+            stack(allocation(5, 0, &[5], None)),
+            Reads(7),
+            Returns,
+        ),
+        ("write_and_sum", "write_and_sum", summed, Reads(9), Returns),
+        ("set_element", "set_element", of_cells, Reads(7), Stops),
+        // The model does not track which vectors have cells, so it refuses
+        // `count_up` too, which is sound.
+        ("view_first_ub", "view_first", one(None), Undefined, Refused),
+        ("count_up", "count_up", one(None), Reads(2), Refused),
+        ("share_in_cells_ub", "share_in_cells", two(), Undefined, Refused),
+        ("count_up_text", "count_up_text", one(None), Reads(2), Stops),
+        ("count_up_box", "count_up_box", boxed, Reads(2), Stops),
     ];
 
     let source = work_dir.join("run_end_tb.rs");
@@ -1619,22 +2514,29 @@ fn run_end_tb_differential_probes_pass_live() {
     let compiled = env.capture_and_compile_v3_tb(&work_dir, "run_end_tb", &source, &selected);
 
     let mut lean = format!("{BATCH_TB_LEAN_PREAMBLE}{RUN_END_LEAN}\n");
-    for (id, function, query, _, end) in &probes {
+    for (id, function, query, caller, end) in &probes {
         let run = format!("prog_{function} {}", render_lean_query_literal(&reached(query)));
         let check = match end {
             Returns => format!("returnsTb (endTb {run})"),
+            Aborts => format!("abortsTb (endTb {run})"),
             Refused => format!("refusedAtEndTb {run}"),
             Endless => format!("endlessTb false {run}"),
             Loops => format!("endlessTb true {run}"),
+            Stops => format!("(stopsTb (endTb {run}) && !refusedAtEndTb {run})"),
             Faults => format!("isUbTb (endTb {run})"),
         };
         lean.push_str(&format!("theorem case_{id} : {check} = true := by decide +kernel\n"));
-        // The claims cover every caller here. So the ones about a function are
-        // false if the run for one of its callers does not return.
+        if let LeftOut(_) = caller {
+            let theorem = format!("theorem left_out_{id} : leftOutTb {run} = true");
+            lean.push_str(&format!("{theorem} := by decide +kernel\n"));
+            continue;
+        }
+        // The claims cover every other caller here. So the ones about a
+        // function are false if the run for one of its callers does not return.
         lean.push_str(&format!(
             "theorem entry_{id} : coveredTb {run} :=\n\
              \x20 covered _ rfl (by unfold ValidEntryArgsTb ValidEntryArgsTbWith; decide +kernel)\n\
-             \x20   (by decide +kernel)\n"
+             \x20   (by decide +kernel) (by decide +kernel)\n"
         ));
     }
     env.check_lean_file(&work_dir, &compiled.lean_path, "RunEndTb.lean", &lean);
@@ -1646,7 +2548,7 @@ fn run_end_tb_differential_probes_pass_live() {
         .iter()
         .filter_map(|(id, _, _, caller, _)| {
             let (expected, result) = match caller {
-                Reads(byte) => (Expectation::Pass, Some(value(*byte))),
+                Reads(byte) | LeftOut(byte) => (Expectation::Pass, Some(value(*byte))),
                 Undefined => (Expectation::Ub, None),
                 Impossible | Waits => return None,
             };
@@ -1657,7 +2559,7 @@ fn run_end_tb_differential_probes_pass_live() {
     for (id, _, _, caller, _) in &probes {
         let miri = || observed_to_leg(&outcomes[*id]);
         match caller {
-            Reads(byte) => {
+            Reads(byte) | LeftOut(byte) => {
                 assert_eq!(miri(), LegOutcome::Ok(canonical_mir_value(&value(*byte))), "{id}");
             }
             Undefined => assert!(matches!(miri(), LegOutcome::Ub(_)), "{id}: {:?}", miri()),

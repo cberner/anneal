@@ -119,7 +119,7 @@ pub fn pass(v: Vec<Packed>) -> Vec<Packed> { v }
 /// The definitions that run a probe, for a machine that watches the run. The
 /// claims about a program with raw pointers are about that one. It knows
 /// whether the program has function pointers.
-fn watched_preamble() -> String {
+pub(super) fn watched_preamble() -> String {
     let (imports, definitions) =
         BATCH_TB_LEAN_PREAMBLE.split_once("\nprivate ").expect("find the first definition");
     format!("{imports}\nattribute [local instance] watchedRuns\n\nprivate {definitions}")

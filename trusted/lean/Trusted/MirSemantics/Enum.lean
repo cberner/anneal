@@ -1043,9 +1043,11 @@ mutual
   Owned data that contains a handle is never `isSupportedV2DataTy`: it may
   sit in a local, behind a reference, in a heap buffer, or in a fixed-size
   array of owned data, but behind a raw pointer only in a slice whose length
-  that pointer serves to read (`tyHasHandleSlicePtrV2`). So the model's byte
-  encoding of a handle (`encodeValV2`) is never observable by reinterpreting
-  bytes. -/
+  that pointer serves to read (`tyHasHandleSlicePtrV2`). So in Profile v2, the
+  model's byte encoding of a handle (`encodeValV2`) is never observable by
+  reinterpreting bytes. In Profile v3, a raw pointer to a neighboring field can
+  reach a `Vec` (`bodyMixesHeapHandleAndRawPtrTb`), whose encoding is the layout
+  that capture checks. -/
   noncomputable def isOwnedDataTyV2 : MirTy → Bool
     | .opaqueBoxedError | .opaquePanicLocation => true
     | .opaqueHandle l => opaqueHandleAdmitted l
@@ -2875,8 +2877,8 @@ mutual
   only as a temporary to read the slice length (`isFakePtrMetadataLocalV2`).
   - `bodyMixesRefsAndRawPtrsV2` counts it as a reference. So in a body with it,
     every raw pointer is such a temporary. An external function has none.
-  - Under Tree Borrows, `bodyMixesHeapHandleAndRawPtrTb` does the same with
-    every type that leads to a heap buffer.
+  - Under Tree Borrows, `bodyMixesHeapHandleAndRawPtrTb` refuses every other
+    local with it (`bodyUsesHandleSlicePtrTb`).
   - Concurrent programs refuse it (`bodyOnlySequentialV2`). A
     `ConcurrentLibClaim` has no such check of a body (#235). On a concurrent
     machine, the pointer is in no operand of an assignment

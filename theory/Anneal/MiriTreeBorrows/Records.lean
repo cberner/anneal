@@ -24,9 +24,10 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp
 # A Borrow Tree Does Not Forget
 
 The end of a watched run sees in the borrow trees for which bytes the run used a
-pointer of its caller (`tbPointersKept`). That is only right if no later step
-takes such a record away. The machine changes the trees with five functions, and
-each of them keeps all records (`Later`):
+pointer of its caller (`tbPointersKept`), and where a write ended a reference of
+the caller (`tbReadOnlyKept`). That is only right if no later step takes such a
+record away. The machine changes the trees with five functions, and each of them
+keeps all records (`Later`):
 
 - `tbAccessMem`, for an access,
 - `tbReborrowOnePtr`, which adds a tag,
@@ -693,6 +694,36 @@ theorem used_beside {st st' : StateTb} {aid : AllocId} {t : MiriAllocTree}
       exact Nat.lt_irrefl _ (Nat.lt_of_lt_of_le hb (Nat.le_trans ho h1))
     | inr hb =>
       exact Nat.lt_irrefl _ (Nat.lt_of_lt_of_le h2 (Nat.le_trans hn hb))
+
+/-- If a write has ended the reference with the tag `tag` at one of the `size`
+bytes at `off`, then the caller cannot read them all through it in any later
+state. So the end of a run sees that write (`tbReadOnlyKept`). -/
+theorem ended_at {st st' : StateTb} {aid : AllocId} {t : MiriAllocTree}
+    {next tag x off size : Nat} {loc : MiriLocState}
+    (later : Later next st.tbState st'.tbState) (known : tag < next)
+    (tree : miriFindAllocTree? aid st.tbState.allocTrees = some t)
+    (state : StateAt t.segments tag x loc)
+    (ended : miriPermIsDisabled loc.perm = true)
+    (first : off ≤ x) (last : x < off + size) :
+    tbReadable st' aid off size tag = false := by
+  let ⟨t', ht, hk⟩ := later aid t tree
+  let ⟨loc', ⟨seg, hm, h1, h2, e, he, hl⟩, hl'⟩ := hk tag x loc known state
+  unfold tbReadable
+  rw [ht]
+  refine bool_eq_false_of_ne_true fun hall => ?_
+  have hs := Prune.all_mem hall hm
+  have ho : miriSegmentOverlaps off size seg = true := by
+    refine Segments.overlaps_iff.mpr ⟨Nat.pos_of_ne_zero fun h => ?_,
+      Nat.pos_of_ne_zero fun h => ?_, Nat.lt_of_le_of_lt h1 last,
+      Nat.lt_of_le_of_lt first h2⟩
+    · rw [h] at last
+      exact Nat.lt_irrefl _ (Nat.lt_of_lt_of_le last first)
+    · rw [h] at h2
+      exact Nat.lt_irrefl _ (Nat.lt_of_lt_of_le h2 h1)
+  rw [he, ho] at hs
+  dsimp only at hs
+  rw [hl, hl'.2 ended] at hs
+  cases hs
 
 end Anneal.MiriTreeBorrows
 

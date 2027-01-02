@@ -252,6 +252,34 @@ through a tag that was made from it. -/
   .check ⟨fun here has _ E => !here i || has i || unused tag E,
     fun h1 h2 _ _ => by rw [h1 i, h2 i]⟩
 
+/-- `run` with functions in place of the lists. -/
+@[expose] def runAt (here has : Nat → Bool) :
+    List Op → List MiriFrameProtectors → List MiriTopoNode →
+      List MiriTagEntry → Bool
+  | [], _, _, _ => true
+  | op :: ops, F, T, E =>
+    match op.byte here has F T E with
+    | none => false
+    | some E' => runAt here has ops (op.frames F) (op.tree here T) E'
+
+theorem runAt_congr {here here' has has' : Nat → Bool}
+    (h1 : ∀ i, here i = here' i) (h2 : ∀ i, has i = has' i) :
+    ∀ (ops : List Op) (F : List MiriFrameProtectors) (T : List MiriTopoNode)
+      (E : List MiriTagEntry), runAt here has ops F T E = runAt here' has' ops F T E
+  | [], _, _, _ => rfl
+  | op :: ops, F, T, E => by
+    unfold runAt
+    rw [byte_congr h1 h2 op, tree_congr h1 op]
+    cases op.byte here' has' F T E with
+    | none => rfl
+    | some _ => exact runAt_congr h1 h2 ops _ _ _
+
+/-- A check that the execution could also go on with `ops`. Its frames are
+`F`. -/
+@[expose] def also (F : List MiriFrameProtectors) (ops : List Op) : Op :=
+  .check ⟨fun here has T E => runAt here has ops F T E,
+    fun h1 h2 T E => runAt_congr h1 h2 ops F T E⟩
+
 /-- The tree and the states of an allocation that no reborrow has reached. -/
 @[expose] def rootTree : List MiriTopoNode := [⟨0, none, []⟩]
 
@@ -820,6 +848,17 @@ private theorem run_cons {op : Op} {here has : List Bool}
   | none => rw [hb] at h; cases h
   | some E' => rw [hb] at h; exact ⟨E', rfl, h⟩
 
+private theorem runAt_lists {here has : List Bool} : ∀ (ops : List Op)
+    {F : List MiriFrameProtectors} {T : List MiriTopoNode}
+    {E : List MiriTagEntry},
+    runAt (bitAt here) (bitAt has) ops F T E = run here has ops F T E
+  | [], _, _, _ => rfl
+  | op :: ops, F, T, E => by
+    unfold runAt run
+    cases op.byte (bitAt here) (bitAt has) F T E with
+    | none => rfl
+    | some _ => exact runAt_lists ops
+
 private theorem guarded_none {here : Nat → Bool} :
     ∀ {F : List MiriFrameProtectors},
       (∀ f, f ∈ F → ∀ p, p ∈ f.protectedTags → here p.1 = false) →
@@ -859,6 +898,27 @@ theorem Runs.has_tree {i : Nat} (h : Runs spans root tags st F ops)
     ∃ t, miriFindAllocTree? (spanAt spans i).aid st.allocTrees = some t :=
   let ⟨_, _, _, _, _, _, ⟨_, hf, _⟩, _⟩ := h.each _ (spanAt_mem spans i hi)
   ⟨_, hf⟩
+
+/-- The execution can go on with either of two scripts. -/
+theorem Runs.also {alt : List Op}
+    (h : Runs spans root tags st F (also F alt :: ops)) :
+    Runs spans root tags st F alt ∧ Runs spans root tags st F ops := by
+  have both : ∀ {here has : List Bool} {T : List MiriTopoNode}
+      {E : List MiriTagEntry},
+      run here has (Script.also F alt :: ops) F T E = true →
+        run here has alt F T E = true ∧ run here has ops F T E = true := by
+    intro here has T E hrun
+    let ⟨E', hE, hR⟩ := run_cons hrun
+    have hE : (if runAt (bitAt here) (bitAt has) alt F T E then some E
+      else none) = some E' := hE
+    rw [runAt_lists] at hE
+    cases ha : run here has alt F T E with
+    | false => rw [ha] at hE; cases hE
+    | true => rw [ha] at hE; cases hE; exact ⟨rfl, hR⟩
+  exact ⟨{ h with each := fun s hs => (h.each s hs).imp fun _ _ _ hrun =>
+      (both hrun).1 },
+    { h with each := fun s hs => (h.each s hs).imp fun _ _ _ hrun =>
+      (both hrun).2 }⟩
 
 private theorem here_self {i : Nat} (h : (spanAt spans i).aid ≠ 0) :
     bitAt (inAlloc (spanAt spans i).aid spans) i = true := by
@@ -2046,7 +2106,7 @@ private theorem read_fresh {st : MiriTbState} {s : Span} {r n len fid : Nat}
         implicit { isFreeze := true } s.off s.size = .ok (st2, n) ∧
       miriPerformRangedAccess st2 s.aid n s.off s.size .read
         .visitChildrenOfAccessed = .ok st3 ∧
-      miriExitCallFrame mem st3 fid = .ok st4 := by
+      miriExitCallFrame mem st3 fid = .ok st4 ∧ SameElse s.aid st st4 := by
   let st1 : MiriTbState := ⟨⟨fid, []⟩ :: st.frames, st.allocTrees⟩
   let own : List MiriFrameProtectors := ⟨fid, [(s.aid, n)]⟩ :: st.frames
   have hother := (other_frames hfid).2
@@ -2100,7 +2160,7 @@ private theorem read_fresh {st : MiriTbState} {s : Span} {r n len fid : Nat}
   have hbit : bitAt [true] 0 = true := rfl
   let ⟨inLoc, outLoc, made, hstates⟩ :=
     newStates_some .shared (miriIsProtectedOpt (some 0)) implicit
-  let ⟨st2, hst2, hf2, h2, _⟩ := h1.reborrow (parent := 0) (new := 1)
+  let ⟨st2, hst2, hf2, h2, hsame2⟩ := h1.reborrow (parent := 0) (new := 1)
     (kind := .shared) (prot := some fid) (implicit := implicit) (P := [1])
     (K' := fun x T E => run [true] (withByte s.aid x [s])
       [.access 0 1 .read, .exit 0] [⟨0, [(0, 1)]⟩] T E) (.head _) hmem hlive
@@ -2132,7 +2192,7 @@ private theorem read_fresh {st : MiriTbState} {s : Span} {r n len fid : Nat}
           | none => rw [ha] at hE; cases hE
           | some E1 => rw [ha] at hE; cases hE; exact ⟨rfl, rfl, E1, rfl, hR⟩)
   have hf2 : st2.frames = own := hf2.trans hreg
-  let ⟨st3, hst3, hf3, h3, _⟩ := h2.access (tag := 1) (kind := .read)
+  let ⟨st3, hst3, hf3, h3, hsame3⟩ := h2.access (tag := 1) (kind := .read)
     (P := [1])
     (K' := fun x T E => run [true] (withByte s.aid x [s]) [.exit 0]
       [⟨0, [(0, 1)]⟩] T E)
@@ -2145,7 +2205,7 @@ private theorem read_fresh {st : MiriTbState} {s : Span} {r n len fid : Nat}
       | false => rw [ht] at hE; cases hE
       | true => rw [ht] at hE; exact ⟨rfl, E', hE, hR⟩)
   have hf3 : st3.frames = own := hf3.trans hf2
-  let ⟨st4, hst4, _⟩ := h3.release (tag := 1) (P := [1])
+  let ⟨st4, hst4, _, _, hsame4⟩ := h3.release (tag := 1) (P := [1])
     (K' := fun _ _ _ => true) (by rw [hf3]; exact hown)
     (fun _ T E hrun => by
       let ⟨E', hE, _⟩ := run_cons hrun
@@ -2158,7 +2218,8 @@ private theorem read_fresh {st : MiriTbState} {s : Span} {r n len fid : Nat}
         cases hr : entriesOf (releaseSegment T [1] 1 ⟨0, 0, E⟩) with
         | none => rw [ht, hr] at hE; cases hE
         | some E1 => exact ⟨rfl, E1, rfl, rfl⟩)
-  refine ⟨st1, st2, st3, miriEndCall st4 fid, hbegin, hst2, hst3, ?_⟩
+  refine ⟨st1, st2, st3, miriEndCall st4 fid, hbegin, hst2, hst3, ?_,
+    (hsame2.trans hsame3).trans hsame4⟩
   unfold miriExitCallFrame
   rw [hf3, hfind]
   dsimp only [miriReleaseTagListForward, List.foldl_cons, List.foldl_nil]
@@ -2169,7 +2230,8 @@ private theorem read_fresh {st : MiriTbState} {s : Span} {r n len fid : Nat}
   rw [hst4]
 
 /-- A call can read a new allocation that the script does not know, as the
-evaluation of a constant makes it. Its root tag `r` is new too. -/
+evaluation of a constant makes it. Its root tag `r` is new too. That changes no
+other tree. -/
 theorem Runs.constant {spans : List Span} {root : AllocId → Nat}
     {tags : Nat → Nat} {st st' : MiriTbState} {F : List MiriFrameProtectors}
     {ops : List Op} {s : Span} {r n len fid : Nat} {implicit : Bool}
@@ -2186,7 +2248,7 @@ theorem Runs.constant {spans : List Span} {root : AllocId → Nat}
         implicit { isFreeze := true } s.off s.size = .ok (st2, n) ∧
       miriPerformRangedAccess st2 s.aid n s.off s.size .read
         .visitChildrenOfAccessed = .ok st3 ∧
-      miriExitCallFrame mem st3 fid = .ok st4 := by
+      miriExitCallFrame mem st3 fid = .ok st4 ∧ SameElse s.aid st' st4 := by
   have hframes := hframes.trans h.frames
   refine read_fresh hr ht hin (by rw [hframes, find_map, hfid]; rfl)
     (fun f hf p hp => ?_) hmem hlive

@@ -31,9 +31,10 @@ their buffers, and the local type check rejects the pointer independently.
   default mode checks for every entry, callee and external function. It holds
   for the data layout of every target.
 - `only_length_of_unmixed_tb` is about `bodyMixesHeapHandleAndRawPtrTb`, which
-  Tree Borrows checks for them. That check exempts two forms of a whole body.
-  Both fix the types of the locals, and none has such a pointer (`arc_locals`,
-  `query_locals`).
+  Tree Borrows checks for them. That check admits some other raw pointers next
+  to a `Vec`, and `bodyUsesHandleSlicePtrTb` is its part about these. It exempts
+  two forms of a whole body. Both fix the types of the locals, and none has such
+  a pointer (`arc_locals`, `query_locals`).
 - `refused_elsewhere` shows some of the types in which `isSupportedV2LocalTy`
   refuses such a pointer.
 -/
@@ -147,6 +148,19 @@ private theorem fake_of_loop_tb {body : Body} {ty : MirTy}
     have h := fake_of_loop_tb ht ordinary (or_false h).2 hi
     rw [Nat.add_assoc, Nat.add_comm 1 i] at h
     exact h
+
+/-- The list of `bodyUsesHandleSlicePtrTb` keeps the type of such a pointer. -/
+private theorem map_keeps {ty : MirTy} (ht : tyHasHandleSlicePtrV2 ty = true) :
+    ∀ {ts : List MirTy} {i : Nat},
+      Trusted.MirSemantics.getElem? ts i = some ty →
+      Trusted.MirSemantics.getElem?
+        (ts.map fun t => if tyHasHandleSlicePtrV2 t then t else .unit) i =
+          some ty
+  | [], _, hi => by cases hi
+  | _ :: _, 0, hi => by
+    cases hi
+    exact congrArg some (ite_eq_left ht)
+  | _ :: ts, i + 1, hi => map_keeps ht (ts := ts) (i := i) hi
 
 /-! ## The Two Exempted Forms -/
 
@@ -433,7 +447,17 @@ theorem only_length_of_unmixed_tb
         have none := query_locals (and_cases (and_cases hq).1).2
         rw [list_has ht hi] at none
         cases none
-      | false => rw [hq] at h; cases h
+      | false =>
+        rw [hq] at h
+        have h : (handlesClosedTb body body || bodyUsesHandleSlicePtrTb body) =
+            false := by
+          cases hc : handlesClosedTb body body || bodyUsesHandleSlicePtrTb body
+              with
+          | false => rfl
+          | true => rw [hc] at h; cases h
+        have h := fake_of_loop_tb hp ordinary (or_false h).2 (map_keeps ht hi)
+        rw [Nat.zero_add] at h
+        exact h
 
 /-! ## Where No Local Has the Pointer -/
 

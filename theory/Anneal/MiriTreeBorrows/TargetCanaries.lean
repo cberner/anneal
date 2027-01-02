@@ -44,6 +44,8 @@ def caller (alignLog2 : Nat) (bs : List UInt8) : CallerMemory :=
 /-- The query with a reference to allocation 1. -/
 def refTo (cm : CallerMemory) : Query := ⟨[.ptr ⟨some 1, 0, .isize⟩], cm⟩
 
+def usizeTy : MirTy := .int .isize false
+
 /-- `fn load(r: &u64) -> u64 { *r }` -/
 def load : Body where
   argumentCount := 1
@@ -93,6 +95,57 @@ theorem end_check_little_endian :
 theorem end_check_big_endian :
     leavesChar bigEndian [0, 0, 0, 0x41] = true ∧
       leavesChar bigEndian [0x41, 0, 0, 0] = false := ⟨rfl, rfl⟩
+
+def wordTy : MirTy := .int .i16 false
+
+/-- A function of one argument that is `op` alone. -/
+def call (identity : String) (op : CoreCallOp) (arg ret : MirTy) : Body where
+  argumentCount := 1
+  locals := [ret, arg]
+  basicBlocks := [
+    { statements := []
+      terminator := .coreCall op [.move ⟨1, []⟩] ⟨0, []⟩ (some 1) .continue_ },
+    { statements := [], terminator := .return_ }]
+  identity := identity
+
+/-- `fn len(v: &Vec<u16>) -> usize { v.len() }` -/
+def len : Body :=
+  call "rust-path-v1::len" .vecLen (.ref .shared (.vec wordTy)) usizeTy
+
+/-- A caller that owns a `Vec` in allocation 1 with its buffer in allocation 2.
+`word` is the number of its elements and the size of its buffer. -/
+def vecCaller (word buffer : List UInt8) : CallerMemory :=
+  ⟨[⟨1, 3, .mut, bytes word ++ List.replicate 8 (.init 0 (some 2)) ++
+      bytes word, true⟩,
+    ⟨2, 1, .mut, bytes buffer, true⟩]⟩
+
+/-- What `len` returns for the `Vec` of `vecCaller word buffer`: the value of
+the result after the call. -/
+noncomputable def lenOf (order : ByteOrder) (word buffer : List UInt8) :
+    Option LocalSlot :=
+  let q := refTo (vecCaller word buffer)
+  let tree := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 24
+  match evalStepTbWith (program len) { bodyMeta := [] } 0 {
+      frames := [{
+        frameId := 1
+        frame := {
+          defId := 0, blockIdx := 0, stmtIdx := 0
+          locals := [.immediate none, .immediate q.args.head?] }
+        localTags := [.none, .ptrTag (some 1)] }]
+      nextFrameId := 2, nextTag := 3, tbState := miriInitAllocTree tree 2 2 4
+      memTags := [], allocRootTags := [(1, 1), (2, 2)]
+      callerMem := q.callerMem, mem := entryMemoryWithCaller q.callerMem } with
+  | .step s => s.frames.head?.bind (fun f => f.frame.locals.head?)
+  | _ => none
+
+/-- `vec![0x0102, 0x0304]`. -/
+theorem vec_len_little_endian :
+    lenOf littleEndian [2, 0, 0, 0, 0, 0, 0, 0] [2, 1, 4, 3] =
+      some (.immediate (some (.scalar ⟨.isize, false, 2⟩))) := rfl
+
+theorem vec_len_big_endian :
+    lenOf bigEndian [0, 0, 0, 0, 0, 0, 0, 2] [1, 2, 3, 4] =
+      some (.immediate (some (.scalar ⟨.isize, false, 2⟩))) := rfl
 
 end Anneal.MiriTreeBorrows.TargetCanaries
 

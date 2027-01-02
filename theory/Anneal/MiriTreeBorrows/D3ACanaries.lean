@@ -2456,13 +2456,13 @@ a raw pointer. -/
 /-- What a watched run of `p` keeps if its first body, or one that it has
 called, has raw pointers. Its only argument is a reference and gets tag 2. -/
 private noncomputable def runOf (p : Program) (q : Query)
-    (mayBreakRefs : Bool := true) : TbRun :=
+    (entered : Bool := true) : TbRun :=
   match p.bodies with
   | [] => { argTys := [] }
   | b :: _ => {
       argTys := (b.locals.drop 1).take b.argumentCount, args := q.args
       argTags := [.ptrTag (some 2)], tmeta := b.tbMeta
-      isUnsafe := b.isUnsafe, mayBreakRefs := mayBreakRefs }
+      isUnsafe := b.isUnsafe, mayBreakRefs := entered, rawPtrsUsed := entered }
 
 /-- Model the same UnsafeCell access either directly or below a call.
 The exposed raw pointer gets a new cell tag below the argument. On

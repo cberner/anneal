@@ -1393,6 +1393,16 @@ theorem refute_tb_move_deinit_writes :
       .error .undefined :=
   rfl
 
+/-- Guard `tb_place_store_is_write`: a store to a place in memory writes its
+bytes, which only the protected tag 2 permits here. The new value in
+`Option::get_or_insert_with` is stored like this. -/
+theorem refute_tb_place_store :
+    let store (tag : Nat) := storeIndirectTb tbMoveDeinitState (.int .i8 false)
+      ⟨1, 0⟩ (some tag) (srU8 9) .none
+    store 1 = .error .undefined ∧
+      (match store 2 with | .ok _ => true | .error _ => false) = true :=
+  ⟨rfl, rfl⟩
+
 
 /-- A write through the protected tag itself can succeed. Deallocation
 through that tag must still respect the live protector. -/

@@ -42,7 +42,7 @@ references with which safe code causes some, for example a `&mut u8` to a
 > called *sound*; if `unsafe` code can be misused by safe code to exhibit
 > undefined behavior, it is *unsound*."
 
-`tbCallerSafe` refuses such a run. It asks six things:
+`tbCallerSafe` refuses such a run. It asks seven things:
 
 - Every reference that the caller passed, or finds behind one, is still valid
   (`tbArgsValidAfter`).
@@ -56,11 +56,19 @@ references with which safe code causes some, for example a `&mut u8` to a
 - The run used each pointer that the caller gave it only for the bytes that this
   is for (`tbPointersKept`). What an unsafe function may use through raw
   pointers of its caller is left to its contract.
+- The run wrote to no buffer of a `Vec` or `Box` that the caller shares with
+  others (`tbReadOnlyKept`).
 
-The last one concerns the run itself. Another use of a reference is undefined
-behavior at once if the caller has written these bytes in another way since it
-made the reference, and the machine does not know whether it has. So this must
-hold in every state (`tbUsesKept`), also of a run that aborts or never ends.
+If the run uses raw pointers, each `Vec` of the caller must also own its buffer
+alone (`tbHandlesUsable`). Every such run that may have a `Vec` with an
+`UnsafeCell` inside or around it is refused (`TbTypeMeta.cellVecs`).
+
+`tbPointersKept` and `tbReadOnlyKept` concern the run itself. Another use of a
+reference is undefined behavior at once if the caller has written these bytes in
+another way since it made the reference. So is a write to a shared buffer if a
+function that has not returned yet got a reference to its elements. The machine
+does not know any of that. So these two must hold in every state (`tbUsesKept`),
+also of a run that aborts or never ends.
 
 `tbCallerSafe` asks nothing of a run in which no body uses raw pointers, calls
 `from_raw_parts`, or makes a reference or function pointer with `transmute`
@@ -85,6 +93,8 @@ structure TbPath where
   borrowed : Bool := false
   /-- As the buffer of a `Vec` or `Box`, which has the allocation for itself. -/
   owned : Bool := false
+  /-- As the buffer of a `Vec` that has none (`vecIsEmptyTb`). -/
+  empty : Bool := false
   /-- Through a reference that is stored in memory, and not only through one
   that the caller passed or got. -/
   stored : Bool := false
@@ -109,12 +119,23 @@ structure TbPlace where
   /-- The Tree Borrows tag of the reference, or of the pointer to the buffer. -/
   tag : Option Nat := none
 
+/-- Whether the buffer of a `Vec<t>` with the capacity `cap` has no bytes, as
+far as this model knows. Then the pointer in the `Vec` can lead into memory that
+belongs to something else, because `Vec::from_raw_parts` permits that
+(`library/alloc/src/vec/mod.rs:552-553`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`): "If `T` is a zero-sized type or the
+capacity is zero, `ptr` need only be non-null and aligned." -/
+noncomputable def vecIsEmptyTb (t : MirTy) (cap : UInt64) : Bool :=
+  match layoutOfTyV2 t with
+  | some l => Nat.beq (cap.toNat * l.size) 0
+  | none => true
+
 /-- A place that this model does not know, behind a value of the type `ty` that
 it does not look into. `tbPointersKept` is false if the caller has one at the
 start, and `tbPlacesKept` if the run leaves one to it. -/
 def TbPlace.unknown (path : TbPath) (ty : MirTy) : TbPlace :=
-  { path := { path with stored := true, owned := false }, span := none
-    ty := ty }
+  { path := { path with stored := true, owned := false, empty := false }
+    span := none, ty := ty }
 
 /-- The type of the values in the place `p`, of which a slice has many. -/
 noncomputable def TbPlace.elemTy (p : TbPlace) : MirTy :=
@@ -207,7 +228,7 @@ mutual
       let isMut := Mutability.beq k .mut
       let to := { path with
         unique := path.unique && isMut, borrowed := true, owned := false,
-        stored := !path.via.isEmpty, cell := cells 0 && isMut }
+        empty := false, stored := !path.via.isEmpty, cell := cells 0 && isMut }
       -- The model does not know where the hidden type has an `UnsafeCell`.
       let facts : MiriTypeFacts := match pt with
         | .dynTrait _ => { isFreeze := false }
@@ -216,13 +237,14 @@ mutual
       (tbPlaceBehind to pt v tag facts ptSizeOpt).flatMap
         (tbPlaceAndBehind behind v)
     | .vec p cap len, .vec t, tag, cells, _, _ =>
-      let to := { path with owned := true, cell := cells 0 }
+      let to := { path with
+        owned := true, empty := vecIsEmptyTb t cap, cell := cells 0 }
       (tbPlaceBehind to (.slice t) (.slicePtr p len) tag
           { isFreeze := true } none).flatMap
           (tbPlaceAndBehind behind (.slicePtr p len)) ++
         tbSpareCapacity to t p cap len tag
     | .boxPtr p len, .box pt, tag, cells, _, _ =>
-      let to := { path with owned := true, cell := cells 0 }
+      let to := { path with owned := true, empty := false, cell := cells 0 }
       let v := match len with
         | some len => .slicePtr p len
         | none => .ptr p
@@ -522,6 +544,13 @@ noncomputable def tbPlacesAgree (st : StateTb) (before : List TbPlace)
       | _, _ => tbHadBoth r i a j before
   (tbOnCommonBytes r a ok).getD false
 
+/-- Whether the place `a` has every byte of the place `r`. -/
+noncomputable def tbPlaceWithin (r a : TbPlace) : Bool :=
+  match r.span, a.span with
+  | some (aid, off, size), some (aid', off', size') =>
+    Nat.beq aid aid' && Nat.ble off' off && Nat.ble (off + size) (off' + size')
+  | _, _ => false
+
 /-- Whether `rel` holds for every element of a list and every later one. -/
 noncomputable def tbAllPairs (rel : TbPlace → TbPlace → Bool) :
     List TbPlace → Bool
@@ -579,10 +608,8 @@ own. Through a raw pointer it can write any byte, or get a reference with any
 lifetime, for example to a local, and store that behind an argument.
 
 The start also asks that each heap buffer has one owner
-(`ownedTreeOkWithVTablesV2`). This does not ask it again. A run needs a raw
-pointer to give a buffer to two owners, and no body with one runs while a body
-with a `Vec` or `Box` is on the stack (`bodyMixesHeapHandleAndRawPtrTb`,
-`evalCallTb`).
+(`ownedTreeOkWithVTablesV2`). A run needs a raw pointer to give a buffer to two
+owners, so only `tbHandlesUsable` asks it again, for a run that used one.
 
 The memory without the constants is tried first, which saves a proof about other
 references from looking for constants.
@@ -657,7 +684,10 @@ that is stored behind an argument.
   that the run returns borrows nothing, and no reference borrows from a place
   that it is stored in.
 - The caller can use everything that the run returns at the same time, and also
-  all stored references. -/
+  all stored references.
+- A reference to a `Vec` that a run with raw pointers returns can let the caller
+  free the buffer. So an argument must lead to the same `Vec`. Then
+  `tbHandlesUsable` checks that no other one has that buffer. -/
 noncomputable def tbPlacesKept (vtables : List VTableDesc) (st : StateTb)
     (ret : Option (MirTy × Val × TbTagVal)) (after : CallerMemory) : Bool :=
   let tys := tbKeptTyList st.run.argTys
@@ -679,7 +709,10 @@ noncomputable def tbPlacesKept (vtables : List VTableDesc) (st : StateTb)
       tbPlaceUsable st r &&
         tbPlaceHad st (tbPlacesBefore vtables st st.run.argTys) r &&
         before.all (fun a => agree a.path.unique r a)) &&
-    returned.all (fun r => now.all (fun a => agree (borrows r a) r a)) &&
+    returned.all (fun r =>
+      now.all (fun a => agree (borrows r a) r a) &&
+        (!(r.path.borrowed && tyHasHeapHandleTb r.ty && st.run.rawPtrsUsed) ||
+          now.any (tbPlaceWithin r))) &&
     stored.all (fun r =>
       now.all (fun a => a.path.stored || agree (borrows r a) r a)) &&
     tbAllPairs (agree false) returned && tbAllPairs (agree false) stored
@@ -700,6 +733,61 @@ noncomputable def tbOnlyUsed (st : StateTb) (aid : AllocId)
         | none => false)
   | none => false
 
+/-- Whether the caller of the run can still read the `size` bytes at `off`
+through its reference with the tag `tag`. A write that does not go through the
+reference disables it for the bytes of the write (`miriForeignWritePerm`), and
+no later step enables it again. This looks at the bytes that the tree of the
+allocation knows, which are all that the allocation has. -/
+noncomputable def tbReadable (st : StateTb) (aid : AllocId)
+    (off size tag : Nat) : Bool :=
+  match miriFindAllocTree? aid st.tbState.allocTrees with
+  | some tree =>
+    tree.segments.all (fun seg =>
+      !miriSegmentOverlaps off size seg ||
+        match miriFindTagEntry? tag seg.entries with
+        | some entry => !miriPermIsDisabled entry.loc.perm
+        | none => false)
+  | none => false
+
+/-- Whether the run wrote to no byte of the place `p` if that is the buffer of a
+`Vec` or `Box` that the caller shares. Safe code of the caller can then have
+another reference to its elements. A write ends that one, even if it does not
+change the value, and is undefined behavior if a function that has not returned
+yet got it as an argument. The machine permits the write, because the pointer in
+a `Vec` permits every access. But it also ends the reference of the caller to
+this allocation (`tbWitness`). The machine makes such a write for each byte of
+its caller that a step writes in Rust, also in a call like `mem::replace` or
+`Vec::push`. In some calls, such as `MaybeUninit::write` and `next` of a slice
+iterator, it makes two in a captured program: the reborrow of the `&mut`
+argument already counts as a write to all bytes behind it, because capture
+always leaves `TbTypeMeta.implicitWrites` at `true`. The other one is that of
+the call itself, and matters only without this.
+
+A `Vec` without a buffer (`vecIsEmptyTb`) shares nothing. This changes no
+verdict. If the capacity is zero, a `Vec` is a valid argument only if it has no
+elements, or if these have no bytes. So the place has none either, or the model
+does not know it, and then `tbPointersKept` is false. The test is here so that
+this rule is right on its own.
+
+A byte in an `UnsafeCell` can change at any time, so the run may write there.
+The model does not know which elements of a `Vec` have one
+(`TbTypeMeta.cellVecs`), so none counts.
+
+An owner whose memory the model does not have, such as `opaqueHandle`, gives no
+place. No run writes there, because such an owner may not be next to raw
+pointers (`isClosedOwnerTb`). A byte `Arc` gives none either. That no run writes
+to its bytes rests on capture, which refuses every function that could get at
+the pointer in one (#252). -/
+noncomputable def tbReadOnlyKept (st : StateTb) (p : TbPlace) : Bool :=
+  !(p.path.owned && !p.path.empty) || p.path.unique ||
+    match p.span with
+    | some (aid, off, size) =>
+      let readable (off size : Nat) : Bool :=
+        (tbLookupRootTag aid st.run.witnesses).any (tbReadable st aid off size)
+      readable off size ||
+        natAllBelow (fun i => p.inCell i || readable (off + i) 1) size
+    | none => false
+
 /-- Whether the run used each pointer that its caller gave it only for the bytes
 that it is for. Each of them has a tag of its own from the start, or none of its
 uses matters (`tbNeedsTracking`). The tag shows for which bytes the run used the
@@ -714,7 +802,11 @@ them (#148).
   anyway. But one can find out that there is more, for example if the address of
   another argument is only a few bytes away.
 - The pointer in a `Vec` or `Box` is for its buffer, which has the allocation
-  for itself.
+  for itself. If the `Vec` has none (`vecIsEmptyTb`), the pointer is for no
+  access. A run that gives the pointers no tags of their own cannot tell what it
+  used this one for. So this is false if the pointer leads to an allocation that
+  has bytes. If the function is safe, no claim covers such a run
+  (`emptyVecsPlainTb`). If it is unsafe, its contract has to exclude the caller.
 - A raw pointer of a safe function is for no access at all. Its caller can pass
   one that dangles, or one to a place that it has a mutable reference to.
 - For what a raw pointer of an unsafe function is, only its contract says, which
@@ -727,7 +819,7 @@ noncomputable def tbPointersKept (vtables : List VTableDesc) (st : StateTb) :
     Bool :=
   let run := st.run
   let places := tbPlacesBefore vtables st run.argTys
-  places.all (fun p => p.path.owned ||
+  places.all (fun p => p.path.owned && !p.path.empty ||
       match p.span, p.tag with
       | some (aid, off, size), some tag => tbOnlyUsed st aid off size tag
       | _, _ => false) &&
@@ -745,17 +837,26 @@ noncomputable def tbArgsClash (vtables : List VTableDesc) (st : StateTb) :
     (tbPlacesBefore vtables st st.run.argTys)
 
 /-- Whether nothing that a run has done so far is undefined behavior for a safe
-caller. The machine does not know what the pointers of the caller permit, and
-lets the run use each of them for more than that (`tbTrackTag`). This rule makes
-up for it, so it must hold in every state, also if the run never returns
-(`tbEndRun`, `EndlessRunsKeptTb`).
+caller. The machine does not know what the pointers of the caller permit. It
+lets the run use each of them for more than that (`tbTrackTag`), also for writes
+to what the caller shares. This rule makes up for it, so it must hold in every
+state, also if the run never returns (`tbEndRun`, `EndlessRunsKeptTb`).
 
 It asks nothing of a run without code that can break references
 (`TbRun.mayBreakRefs`), nor of one with arguments that no safe caller has
-(`tbArgsClash`). -/
+(`tbArgsClash`).
+
+`tbPlaces` cannot tell where the elements of a `Vec` have an `UnsafeCell`, nor
+that a caller can free a buffer through a shared reference to a cell with the
+`Vec`. So this refuses a run with raw pointers if its first body has a `Vec` of
+that kind. -/
 noncomputable def tbUsesKept (vtables : List VTableDesc) (st : StateTb) :
     Bool :=
-  !st.run.mayBreakRefs || tbPointersKept vtables st || tbArgsClash vtables st
+  !st.run.mayBreakRefs ||
+    !(st.run.rawPtrsUsed && st.run.tmeta.cellVecs) &&
+      (tbPointersKept vtables st &&
+          (tbPlacesBefore vtables st st.run.argTys).all (tbReadOnlyKept st) ||
+        tbArgsClash vtables st)
 
 mutual
   /-- Whether each function pointer in a value of type `ty` points to a
@@ -853,6 +954,148 @@ noncomputable def tbPromisesKept (vtables : List VTableDesc) (st : StateTb)
         (tbKeptTyList run.argTys) &&
       kept false st.mem 0 retVals retTys
 
+/-! ## Heap handles after a run
+
+A body needs a raw pointer to break a `Vec`. One into a value that stores a
+`Vec` can reach the words of the handle, so a body with raw pointers can change
+them, or give one buffer to two handles. That is not yet undefined behavior, but
+safe code of the caller then has it. The invariants are those that
+`Vec::from_raw_parts` requires (`library/alloc/src/vec/mod.rs:563-566,586-590`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "* `length` needs to be less than or equal to `capacity`.
+> * The first `length` values must be properly initialized values of type `T`.
+> * `capacity` needs to be the capacity that the pointer was allocated with,
+>   if the pointer is required to be allocated."
+
+> "The ownership of `ptr` is effectively transferred to the
+> `Vec<T>` which may then deallocate, reallocate or change the
+> contents of memory pointed to by the pointer at will. Ensure
+> that nothing else uses the pointer after calling this
+> function."
+
+The arguments and the result of such a run lead to no other owner than a `Vec`
+of plain data (`isClosedOwnerTb`). A type of the first body would show it, and
+this body is on the stack for the whole run, so no body with raw pointers could
+run (`bodyMixesHeapHandleAndRawPtrTb`, `evalCallTb`). Three types do not say
+what they lead to:
+
+- The types behind a trait object are in the vtables of the program, and these
+  rules look there too (`vtablesHaveHeapHandleTb`).
+- `.recSelf` stands for the type around it, which they have looked at already.
+- Capture can leave out the type of a field that the program does not read, but
+  only behind a shared reference, where no run may write.
+
+A body that runs before or after those with raw pointers can have such an owner
+of its own, but the caller never gets it. -/
+
+/-- Whether it is certain that `ownedRootsV2` finds every heap handle that a
+value of type `ty` leads to: there is none, the value owns them all and nothing
+else, or it is a reference to a value or a slice that does. -/
+noncomputable def tyHandlesFoundTb (ty : MirTy) : Bool :=
+  let found (t : MirTy) := !tyHasHeapHandleTb t || isOwnedDataTyV2 t
+  match ty with
+  | .ref _ (.slice elem) => found elem
+  | .ref _ pointee => found pointee
+  | _ => found ty
+
+/-- The heap buffers of the handles in `vs : tys`, which the caller of a run has
+if it gets the memory `after`. `none` if a handle is not valid, if two of them
+share a buffer and the caller can change one of the two, or if a buffer is not
+from the heap: neither one that an argument owned nor one that the run
+allocated. -/
+noncomputable def tbOwnedBuffers (st : StateTb) (after : CallerMemory)
+    (tys : List MirTy) (vs : List Val) : Option (List AllocId) :=
+  let roots (cm : CallerMemory) (tys : List MirTy) (vs : List Val) :=
+    ownedRootsListV2 (entryMemoryWithCaller cm) tys vs
+  match roots st.callerMem st.run.argTys st.run.args, roots after tys vs with
+  | some old, some new =>
+    let buffers := new.flatMap (fun r => r.2.2)
+    if new.all ownedRootSelfOkV2 && ownedRootsPairwiseOkV2 new &&
+        buffers.all (fun aid =>
+          old.any (fun o => allocIdListContains aid o.2.2) ||
+            (findAllocation aid st.callerMem.allocations).isNone) then
+      some buffers
+    else none
+  | _, _ => none
+
+/-- The tag `tag`, or the root tag that it stands for: if the run gave the tag
+to the pointer of a `Vec` that its caller had (`tbTrackTag`), then this pointer
+had the root tag before. A pointer that the run made from that one has a tag of
+its own, which stands for no other. -/
+noncomputable def tbOwnerTag (vtables : List VTableDesc) (st : StateTb)
+    (tag : Nat) : Nat :=
+  match st.run.tracked.filter (fun x => Nat.beq x.2 tag) with
+  | (aid, _) :: _ =>
+    if (tbPlacesBefore vtables st st.run.argTys).any (fun p =>
+        p.path.owned && p.tag.any (Nat.beq tag)) then
+      (tbLookupRootTag aid st.allocRootTags).getD tag
+    else tag
+  | [] => tag
+
+/-- Whether the caller of a run, which returned `ret` and left it the memory
+`after`, can use the heap handles that it has. These are the ones behind the
+references that it passed, and the ones that the run returned by value. They
+must own their buffers (`tbOwnedBuffers`), and the pointer to each buffer must
+have the root tag, or the one that it got for that at the start of the run
+(`tbOwnerTag`). The run could have derived another pointer from it and stored
+that one in the handle. A derived pointer loses its permissions when the buffer
+is accessed in another way.
+
+`tbSeedEntryMemTags` gives the pointers that are stored in the handles, each
+with the root tag of the memory that it points to. `tyHandlesFoundTb` rules out
+other pointers next to a handle.
+
+The pointer in a `Vec` without a buffer (`vecIsEmptyTb`) can lead to memory that
+belongs to something else. It may stay there, but no `Vec` that has a buffer now
+may have it. A reference may: it leads to no bytes then, or `tbPlaceHad` refuses
+it. If the run gave no pointer a tag of its own, there is nothing to look for,
+because `tbPointersKept` is false if such a pointer leads to an allocation that
+has bytes. So the test for that changes no verdict, but the proofs about such
+runs need not look at any place. `tbPlaceHad` looks at a `Vec` that the run
+returns. -/
+noncomputable def tbHandlesUsable (vtables : List VTableDesc) (st : StateTb)
+    (ret : Option (MirTy × Val × TbTagVal)) (after : CallerMemory) : Bool :=
+  let args := st.run.argTys.zip st.run.args
+  let (result, resultTags) : List (MirTy × Val) × List MemPtrTag :=
+    match ret with
+    | some (ty, v, tag) =>
+      if tyHasHeapHandleV2 ty then
+        ([(ty, v)], tbRecordValTags 0 0 ty v tag [])
+      else ([], [])
+    | none => ([], [])
+  let handles := args.filter
+    (fun x => tyHasHeapHandleTb x.1 && !isOwnedDataTyV2 x.1) ++ result
+  if handles.isEmpty then true
+  else if !(args ++ result).all (fun x => tyHandlesFoundTb x.1) then false
+  else
+    let tys := handles.map (·.1)
+    let vs := handles.map (·.2)
+    match tbOwnedBuffers st after tys vs with
+    | none => false
+    | some buffers =>
+      let stored := tbSeedEntryMemTags st.allocRootTags
+        (entryMemoryWithCaller after) tys vs []
+      stored.all (fun s =>
+        match tbLookupMemTag s.allocId s.byteOffset st.memTags with
+        | some tag => Nat.beq (tbOwnerTag vtables st tag) s.tag
+        | none => false) &&
+      buffers.all (fun aid =>
+        match tbLookupRootTag aid st.allocRootTags with
+        | some root =>
+          stored.any (fun s => Nat.beq s.tag root) ||
+            resultTags.any (fun s =>
+              Nat.beq (tbOwnerTag vtables st s.tag) root)
+        | none => false) &&
+      (st.run.tracked.isEmpty ||
+        let before := tbPlacesBefore vtables st st.run.argTys
+        let now := tbArgPlaces vtables st
+          (fun aid off ty v => tbReadValTags aid off ty v st.memTags)
+          (tbKeptTyList st.run.argTys) after
+        now.all (fun p => !p.path.owned || p.path.empty ||
+          !before.any (fun q => q.path.empty &&
+            q.tag.any (fun tag => p.tag.any (Nat.beq tag)))))
+
 /-- Whether safe code of the caller can go on with what a run leaves it: the
 memory `after` and the returned value `ret`, if any. This asks nothing of the
 same runs as `tbUsesKept`. -/
@@ -862,7 +1105,8 @@ noncomputable def tbCallerSafe (vtables : List VTableDesc) (st : StateTb)
     (!st.run.mayBreakRefs ||
       tbArgsValidAfter vtables st ret after &&
         tbPlacesKept vtables st ret after &&
-        tbPromisesKept vtables st ret after ||
+        tbPromisesKept vtables st ret after &&
+        (!st.run.rawPtrsUsed || tbHandlesUsable vtables st ret after) ||
       tbArgsClash vtables st)
 
 end Trusted.MirSemantics

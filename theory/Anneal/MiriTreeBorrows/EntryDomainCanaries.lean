@@ -18,11 +18,12 @@ public section
 /-!
 # Canaries for the callers that a Tree Borrows claim covers
 
-`MirProfileV3Tb` leaves out a caller only if the function sees nothing but plain
-bytes behind its parameters and the caller keeps a pointer there
-(`Trusted.MirSemantics.ClaimEntryTb`). For every other function, its claims
-cover the callers that are valid in Tree Borrows, by reduction. So a proof about
-such a function needs no change.
+`MirProfileV3Tb` leaves out two kinds of callers
+(`Trusted.MirSemantics.ClaimEntryTb`): one that keeps another pointer where the
+function sees nothing but plain bytes and `Vec`s behind its parameters, and one
+with a `Vec` that has no buffer and leads to other memory. For every other
+function, its claims cover the callers that are valid in Tree Borrows, by
+reduction. So a proof about such a function needs no change.
 -/
 
 namespace Anneal.MiriTreeBorrows.EntryDomain
@@ -61,17 +62,94 @@ theorem canary_entry_domain_plain_bytes :
   refine ⟨⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩,
     ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, ?_⟩
   intro h
-  have h : callerBytesPlainTb (caller (some 2)).callerMem = true := h.2
+  have h : callerBytesPlainTb [.ref .shared (.array byte 8)]
+    (caller (some 2)).args (caller (some 2)).callerMem = true := h.2
   cases h
 
-/-- Without the condition, the claims about a function cover every valid caller.
--/
+/-- `fn(&mut Vec<u8>)` -/
+@[expose] def vector : Body := function (.ref .mut (.vec byte))
+
+/-- A caller that passes a reference to a vector of eight bytes. They are those
+of a pointer to allocation `to`, or of the number 0. -/
+@[expose] noncomputable def vecCaller (to : Option AllocId) : Query :=
+  { args := [.ptr ⟨some 1, 0, .isize⟩]
+    callerMem := ⟨[
+      { allocId := 1, alignLog2 := 3, mutability := .mut
+        bytes := encodeVecHandleV2 profileV2TargetEndian ⟨some 2, 0, .isize⟩ 8 8
+        live := true },
+      { allocId := 2, alignLog2 := 0, mutability := .mut
+        bytes := List.replicate 8 (.init 0 to), live := true },
+      { allocId := 3, alignLog2 := 0, mutability := .mut
+        bytes := [.init 5 none], live := true }]⟩ }
+
+/-- The memory of a caller stores the pointer of the vector itself. The claims
+cover that caller, but not one that keeps another pointer in the vector. -/
+theorem canary_entry_domain_vec :
+    MirProfileV3Tb.entryDom vector (vecCaller none) ∧
+      ValidEntryArgsTb vector (vecCaller (some 3)) ∧
+      ¬ MirProfileV3Tb.entryDom vector (vecCaller (some 3)) := by
+  refine ⟨⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl, rfl⟩,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, ?_⟩
+  intro h
+  have h : callerBytesPlainTb [.ref .mut (.vec byte)] (vecCaller (some 3)).args
+    (vecCaller (some 3)).callerMem = true := h.2.1
+  cases h
+
+/-- A caller that passes a reference to a vector without capacity. Its pointer
+leads to allocation `to`, which is not a buffer, or nowhere. -/
+@[expose] noncomputable def emptyVecCaller (to : Option AllocId) : Query :=
+  { args := [.ptr ⟨some 1, 0, .isize⟩]
+    callerMem := ⟨[
+      { allocId := 1, alignLog2 := 3, mutability := .mut
+        bytes := encodeVecHandleV2 profileV2TargetEndian ⟨to, 1, .isize⟩ 0 0
+        live := true },
+      { allocId := 2, alignLog2 := 0, mutability := .mut
+        bytes := [.init 5 none, .init 6 none], live := true }]⟩ }
+
+/-- The pointer of a vector without capacity can lead into memory that belongs
+to something else, here to the byte 6. The claims leave such a caller out,
+because the one with the same address and no provenance stands for it. A
+function that uses the pointer has undefined behavior there. -/
+theorem canary_entry_domain_empty_vec :
+    MirProfileV3Tb.entryDom vector (emptyVecCaller none) ∧
+      ValidEntryArgsTb vector (emptyVecCaller (some 2)) ∧
+      ¬ MirProfileV3Tb.entryDom vector (emptyVecCaller (some 2)) := by
+  refine ⟨⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl, rfl⟩,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, ?_⟩
+  intro h
+  have h : emptyVecsPlainTb [.ref .mut (.vec byte)]
+    (emptyVecCaller (some 2)).args (emptyVecCaller (some 2)).callerMem =
+      true := h.2.2
+  cases h
+
+/-- `fn(&mut Option<Vec<u8>>)` -/
+@[expose] def optionalVector : Body :=
+  function (.ref .mut (.option (.vec byte)))
+
+/-- This is so wherever a type can hold the vector, here for `Some` of it. The
+bytes are the same. -/
+theorem canary_entry_domain_nested_empty_vec :
+    MirProfileV3Tb.entryDom optionalVector (emptyVecCaller none) ∧
+      ValidEntryArgsTb optionalVector (emptyVecCaller (some 2)) ∧
+      ¬ MirProfileV3Tb.entryDom optionalVector (emptyVecCaller (some 2)) := by
+  refine ⟨⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, rfl⟩,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, ?_⟩
+  intro h
+  have h : emptyVecsPlainTb [.ref .mut (.option (.vec byte))]
+    (emptyVecCaller (some 2)).args (emptyVecCaller (some 2)).callerMem =
+      true := h.2
+  cases h
+
+/-- Without the conditions, the claims about a function cover every valid
+caller. -/
 theorem canary_entry_domain_default {body : Body}
-    (h : asksPlainBytesTb body = false) (q : Query) :
+    (hbytes : asksPlainBytesTb body = false)
+    (hvecs : asksPlainVecsTb body = false) (q : Query) :
     MirProfileV3Tb.entryDom body q = ValidEntryArgsTb body q := by
   change ClaimEntryTb body q = _
   unfold ClaimEntryTb
-  rw [h]
+  dsimp only
+  rw [hbytes, hvecs]
 
 /-- This is so for a function that gets no memory of its caller, for one that
 sees a pointer there, and for an unsafe one. -/
@@ -91,10 +169,11 @@ same. -/
 theorem canary_entry_domain_external_function {p : Program} {b : Body}
     (h : readOnlyQueryTb p b = true) (q : Query) :
     MirProfileV3Tb.entryDom b q = ValidEntryArgsTb b q := by
-  refine canary_entry_domain_default ?_ q
+  have hasks : asksPlainBytesTb b = false ∧ asksPlainVecsTb b = false := ?_
+  · exact canary_entry_domain_default hasks.1 hasks.2 q
   let ⟨argumentCount, locals, _, isUnsafe, _, _, _, _, _, _⟩ := b
   unfold readOnlyQueryTb at h
-  unfold asksPlainBytesTb
+  unfold asksPlainBytesTb asksPlainVecsTb
   dsimp only at h
   dsimp only
   cases locals with
@@ -111,10 +190,17 @@ theorem canary_entry_domain_external_function {p : Program} {b : Body}
           | opaqueHandle layout =>
             cases rest with
             | nil =>
-              cases argumentCount <;> cases isUnsafe <;> cases mutability <;>
-                first
-                | rfl
-                | (cases width <;> cases signed <;> cases h)
+              cases argumentCount with
+              | zero =>
+                cases isUnsafe <;> cases mutability <;>
+                  first
+                  | exact ⟨rfl, rfl⟩
+                  | (cases width <;> cases signed <;> cases h)
+              | succ n =>
+                cases n <;> cases isUnsafe <;> cases mutability <;>
+                  first
+                  | exact ⟨rfl, rfl⟩
+                  | (cases width <;> cases signed <;> cases h)
             | cons _ _ =>
               cases width <;> cases signed <;> cases mutability <;> cases h
           | _ => cases width <;> cases signed <;> cases mutability <;> cases h

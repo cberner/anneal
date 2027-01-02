@@ -739,7 +739,8 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .atomicFetchOr ty | .atomicFetchXor ty | .atomicFetchMax ty
   | .atomicFetchMin ty | .atomicAsPtr ty | .atomicGetMut ty
   | .atomicIntoInner ty
-  | .arrayEq ty _ | .vecNew ty | .vecWithCapacity ty | .boxNew ty
+  | .arrayEq ty _ | .vecNew ty | .vecWithCapacity ty | .vecAsPtr _ ty
+  | .boxNew ty
   | .sliceFirstChunk ty _ | .sliceLastChunk ty _ | .sliceAsChunks ty _
   | .arrayRefTryFromSlice ty _ | .arrayTryFromSlice ty _
   | .partialEqNe ty | .scalarClone ty
@@ -2084,6 +2085,59 @@ mutual
     | t :: ts => tyPlainPointeesTb t && tyListPlainPointeesTb ts
 end
 
+mutual
+  /-- The offsets at which a value of type `ty` in memory stores the pointers of
+  `Vec`s. `none` if it stores any other pointer, if one of these points to
+  memory whose type is not `tyPlainBytesTb`, or if this model does not know its
+  memory. -/
+  noncomputable def tyPtrWordsTb : MirTy → Option (List Nat)
+    | .vec elem => if tyPlainBytesTb elem then some [vecPtrOffsetV2] else none
+    | .struct_ l fs => tyListPtrWordsTb l.fieldOffsets fs
+    | ty => if tyPlainBytesTb ty then some [] else none
+
+  noncomputable def tyListPtrWordsTb :
+      List Nat → List MirTy → Option (List Nat)
+    | off :: offs, t :: ts =>
+      match tyPtrWordsTb t, tyListPtrWordsTb offs ts with
+      | some here, some rest => some (here.map (fun w => off + w) ++ rest)
+      | _, _ => none
+    | [], [] => some []
+    | _, _ => none
+end
+
+/-- Whether the model knows which pointers the memory behind a parameter of type
+`ty` stores: none, or only those of `Vec`s (`tyPtrWordsTb`). -/
+noncomputable def tyKnownPtrWordsTb : MirTy → Bool
+  | .ref _ pt | .rawPtr _ pt => (tyPtrWordsTb pt).isSome
+  | ty => tyPlainPointeesTb ty
+
+/-- Where the memory behind the arguments `vs : tys` stores the pointers of
+`Vec`s, if all the types are `tyKnownPtrWordsTb`. -/
+noncomputable def argPtrWordsTb : List MirTy → List Val → List MemPlace
+  | ty :: tys, v :: vs =>
+    let here : List MemPlace :=
+      match ty, v with
+      | .ref _ pt, .ptr p | .rawPtr _ pt, .ptr p =>
+        match tyPtrWordsTb pt, p.allocId with
+        | some ws, some aid =>
+          ws.map (fun w => ⟨aid, p.offsetBytes.toNat + w⟩)
+        | _, _ => []
+      | _, _ => []
+    here ++ argPtrWordsTb tys vs
+  | _, _ => []
+
+/-- Whether no byte of `bs`, which are the bytes of allocation `aid` from `off`
+on, carries provenance outside the pointers at `ptrWords`. -/
+noncomputable def provOnlyInWordsTb (ptrWords : List MemPlace) (aid : AllocId) :
+    Nat → List AllocByte → Bool
+  | _, [] => true
+  | off, b :: rest =>
+    (tbBytesHaveNoProv [b] ||
+        ptrWords.any (fun w =>
+          Nat.beq w.allocId aid && Nat.ble w.offset off &&
+            Nat.blt off (w.offset + (intLayout .isize).size))) &&
+      provOnlyInWordsTb ptrWords aid (off + 1) rest
+
 /-- Check that entry arguments match `body`'s parameter list under Tree Borrows
 (`ValidEntryArgsTbWith`), supporting `&dyn Tr` pointee sizes and `UnsafeCell`
 metadata while enforcing `spansPairwiseDisjoint` over `Unpin` mutable
@@ -2115,13 +2169,14 @@ noncomputable def ValidEntryArgsTb (body : Body) (q : Query) : Prop :=
 
 /-- Whether a claim about `body` has the condition `callerBytesPlainTb`: `body`
 is a safe function that gets at the memory of its caller through a parameter,
-and no parameter has a type that stores a pointer there. -/
+and the model knows which pointers are stored there. -/
 noncomputable def asksPlainBytesTb (body : Body) : Bool :=
   let paramTys := (body.locals.drop 1).take body.argumentCount
-  !body.isUnsafe && tyListPlainPointeesTb paramTys &&
+  !body.isUnsafe && paramTys.all tyKnownPtrWordsTb &&
     !tyListPlainBytesTb paramTys
 
-/-- No byte of caller memory carries provenance.
+/-- A byte of caller memory carries provenance only in the pointer of a `Vec`
+that a parameter leads to (`argPtrWordsTb`).
 
 A byte with provenance is part of a pointer, and its value is that of an offset
 in the allocation. The bytes that Rust prescribes are those of an address, so
@@ -2143,28 +2198,95 @@ every load at an integer type refuses such a byte.
 For a function as in `asksPlainBytesTb`, this leaves out no caller. One that
 keeps the bytes of a pointer in an integer array has the state with the bytes of
 its address and without provenance. That is a valid entry too, and a run from it
-has undefined behavior if the real one does. A load at an integer type has the
-same result in both, and a load at a pointer type gives a pointer without
-provenance, which permits fewer accesses. Such a pointer has the same address,
-so a cast to an integer gives the same number. The cast exposes no provenance
-then, so a pointer made from this number permits fewer accesses, too. So a claim
-does not say what provenance such bytes have after the run. The argument needs a
-state without provenance to be valid. It need not be valid if the type of a
-parameter stores a pointer in memory.
+has undefined behavior if the real one does:
 
-The contract of an unsafe function can require that some bytes are a pointer,
-and they are not in the state without provenance. So a claim about one does not
-have this condition. If the proof needs it, the contract must state it. -/
-noncomputable def callerBytesPlainTb (cm : CallerMemory) : Bool :=
-  cm.allocations.all (fun a => tbBytesHaveNoProv a.bytes)
+- A load at an integer type has the same result in both.
+- A load at a pointer type gives a pointer without provenance, which permits
+  fewer accesses.
+- Such a pointer has the same address, so a cast to an integer gives the same
+  number. The cast exposes no provenance then, so a pointer made from this
+  number permits fewer accesses, too. `is_null` and `is_aligned` also depend on
+  the address only.
+- The machine compares no raw pointers (`evalBinOp`). Whoever adds that must
+  give the same result for both.
+
+So a claim does not say what provenance such bytes have after the run. The
+argument needs a state without provenance to be valid. Where the type of a
+parameter stores a pointer, it need not be, so those bytes can have it. The
+model knows these places only for `Vec`s, so a claim has no such condition if a
+parameter leads to another stored pointer.
+
+The contract of an unsafe function can require that other bytes are a pointer
+too, and they are not in the state without provenance. So a claim about one does
+not have this condition. If the proof needs it, the contract must state it. -/
+noncomputable def callerBytesPlainTb (paramTys : List MirTy)
+    (args : List Val) (cm : CallerMemory) : Bool :=
+  let ptrWords := argPtrWordsTb paramTys args
+  cm.allocations.all (fun a =>
+    provOnlyInWordsTb ptrWords a.allocId 0 a.bytes)
+
+/-- Whether a claim about `body` has the condition `emptyVecsPlainTb`: `body` is
+a safe function, a parameter can lead to a `Vec`, and a run gives the pointers
+of its caller no tags of their own (`tbNeedsTracking`). If it does, the end of
+the run can tell what it used the pointer of such a `Vec` for
+(`tbPointersKept`). The run decides that with the same metadata, because a claim
+gives its first body no other than `body.tbMeta` (`lookupBodyTbMeta`). -/
+noncomputable def asksPlainVecsTb (body : Body) : Bool :=
+  let paramTys := (body.locals.drop 1).take body.argumentCount
+  !body.isUnsafe &&
+    paramTys.any (tyReachesTb (fun ty => match ty with
+      | .vec _ => true
+      | _ => false)) &&
+    !tbNeedsTracking body body.tbMeta paramTys
+
+/-- Whether the pointer of each `Vec` without a buffer (`vecIsEmptyTb`) that the
+arguments `args : paramTys` have or lead to has no provenance. The tags of the
+pointers do not matter here.
+
+Such a pointer only has to be aligned and not null, so it can lead into memory
+that belongs to something else. For a function as in `asksPlainVecsTb`, the
+machine cannot tell whether a run used it. So a claim leaves out a caller with
+such a pointer. Another caller stands for it, for the reason that
+`callerBytesPlainTb` gives: the state with the same address and without
+provenance is a valid entry too. A function that accesses that memory through
+the pointer has undefined behavior there. One that gives the `Vec` a capacity
+leaves its caller a pointer to no buffer, which the end of the run refuses
+(`tbOwnedBuffers`).
+
+The same goes for the callers of this kind that the entry domain leaves out for
+every function. The pointer of such a caller leads to an allocation that is
+freed or absent, or to a place in one that is out of bounds or not aligned
+(`zeroCapPtrValidInMem`). Or it leads into an allocation that another argument
+owns or refers to, where one of the two is mutable (`ownedTreeOkWithVTablesV2`).
+
+The places here need no vtables, because a function with a trait object gives
+its pointers tags (`tbNeedsTracking`). They need no type metadata either, which
+does not say what the caller reaches.
+
+The contract of an unsafe function can ask for provenance here too. So a claim
+about one does not have this condition. If the proof needs it, the contract must
+state it. -/
+noncomputable def emptyVecsPlainTb (paramTys : List MirTy) (args : List Val)
+    (cm : CallerMemory) : Bool :=
+  (tbPlaces [] { localFacts := [] } (fun _ _ _ => tbStampValFromRoots [])
+    (entryMemoryForArgsV2 cm paramTys args) 1 args paramTys []).all
+      (fun p => !p.path.empty)
 
 /-- The entries that a claim about `body` covers: the valid ones, for some
-functions only with plain bytes (`asksPlainBytesTb`). For all other functions
-this is `ValidEntryArgsTb` by reduction. -/
-@[reducible] noncomputable def ClaimEntryTb (body : Body) (q : Query) : Prop :=
-  match asksPlainBytesTb body with
-  | false => ValidEntryArgsTb body q
-  | true => ValidEntryArgsTb body q ∧ callerBytesPlainTb q.callerMem = true
+functions only with plain bytes (`asksPlainBytesTb`) or only with plain pointers
+in the `Vec`s without a buffer (`asksPlainVecsTb`). For all other functions this
+is `ValidEntryArgsTb` by reduction. -/
+@[reducible] def ClaimEntryTb (body : Body) (q : Query) : Prop :=
+  let paramTys := (body.locals.drop 1).take body.argumentCount
+  match asksPlainBytesTb body, asksPlainVecsTb body with
+  | false, false => ValidEntryArgsTb body q
+  | true, false => ValidEntryArgsTb body q ∧
+      callerBytesPlainTb paramTys q.args q.callerMem = true
+  | false, true => ValidEntryArgsTb body q ∧
+      emptyVecsPlainTb paramTys q.args q.callerMem = true
+  | true, true => ValidEntryArgsTb body q ∧
+      callerBytesPlainTb paramTys q.args q.callerMem = true ∧
+      emptyVecsPlainTb paramTys q.args q.callerMem = true
 
 /-- Call-site safety-precondition discharge obligation for Profile v3 Tree
 Borrows (`MirProfileV3Tb`): whenever a reachable step `s → s'` from `(p, q)`

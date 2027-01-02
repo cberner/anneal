@@ -24,8 +24,10 @@ MIR_AST_DIR = (
 )
 MIR_AST_UMBRELLA = MIR_AST_DIR.with_suffix(".lean")
 
-# Explicitly documented benign or fail-closed field defaults in
-# `Trusted/MirAst/Body.lean` and `Trusted/MirAst/Places.lean`. Every other
+# Explicitly documented field defaults in `Trusted/MirAst/Body.lean` and
+# `Trusted/MirAst/Places.lean`. All are benign or fail-closed except the one of
+# `TbTypeMeta.cellVecs`, which permits more, so capture must write the field
+# where it is `true` (see its comment in `Body.lean`). Every other
 # field (including `Program.scope`, `Program.mirProfileVersion`,
 # `Program.pointerWidthBits`, `MiriFreezeSpan.*`, `VTableDesc.*`, and all
 # `EnumTy.*` fields) must remain default-free.
@@ -48,6 +50,7 @@ ALLOWED_DEFAULT_FIELDS: dict[tuple[str, str], str] = {
     ("TbTypeMeta", "structFieldFacts"): "[]",
     ("TbTypeMeta", "implicitWrites"): "true",
     ("TbTypeMeta", "retagSafeUse"): "true",
+    ("TbTypeMeta", "cellVecs"): "false",
     ("Program", "entryDefId"): "0",
     ("Program", "overflowChecks"): "false",
     ("Program", "panicStrategy"): ".unwind",

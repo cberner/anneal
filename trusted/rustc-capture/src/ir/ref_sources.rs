@@ -342,6 +342,7 @@ impl CoreCallOp {
             | Self::NonNullNewUnchecked { .. }
             | Self::SliceAsPtr { .. }
             | Self::SliceAsMutPtr { .. }
+            | Self::VecAsPtr { .. }
             | Self::SliceFromRawParts { .. }
             | Self::SliceFromRawPartsMut { .. }
             | Self::UsizeUncheckedSub

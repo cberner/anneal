@@ -805,40 +805,47 @@ theorem refute_tb_sysroot_call_rejects_inplace_args :
       .fault .unsupported :=
   rfl
 
-private def tbExecHeapRawMixBody : Body :=
+/-- A function with a local of type `owner` and a raw pointer. -/
+private def tbExecRawMixBody (owner : MirTy) : Body :=
   { argumentCount := 0
     isUnsafe := false
-    identity := "guard::tb_exec_heap_raw_mix"
-    locals := [.unit, .vec (.int .i8 false), .rawPtr .mut (.int .i64 false)]
+    identity := "guard::tb_exec_raw_mix"
+    locals := [.unit, owner, .rawPtr .mut (.int .i64 false)]
     basicBlocks := [{ statements := [], terminator := .return_ }] }
 
-private def tbExecHeapRawMixProg : Program :=
+private def tbExecRawMixProg (owner : MirTy) : Program :=
   { scope := .unit
-    bodies := [tbExecHeapRawMixBody]
+    bodies := [tbExecRawMixBody owner]
     entryDefId := 0
     pointerWidthBits := 64
     mirProfileVersion := 3 }
 
-/-- Guard `tb_init_state_rejects_heap_handle_raw_ptr_mix`: `initStateTbWith`
-fails closed `.error .unsupported` when the entry body mixes a `Vec` local with
-a raw pointer local. -/
-theorem refute_tb_init_state_rejects_heap_handle_raw_ptr_mix :
-    initStateTbWith tbExecHeapRawMixProg { bodyMeta := [] }
-        { args := [], callerMem := ⟨[]⟩ } =
-      .error .unsupported :=
-  rfl
+/-- Guard `tb_init_state_rejects_box_raw_ptr_mix`: `initStateTbWith` fails
+closed `.error .unsupported` when the entry body mixes a `Box` local with a raw
+pointer local. It admits a `Vec` in place of the `Box`. -/
+theorem refute_tb_init_state_rejects_box_raw_ptr_mix :
+    let start (owner : MirTy) : Option FaultKind :=
+      match initStateTbWith (tbExecRawMixProg owner) { bodyMeta := [] }
+          { args := [], callerMem := ⟨[]⟩ } with
+      | .ok _ => none
+      | .error k => some k
+    start (.box (.int .i8 false)) = some .unsupported ∧
+      start (.vec (.int .i8 false)) = none :=
+  ⟨rfl, rfl⟩
 
-/-- Guard `tb_call_rejects_heap_handle_raw_ptr_mix`: `bodyCallAdmittedTb`
-rejects a callee mixing a `Vec` local with a raw pointer local. -/
-theorem refute_tb_call_rejects_heap_handle_raw_ptr_mix :
-    bodyCallAdmittedTb tbExecHeapRawMixBody = false :=
-  rfl
+/-- Guard `tb_call_rejects_box_raw_ptr_mix`: `bodyCallAdmittedTb` rejects a
+callee mixing a `Box` local with a raw pointer local. It admits a `Vec` in place
+of the `Box`. -/
+theorem refute_tb_call_rejects_box_raw_ptr_mix :
+    bodyCallAdmittedTb (tbExecRawMixBody (.box (.int .i8 false))) = false ∧
+      bodyCallAdmittedTb (tbExecRawMixBody (.vec (.int .i8 false))) = true :=
+  ⟨rfl, rfl⟩
 
-private def tbCallerHeapBody : Body :=
+private def tbCallerBoxBody : Body :=
   { argumentCount := 0
     isUnsafe := false
-    identity := "guard::tb_caller_heap"
-    locals := [.unit, .vec (.int .i8 false)]
+    identity := "guard::tb_caller_box"
+    locals := [.unit, .box (.int .i8 false)]
     basicBlocks := [{
       statements := []
       terminator := .call 1 [] ⟨0, []⟩ (some 0) .continue_
@@ -851,14 +858,14 @@ private def tbCalleeRawBody : Body :=
     locals := [.unit, .rawPtr .mut (.int .i64 false)]
     basicBlocks := [{ statements := [], terminator := .return_ }] }
 
-private def tbCrossHeapRawProg : Program :=
+private def tbCrossBoxRawProg : Program :=
   { scope := .unit
-    bodies := [tbCallerHeapBody, tbCalleeRawBody]
+    bodies := [tbCallerBoxBody, tbCalleeRawBody]
     entryDefId := 0
     pointerWidthBits := 64
     mirProfileVersion := 3 }
 
-private def tbCallerHeapFrame : FrameTb :=
+private def tbCallerBoxFrame : FrameTb :=
   { frameId := 1
     frame := {
       defId := 0
@@ -868,12 +875,12 @@ private def tbCallerHeapFrame : FrameTb :=
     }
     localTags := [.none, .none] }
 
-/-- Guard `tb_call_rejects_caller_heap_callee_raw`: `evalCallTb` fails closed
-`.fault .unsupported` when an active caller frame reaches a `Vec`/`Box` handle
-and the callee uses a raw pointer. -/
-theorem refute_tb_call_rejects_caller_heap_callee_raw :
-    evalCallTb { bodyMeta := [] } tbCrossHeapRawProg tbCallerHeapBody
-        tbCallerHeapFrame [] emptyTbState 1 [] ⟨0, []⟩ (some 0) .continue_ =
+/-- Guard `tb_call_rejects_caller_box_callee_raw`: `evalCallTb` fails closed
+`.fault .unsupported` when an active caller frame reaches a `Box` and the callee
+uses a raw pointer. -/
+theorem refute_tb_call_rejects_caller_box_callee_raw :
+    evalCallTb { bodyMeta := [] } tbCrossBoxRawProg tbCallerBoxBody
+        tbCallerBoxFrame [] emptyTbState 1 [] ⟨0, []⟩ (some 0) .continue_ =
       .fault .unsupported :=
   rfl
 
@@ -1021,6 +1028,66 @@ theorem refute_tb_vtable_call_protects_self :
     | .step st' => st'.nextTag = 3
     | _ => False :=
   rfl
+
+private def callFault {out : Type} : StepResult StateTb out → Option FaultKind
+  | .step _ => none
+  | .fault k => some k
+  | .done _ => some .undefined
+
+/-- The fault of each kind of call from a function with a local of type
+`callerTy` to one with a local of type `calleeTy`: of a function, of a method of
+a trait object, and of a function pointer. `none` if the call starts. -/
+private noncomputable def callFaults (callerTy calleeTy : MirTy) :
+    List (Option FaultKind) :=
+  let selfTy : MirTy := .ref .shared tbDynSmallStruct
+  let vt : VTableDesc := { tbDynVt with
+    methods := [{ slotIdx := 0, callee := 0, requiresMut := false }] }
+  let body (args : Nat) (locals : List MirTy) : Body :=
+    { argumentCount := args, locals, identity := "guard::tb_call_kinds"
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+      vtables := [vt] }
+  let caller :=
+    body 0 [.unit, selfTy, .ref .shared (.dynTrait 0), .fnPtr 1, callerTy]
+  let p : Program :=
+    { bodies := [body 1 [.unit, selfTy, calleeTy], caller]
+      entryDefId := 1, pointerWidthBits := 64, mirProfileVersion := 3
+      scope := .crate, vtables := [vt] }
+  let st : StateTb :=
+    { frames := [], nextFrameId := 2, nextTag := 2
+      tbState := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 4
+      memTags := [], allocRootTags := [(1, 1)]
+      callerMem := ⟨[tbDynSmallAlloc]⟩
+      mem := { allocations := [tbDynSmallAlloc], nextAllocId := 2 } }
+  let f : FrameTb :=
+    { frameId := 1
+      frame := {
+        defId := 1, blockIdx := 0, stmtIdx := 0
+        locals := [.immediate none, .immediate (some (.ptr ⟨some 1, 0, .isize⟩)),
+          .immediate (some (.dynPtr ⟨some 1, 0, .isize⟩ 0)),
+          .immediate (some (.ptr ⟨some 0, 1, .isize⟩)), .immediate none] }
+      localTags := [.none, .ptrTag (some 1), .ptrTag (some 1), .none, .none] }
+  let facts : TbProgramMeta := { bodyMeta := [] }
+  [callFault (evalCallTb facts p caller f [] st 0 [.copy ⟨1, []⟩] ⟨0, []⟩
+      (some 0) .continue_),
+    callFault (evalVtableCallTb facts p caller f [] st 0 0 [.copy ⟨2, []⟩]
+      ⟨0, []⟩ (some 0) .continue_),
+    callFault (evalCallIndirectTb facts p caller f [] st .rust
+      (.copy ⟨3, []⟩) [.copy ⟨1, []⟩] ⟨0, []⟩ (some 0) .continue_)]
+
+/-- Guards `tb_call_rejects_caller_raw_callee_box`,
+`tb_vtable_call_rejects_caller_box`, `tb_vtable_call_rejects_callee_box`,
+`tb_call_indirect_rejects_caller_box`, and
+`tb_call_indirect_rejects_callee_box`: no kind of call brings a `Box` and raw
+pointers together, whichever of the two functions has the `Box`. A `Vec` may be
+in either. -/
+theorem refute_tb_calls_keep_boxes_apart :
+    let raw : MirTy := .rawPtr .mut (.int .i64 false)
+    let refused := List.replicate 3 (some FaultKind.unsupported)
+    callFaults (.box (.int .i8 false)) raw = refused ∧
+      callFaults raw (.box (.int .i8 false)) = refused ∧
+      callFaults (.vec (.int .i8 false)) raw = [none, none, none] ∧
+      callFaults raw (.vec (.int .i8 false)) = [none, none, none] :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 private def tbUnsafeCellU32Ty : MirTy :=
   .struct_ { id := 9901, size := 4, alignLog2 := 2, fieldOffsets := [0] }

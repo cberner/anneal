@@ -144,4 +144,20 @@ theorem positive_sanity_run_end_tracked :
       | .error _ => false) = true :=
   rfl
 
+/-- A run may read the buffer of the `Vec` in `x: &Vec<u8>`. Its caller has a
+witness for each allocation then (`tbWitness`). -/
+theorem positive_sanity_run_end_shared :
+    let ty := endShared (.vec endByte)
+    let memory := [{ endMemory 1 [] with
+        alignLog2 := 3
+        bytes := encodeVecHandleV2 .little ⟨some 2, 0, .isize⟩ 2 1 },
+      endMemory 2 [1, 1]]
+    let st := endState [ty] [endPtr 1] memory memory
+    let start := memory.foldl tbWitness
+      { st with run := { st.run with witnesses := [] } }
+    (match tbAccessMem start (some 2) (some 2) 0 1 .read with
+      | .ok st => tbUsesKept [] st && tbCallerSafe [] st none ⟨memory⟩
+      | .error _ => false) = true :=
+  rfl
+
 end GuardMutation

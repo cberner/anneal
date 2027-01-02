@@ -13,6 +13,70 @@ use crate::common::*;
 
 const TREE_BORROWS: &str = "--experimental-tree-borrows";
 
+/// No rule of the model notices a write to the bytes of an `Arc<[u8]>`. So
+/// capture has to refuse each function that could get at the pointer in one
+/// (#252). The library gives it away in several ways. Capture does not know
+/// these methods, or refuses their receiver. It knows `deref` and `as_ref`, but
+/// they may not be in a program with raw pointers.
+#[test]
+fn no_function_uses_the_pointer_of_a_byte_arc_under_tree_borrows() {
+    let source = r#"
+use std::{mem::transmute, sync::Arc};
+pub fn cast(a: &Arc<[u8]>) {
+    let p = unsafe { transmute::<&Arc<[u8]>, &*mut u8>(a) };
+    unsafe { *(*p).add(16) = 9 }
+}
+pub fn raw(a: &Arc<[u8]>) {
+    let p = &raw const *a as *const *mut u8;
+    unsafe { *(*p).add(16) = 9 }
+}
+pub fn as_ptr(a: &Arc<[u8]>) { unsafe { *(Arc::as_ptr(a) as *mut u8) = 9 } }
+pub fn into_raw(a: Arc<[u8]>) { unsafe { *(Arc::into_raw(a) as *mut u8) = 9 } }
+pub fn get_mut(a: &mut Arc<[u8]>) { Arc::get_mut(a).unwrap()[0] = 9 }
+pub fn make_mut(a: &mut Arc<[u8]>) { Arc::make_mut(a)[0] = 9 }
+"#;
+    let reference = "Arc<[u8]> requires a shared reference";
+    let reasons = [
+        ("cast", "unsupported cast Transmute from Ref { mutability: Shared, pointee: Struct("),
+        ("raw", reference),
+        ("as_ptr", "unsupported core/alloc call `alloc::sync::Arc::<T, A>::as_ptr`"),
+        ("into_raw", "unsupported core/alloc call `alloc::sync::Arc::<T>::into_raw`"),
+        ("get_mut", reference),
+        ("make_mut", reference),
+    ];
+    each_refused(source, &[TREE_BORROWS], &reasons);
+    for bytes in ["&raw const **a", "&raw const *a.as_ref()"] {
+        let source = format!(
+            "pub fn cast(a: &std::sync::Arc<[u8]>) {{ unsafe {{ *({bytes} as *mut u8) = 9 }} }}"
+        );
+        let report = refused(&source, &[TREE_BORROWS]);
+        assert!(report.contains("combines Arc<[u8]> with a potentially writable or raw alias"));
+    }
+}
+
+/// The pointer of a `Box` without bytes can lead into other memory. The model
+/// does not check what a run uses it for, because capture refuses each function
+/// that could use it.
+#[test]
+fn no_function_uses_the_pointer_of_a_box_without_bytes_under_tree_borrows() {
+    let source = r#"
+use std::mem::transmute;
+pub fn raw(b: &Box<()>) -> u8 {
+    let p: *const () = &raw const **b;
+    unsafe { *(p as *const u8) }
+}
+pub fn reference(b: &Box<()>) -> u8 { **unsafe { transmute::<&Box<()>, &&u8>(b) } }
+pub fn slice(b: &Box<[u8]>) -> u8 {
+    let bytes = unsafe { transmute::<&Box<[u8]>, &&[u8]>(b) };
+    bytes[0]
+}
+"#;
+    let cast = "unsupported cast Transmute from Ref { mutability: Shared, pointee: Box ";
+    let reasons =
+        [("raw", "body mixes Box and raw-pointer locals"), ("reference", cast), ("slice", cast)];
+    each_refused(source, &[TREE_BORROWS], &reasons);
+}
+
 /// Each function gets one of its own, and `bodyMayBreakRefsTb` in
 /// `Trusted.MirSemantics.State` does not look for it.
 const UNCOUNTED: &str = r#"
@@ -56,9 +120,9 @@ pub fn aligned(x: &mut [u8]) -> &mut [u16] { unsafe { x.align_to_mut().1 } }
 fn body_may_break_refs_tb_ignores_only_refused_functions() {
     let reasons = [
         ("non_null", "unsupported type: std::ptr::NonNull<u8>"),
-        ("box_from_raw", "body mixes Vec/Box heap-handle and raw-pointer locals"),
+        ("box_from_raw", "body mixes Box and raw-pointer locals"),
         ("box_leak", "unsupported core/alloc call `alloc::boxed::Box::<T, A>::leak`"),
-        ("vec_from_raw", "body mixes Vec/Box heap-handle and raw-pointer locals"),
+        ("vec_from_raw", "unsupported core/alloc call `alloc::vec::Vec::<T>::from_raw_parts`"),
         ("vec_set_len", "unsupported core/alloc call `alloc::vec::Vec::<T, A>::set_len`"),
         ("vec_leak", "unsupported core/alloc call `alloc::vec::Vec::<T, A>::leak`"),
         ("take", "core::mem::manually_drop::ManuallyDrop::<T>::take`"),

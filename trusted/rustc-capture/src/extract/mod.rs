@@ -371,6 +371,7 @@ pub(crate) struct ExtractedBody<'tcx> {
     runs_library_body: bool,
     tb_local_facts: Vec<(usize, ir::TbLocalFacts)>,
     tb_struct_field_facts: Vec<((u32, usize), ir::TbLocalFacts)>,
+    tb_cell_vecs: bool,
 }
 
 impl<'tcx> ExtractedBody<'tcx> {
@@ -554,7 +555,8 @@ impl<'tcx> ExtractedBody<'tcx> {
             vtables,
         )?
         .with_tb_local_facts(self.tb_local_facts)?
-        .with_tb_struct_field_facts(self.tb_struct_field_facts)?;
+        .with_tb_struct_field_facts(self.tb_struct_field_facts)?
+        .with_tb_cell_vecs(self.tb_cell_vecs)?;
         body.check_iterator_parameters()?;
         body.target_feature = self.target_feature;
         body.runs_library_body = self.runs_library_body;
@@ -780,6 +782,7 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
         runs_library_body: false,
         tb_local_facts,
         tb_struct_field_facts,
+        tb_cell_vecs: false,
     };
     let _ = extracted.clone().resolve(&BTreeMap::new(), &[])?;
     let mut dyn_info = BodyDynInfo::default();
@@ -835,6 +838,7 @@ pub(crate) fn extract_drop_stub(
         aliasing_mode,
         tb_local_facts: Vec::new(),
         tb_struct_field_facts: Vec::new(),
+        tb_cell_vecs: false,
     };
     let _ = extracted.clone().resolve(&BTreeMap::new(), &[])?;
     Ok(extracted)
@@ -1428,6 +1432,14 @@ fn body_inner_in_mode<'tcx>(
         &extra_raw_tys,
         aliasing_mode,
     )?;
+    let tb_cell_vecs = tb_meta::body_has_cell_vec(
+        tcx,
+        typing_env,
+        body,
+        &local_tys,
+        &extra_raw_tys,
+        aliasing_mode,
+    )?;
     // fn_sig lowers ordinary declarations with "sig.header.safety()";
     // lower_fn_ty preserves it with ".set_safety(safety)". FnSig::safety
     // delegates to the getter documented as "Returns the safety mode."
@@ -1529,6 +1541,7 @@ fn body_inner_in_mode<'tcx>(
         runs_library_body: expansion.runs_library_body(),
         tb_local_facts,
         tb_struct_field_facts,
+        tb_cell_vecs,
     };
     // Run single-body structural and type validation immediately so an
     // unsupported body reports its diagnostic even before cross-body

@@ -1548,6 +1548,7 @@ noncomputable def execAllocCoreCallInfallible (m : MemoryState)
         | .error k => .error k
         | .ok v => .ok (v, m))
   | .vecLen, _ => some (.error .unsupported)
+  | .vecAsPtr _ _, _ => some (.error .unsupported)
   -- "Included(x) => Included(f(x))," and likewise for Excluded.
   -- The authenticated Vec::as_slice item reads the header only for
   -- a present bound. library/core/src/ops/range.rs:751-757 and

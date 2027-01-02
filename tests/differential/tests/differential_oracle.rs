@@ -620,3 +620,5 @@ mod unwind_cleanup_probes;
 mod user_drop_elaboration_probes;
 #[path = "differential_oracle/vec_padding_probes.rs"]
 mod vec_padding_probes;
+#[path = "differential_oracle/vec_raw_pointers_tb_probes.rs"]
+mod vec_raw_pointers_tb_probes;

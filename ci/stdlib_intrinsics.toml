@@ -2898,6 +2898,13 @@ reason = "tier1_candidate"
 note = "Borrow the same slice or clone the owned bytes."
 
 [[excluded]]
+lean_ctor = "vecAsPtr"
+rust_variant = "VecAsPtr"
+dispatch = "tree_borrows"
+reason = "tier1_candidate"
+note = "Pointer to the buffer of a vector, with the borrow tag of its handle."
+
+[[excluded]]
 lean_ctor = "vecIntoIter"
 rust_variant = "VecIntoIter"
 dispatch = "both"

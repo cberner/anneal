@@ -547,10 +547,10 @@ aborts, is about runs that end, and the machine checks these (`tbEndRun`). That
 a function terminates says that it has no others. All these come together with
 this claim (`BodySatisfiesEntry`). A refutation speaks of a run that reaches
 `.undefined`. None of these checks gives that. Nor is an access undefined
-because of a tag that a watched run adds (`tbTrackTag`). That is an argument.
-The theorems `leaf_access` and `leaf_release` prove it only for one access to a
-segment, or one release of a protector, through another tag in a tree that just
-got the new one. -/
+because of a tag that a watched run adds (`tbTrackTag`, `tbWitness`). That is an
+argument. The theorems `leaf_access` and `leaf_release` prove it only for one
+access to a segment, or one release of a protector, through another tag in a
+tree that just got the new one. -/
 @[reducible] def wellFormedRunsTb (p : Program) (q : Query)
     (wellFormed : RunWatch → Prop)
     (step : RunWatch → StateTb → StepResult StateTb TerminalOut → Prop) :
